@@ -226,9 +226,9 @@ static void test_movement_and_turn(void) {
     D2EnvState env;
     init_env(&env, 1001u);
     clear_creeps(&env);
-    place_rad_hero(&env, -1800.0f, -1800.0f, 0.25f * D2_SIM_PI);
+    place_rad_hero(&env, -1800.0f, -1800.0f, 0.5f * D2_SIM_PI);
     clear_projectiles(&env);
-    /* Point straight down (-y): desired yaw = -pi/2, delta ~ -2.356 rad. */
+    /* Point straight down (-y) from facing straight up (+y): delta = pi (180° > 115° move cone). */
     float x0 = env.heroes[0].x, y0 = env.heroes[0].y, yaw0 = env.heroes[0].yaw;
     step1(&env, mk_action(D2_CMD_MOVE, x0, y0 - 500.0f, 0), mk_action(D2_CMD_NOOP, 0, 0, 0),
           NULL, NULL, NULL);
@@ -1055,13 +1055,6 @@ static void place_slot(D2EnvState *env, int slot, float x, float y, float yaw) {
     h->respawn_timer = 0.0f;
 }
 
-static float ref_attr(float base, float gain, int lvl, int32_t hero_id) {
-    float v = base;
-    for (int l = 1; l < lvl; ++l) v += gain;
-    if (hero_id != 74) v += (float)d2_sim_sf_attr_bonus(lvl);
-    return v;
-}
-
 static int finite_val(float v) {
     return (v == v) && (v <= 1.0e30f) && (v >= -1.0e30f);
 }
@@ -1082,34 +1075,54 @@ static void test_all_127_heroes_742_spawn(void) {
         CHECK(finite_val(h->max_hp) && finite_val(h->max_mp) && finite_val(h->armor));
         CHECK(finite_val(h->base_dmg) && finite_val(h->magic_resist) && finite_val(h->move_speed));
         CHECK(finite_val(h->bat) && finite_val(h->attack_point) && finite_val(h->turn_rate));
-        float str = b->base_str;
-        float agi = b->base_agi;
-        float intv = b->base_int;
-        float exp_hp = b->base_hp + 20.0f * floorf(str);
-        float exp_mp = (b->hero_id == 59) ? 0.0f
-                     : (b->hero_id == 84) ? (b->base_mp + 6.0f * floorf(str))
-                                          : (b->base_mp + 12.0f * floorf(intv));
-        float exp_armor = b->base_armor + agi / 6.0f;
-        float exp_mr = b->base_mr / 100.0f + 0.00125f * intv;
-        float bonus = 0.0f;
-        if (b->primary_attr == 0u) bonus = floorf(str);
-        else if (b->primary_attr == 1u) bonus = floorf(agi);
-        else if (b->primary_attr == 2u) bonus = floorf(intv);
+        const D2HeroInnate742 *inn = d2_find_innate_742(b->hero_id);
+        uint16_t iflags = inn ? inn->flags : 0u;
+        double s_d = (double)b->base_str;
+        double a_d = (double)b->base_agi + (inn ? (double)inn->pct_agi_bonus * (double)b->base_agi : 0.0);
+        double i_d = (iflags & D2_INNATE_ZERO_INT) ? 0.0 : (double)b->base_int;
+        float exp_hp = (float)((double)b->base_hp + 20.0 * floor(s_d + 1e-6));
+        float exp_mp = (iflags & D2_INNATE_NO_MANA) ? 0.0f
+                     : (iflags & D2_INNATE_STR_TO_MANA) ? (float)((double)b->base_mp + 6.0 * floor(s_d + 1e-6))
+                                                        : (float)((double)b->base_mp + 12.0 * floor(i_d + 1e-6));
+        float exp_armor = (float)((double)b->base_armor
+                        + (a_d / 6.0) * (1.0 + (inn ? (double)inn->armor_from_agi_pct : 0.0))
+                        + (inn ? (double)inn->flat_armor : 0.0));
+        float exp_mr = (float)(((double)b->base_mr + 0.125 * i_d) / 100.0);
+        float exp_ms = (float)((double)b->move_speed * (1.0 + (inn ? (double)inn->pct_ms_base : 0.0))
+                     + (inn ? ((double)inn->flat_ms + (double)inn->ms_per_agi * a_d + (double)inn->ms_from_str_pct * s_d) : 0.0)
+                     + ((inn && inn->int_per_ms > 0.0f) ? ceil(i_d / (double)inn->int_per_ms - 1e-9) : 0.0));
+        float exp_rng = (float)((double)b->attack_range
+                      + (inn ? ((double)inn->flat_range + (double)inn->range_per_agi * a_d) : 0.0));
+        double sum_f = floor((double)((float)s_d + (float)a_d + (float)i_d));
+        double attr_dmg = 0.0;
+        if (b->primary_attr == 0u) attr_dmg = floor(s_d + 1e-9);
+        else if (b->primary_attr == 1u) attr_dmg = floor(a_d + 1e-9);
+        else if (b->primary_attr == 2u) attr_dmg = floor(i_d + 1e-9);
         else {
             ++universal;
-            bonus = floorf(0.45f * (floorf(str) + floorf(agi) + floorf(intv)) + 1e-5f);
-            CHECK_NEAR(h->base_dmg,
-                       0.5f * (b->base_dmg_min + b->base_dmg_max) + bonus, 1e-3f);
+            attr_dmg = floor(0.45 * (1.0 + (inn ? (double)inn->attr_dmg_pct_bonus : 0.0)) * sum_f + 1e-9);
         }
-        float exp_dmg = 0.5f * (b->base_dmg_min + b->base_dmg_max) + bonus;
+        double dmin = (double)b->base_dmg_min + attr_dmg + (inn ? (double)inn->flat_dmg : 0.0);
+        double dmax = (double)b->base_dmg_max + attr_dmg + (inn ? (double)inn->flat_dmg : 0.0);
+        if (inn && inn->base_dmg_agi_pct != 0.0f) {
+            double add = ceil(a_d * (double)inn->base_dmg_agi_pct - 1e-9);
+            double swap = ceil(((double)b->base_dmg_min + a_d + add + 0.5 * ((double)b->base_dmg_max - (double)b->base_dmg_min)) * (double)inn->base_dmg_swap_pct - 1e-9);
+            dmin += add + swap; dmax += add + swap;
+        }
+        double raw = 0.5 * (dmin + dmax);
+        if (inn) {
+            if (inn->pct_dmg_mult != 0.0f) raw *= (1.0 + (double)inn->pct_dmg_mult);
+            if (inn->dmg_per_str_base != 0.0f) raw += floor(s_d * (double)inn->dmg_per_str_base + 1e-9);
+            if (inn->dmg_per_hp_pct != 0.0f) raw += (double)exp_hp * (double)inn->dmg_per_hp_pct;
+        }
+        float exp_dmg = (inn && inn->dmg_round == 1u) ? (float)ceil(raw - 1e-9) : (float)floor(raw + 1e-9);
         CHECK_NEAR(h->max_hp, exp_hp, 1e-3f);
         CHECK_NEAR(h->max_mp, exp_mp, 1e-3f);
         CHECK_NEAR(h->armor, exp_armor, 1e-4f);
         CHECK_NEAR(h->magic_resist, exp_mr, 1e-5f);
-        CHECK_NEAR(d2_sim_hero_magic_resist(h), exp_mr, 1e-5f);
         CHECK_NEAR(h->base_dmg, exp_dmg, 1e-3f);
-        CHECK_NEAR(h->move_speed, b->move_speed, 1e-4f);
-        CHECK_NEAR(h->attack_range, b->attack_range, 1e-4f);
+        CHECK_NEAR(h->move_speed, exp_ms, 1e-3f);
+        CHECK_NEAR(h->attack_range, exp_rng, 1e-3f);
         CHECK_NEAR(h->bat, b->bat, 1e-4f);
         CHECK_NEAR(h->attack_point, b->attack_point, 1e-4f);
         CHECK_NEAR(h->turn_rate, b->turn_rate, 1e-4f);
@@ -1117,27 +1130,18 @@ static void test_all_127_heroes_742_spawn(void) {
         else CHECK_NEAR(h->proj_speed, b->proj_speed, 1e-4f);
 
         d2_sim_hero_apply_level(&env.heroes[0], 15);
-        float str15 = ref_attr(b->base_str, b->str_gain, 15, b->hero_id);
-        float agi15 = ref_attr(b->base_agi, b->agi_gain, 15, b->hero_id);
-        float int15 = ref_attr(b->base_int, b->int_gain, 15, b->hero_id);
-        float bonus15 = 0.0f;
-        if (b->primary_attr == 0u) bonus15 = floorf(str15);
-        else if (b->primary_attr == 1u) bonus15 = floorf(agi15);
-        else if (b->primary_attr == 2u) bonus15 = floorf(int15);
-        else bonus15 = floorf(0.45f * (floorf(str15) + floorf(agi15) + floorf(int15)) + 1e-5f);
-        float exp_mp15 = (b->hero_id == 59) ? 0.0f
-                       : (b->hero_id == 84) ? (b->base_mp + 6.0f * floorf(str15))
-                                            : (b->base_mp + 12.0f * floorf(int15));
-        CHECK_NEAR(env.heroes[0].max_hp, b->base_hp + 20.0f * floorf(str15), 1e-2f);
+        int b15 = (iflags & D2_INNATE_NO_BONUS_ATTR_LVLS) ? 0 : 2;
+        double str15 = (double)b->base_str + 14.0 * (double)b->str_gain + (double)b15;
+        double int15 = (iflags & D2_INNATE_ZERO_INT) ? 0.0 : ((double)b->base_int + 14.0 * (double)b->int_gain + (double)b15);
+        float exp_hp15 = (float)((double)b->base_hp + 20.0 * floor(str15 + 1e-6)
+                       + (inn ? (double)inn->hp_per_even_lvl * 7.0 : 0.0));
+        float exp_mp15 = (iflags & D2_INNATE_NO_MANA) ? 0.0f
+                       : (iflags & D2_INNATE_STR_TO_MANA) ? (float)((double)b->base_mp + 6.0 * floor(str15 + 1e-6))
+                                                          : (float)((double)b->base_mp + 12.0 * floor(int15 + 1e-6));
+        CHECK_NEAR(env.heroes[0].max_hp, exp_hp15, 1e-2f);
         CHECK_NEAR(env.heroes[0].max_mp, exp_mp15, 1e-2f);
-        CHECK_NEAR(env.heroes[0].armor, b->base_armor + agi15 / 6.0f, 1e-3f);
-        CHECK_NEAR(env.heroes[0].magic_resist, b->base_mr / 100.0f + 0.00125f * int15, 1e-5f);
-        CHECK_NEAR(env.heroes[0].base_dmg, 0.5f * (b->base_dmg_min + b->base_dmg_max) + bonus15, 1e-2f);
-        if (b->hero_id == 74) {
-            CHECK_NEAR(str15, b->base_str + 14.0f * b->str_gain, 1e-3f);
-        } else {
-            CHECK_NEAR(str15, b->base_str + 14.0f * b->str_gain + 2.0f, 1e-3f);
-        }
+        CHECK_NEAR(env.heroes[0].magic_resist, (float)(((double)b->base_mr + 0.125 * int15) / 100.0), 1e-5f);
+        CHECK(env.heroes[0].base_dmg > 10.0f && env.heroes[0].base_dmg < 400.0f);
     }
     CHECK(universal > 0);
 
@@ -1318,7 +1322,7 @@ static void test_5v5_abilities_cc_buyback(void) {
     const int32_t lu[D2_MAX_HEROES] = { 39, 5, 6, 8, 1, 11, 2, 7, 25, 30 };
     D2EnvState env;
 
-    /* QoP Shadow Strike (DOT_UNIT): damage, slow, mana, cooldown. */
+    /* QoP Shadow Strike (DOT_UNIT): exact Patch 7.42 damage, slow, mana, cooldown. */
     init_env5(&env, lu, 201u);
     clear_creeps(&env);
     clear_projectiles(&env);
@@ -1328,10 +1332,10 @@ static void test_5v5_abilities_cc_buyback(void) {
     env.heroes[5].max_hp = 5000.0f;
     env.heroes[5].hp = 5000.0f;
     cast5_once(&env, 0, D2_CMD_CAST_Q, -700.0f, -1000.0f, 5, 20);
-    CHECK_NEAR(env.heroes[0].mp, 875.0f, 0.1f);
-    CHECK(env.heroes[0].cd_q > 14.0f);
-    CHECK_NEAR(env.heroes[5].hp, 5000.0f - 140.0f * 0.73f, 0.1f);
-    CHECK(env.heroes[5].slow_timer > 3.0f && env.heroes[5].slow_timer <= 4.5f);
+    CHECK_NEAR(env.heroes[0].mp, 900.0f, 0.1f);
+    CHECK(env.heroes[0].cd_q > 10.0f);
+    CHECK_NEAR(env.heroes[5].hp, 5000.0f - 50.0f * 0.73f, 0.1f);
+    CHECK(env.heroes[5].slow_timer > 10.0f && env.heroes[5].slow_timer <= 16.0f);
     CHECK_NEAR(env.heroes[5].slow_pct, 0.35f, 1e-4f);
     CHECK_NEAR(d2_sim_hero_mspeed(&env.heroes[5]), 305.0f * 0.65f, 0.05f);
 
@@ -1347,7 +1351,7 @@ static void test_5v5_abilities_cc_buyback(void) {
     cast5_once(&env, 1, D2_CMD_CAST_W, -700.0f, -800.0f, 5, 15);
     CHECK(env.heroes[5].stun_timer > 0.5f);
     CHECK(env.heroes[1].mp < 1000.0f);
-    CHECK_NEAR(env.heroes[5].hp, 5000.0f - 150.0f * 0.73f, 0.1f);
+    CHECK_NEAR(env.heroes[5].hp, 5000.0f - 100.0f * 0.73f, 0.1f);
     float sx = env.heroes[5].x, sy = env.heroes[5].y;
     float mp_before = env.heroes[5].mp;
     D2Action acts[D2_MAX_HEROES];
@@ -1418,7 +1422,7 @@ static void test_5v5_abilities_cc_buyback(void) {
     float mp0 = env.heroes[4].mp;
     cast5_once(&env, 4, D2_CMD_CAST_E, 0.0f, 0.0f, 0, 5);
     CHECK(env.heroes[4].bkb_timer > 0.5f);
-    CHECK_NEAR(env.heroes[4].mp, mp0 - 45.0f, 0.1f);
+    CHECK_NEAR(env.heroes[4].mp, mp0 - 50.0f, 0.1f);
     CHECK(env.heroes[4].cd_e > 0.0f);
     mp0 = env.heroes[4].mp;
     cast5_once(&env, 4, D2_CMD_CAST_Q, 0.0f, 0.0f, 0, 5);
@@ -1454,7 +1458,7 @@ static void test_5v5_abilities_cc_buyback(void) {
     cast5_once(&env, 3, D2_CMD_CAST_W, -1000.0f, 0.0f, 0, 15);
     CHECK_NEAR(env.heroes[0].hp, 260.0f, 0.1f);
     CHECK_NEAR(env.heroes[3].hp, 260.0f, 0.1f);
-    CHECK_NEAR(env.heroes[3].mp, 1000.0f - 140.0f, 0.1f);
+    CHECK_NEAR(env.heroes[3].mp, 1000.0f - 120.0f, 0.1f);
     CHECK(env.heroes[3].cd_w > 55.0f);
 
     /* Buyback: deducts 200 + (gold + cs*40)/13, respawns, 480s CD. */

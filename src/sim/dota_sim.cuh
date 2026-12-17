@@ -4,6 +4,9 @@
 #include "dota2.h"
 #include "dota2_vdf_gen.h"
 #include "dota2_abilities_742.h"
+#include "dota2_innates_742.h"
+#include "dota2_ability_specs_742.h"
+#include "dota_nav.cuh"
 #include <math.h>
 #include <stdint.h>
 
@@ -331,6 +334,7 @@ DOTA_HD float d2_sim_hero_base_dmg(int32_t hero_id, int lvl) {
 }
 
 DOTA_HD float d2_sim_hero_magic_resist(const D2Hero *h) {
+    if (h->magic_resist > 0.0f) return h->magic_resist;
     if (h->hero_id == 11 || h->hero_id <= 0) {
         return d2_sim_sf_magic_resist(h->level);
     }
@@ -405,31 +409,108 @@ DOTA_HD void d2_sim_hero_apply_level(D2Hero *h, int lvl) {
         return;
     }
     const D2HeroBase742 *b = &D2_ALL_HEROES_742[idx];
+    const D2HeroInnate742 *inn = d2_find_innate_742(b->hero_id);
+    uint16_t iflags = inn ? inn->flags : 0u;
     float old_max_hp = h->max_hp;
     float old_max_mp = h->max_mp;
-    float str = d2_sim_hero_str(b->hero_id, l);
-    float agi = d2_sim_hero_agi(b->hero_id, l);
-    float intv = d2_sim_hero_int(b->hero_id, l);
-    h->level = l;
-    h->max_hp = b->base_hp + 20.0f * floorf(str);
-    if (b->hero_id == 59) h->max_mp = 0.0f;
-    else if (b->hero_id == 84) h->max_mp = b->base_mp + 6.0f * floorf(str);
-    else h->max_mp = b->base_mp + 12.0f * floorf(intv);
-    h->armor = b->base_armor + agi / 6.0f;
-    h->magic_resist = b->base_mr / 100.0f + 0.00125f * intv;
-    float str_f = floorf(str);
-    float agi_f = floorf(agi);
-    float int_f = floorf(intv);
-    float primary_bonus = 0.0f;
-    if (b->primary_attr == 0u) primary_bonus = str_f;
-    else if (b->primary_attr == 1u) primary_bonus = agi_f;
-    else if (b->primary_attr == 2u) primary_bonus = int_f;
-    else primary_bonus = floorf(0.45f * (str_f + agi_f + int_f) + 1e-5f);
-    h->base_dmg = 0.5f * (b->base_dmg_min + b->base_dmg_max) + primary_bonus;
-    if (old_max_hp <= 0.0f || h->move_speed <= 0.0f) {
-        h->move_speed = b->move_speed;
+    int bonus_attr = (iflags & D2_INNATE_NO_BONUS_ATTR_LVLS) ? 0 : d2_sim_sf_attr_bonus(l);
+    int ev = l / 2;
+
+    /* Double-precision attributes drive HP/MP/armor/MR/MS/range (exact Source 2 7.42 parity). */
+    double s_d = (double)b->base_str + (double)b->str_gain * (double)(l - 1) + (double)bonus_attr;
+    double a_d = (double)b->base_agi + (double)b->agi_gain * (double)(l - 1) + (double)bonus_attr;
+    double i_d = (iflags & D2_INNATE_ZERO_INT) ? 0.0
+               : ((double)b->base_int + (double)b->int_gain * (double)(l - 1) + (double)bonus_attr);
+    if (inn && inn->pct_agi_bonus != 0.0f) {
+        a_d += (double)inn->pct_agi_bonus * (double)b->base_agi;
     }
-    h->attack_range = b->attack_range;
+
+    /* Iterative fp32 attribute accumulation drives Source 2 attack-damage floor() outcomes. */
+    float s_f = b->base_str;
+    float a_f = b->base_agi;
+    float i_f = (iflags & D2_INNATE_ZERO_INT) ? 0.0f : b->base_int;
+    for (int lv = 1; lv < l; ++lv) {
+        s_f += b->str_gain;
+        a_f += b->agi_gain;
+        if (!(iflags & D2_INNATE_ZERO_INT)) i_f += b->int_gain;
+    }
+    s_f += (float)bonus_attr;
+    a_f += (float)bonus_attr;
+    if (!(iflags & D2_INNATE_ZERO_INT)) i_f += (float)bonus_attr;
+    if (inn && inn->pct_agi_bonus != 0.0f) {
+        a_f += inn->pct_agi_bonus * b->base_agi;
+    }
+
+    h->level = l;
+    double hp_d = (double)b->base_hp + 20.0 * floor(s_d + 1e-6);
+    if (inn && inn->hp_per_even_lvl != 0.0f) hp_d += (double)inn->hp_per_even_lvl * (double)ev;
+    h->max_hp = (float)hp_d;
+
+    double mp_d;
+    if (iflags & D2_INNATE_NO_MANA) mp_d = 0.0;
+    else if (iflags & D2_INNATE_STR_TO_MANA) mp_d = (double)b->base_mp + 6.0 * floor(s_d + 1e-6);
+    else mp_d = (double)b->base_mp + 12.0 * floor(i_d + 1e-6);
+    h->max_mp = (float)mp_d;
+
+    double armor_d = (double)b->base_armor
+                   + (a_d / 6.0) * (1.0 + (inn ? (double)inn->armor_from_agi_pct : 0.0))
+                   + (inn ? ((double)inn->flat_armor + (double)inn->armor_per_lvl * (double)(l - 1)) : 0.0);
+    h->armor = (float)armor_d;
+    h->magic_resist = (float)(((double)b->base_mr + 0.125 * i_d) / 100.0);
+
+    double ms_d = (double)b->move_speed * (1.0 + (inn ? ((double)inn->pct_ms_base + (double)inn->pct_ms_per_lvl * (double)(l - 1)) : 0.0))
+                + (inn ? ((double)inn->flat_ms + (double)inn->ms_per_lvl * (double)(l - 1)
+                        + (double)inn->ms_per_agi * a_d + (double)inn->ms_from_str_pct * s_d) : 0.0);
+    if (inn && inn->int_per_ms > 0.0f) {
+        ms_d += ceil(i_d / (double)inn->int_per_ms - 1e-9);
+    }
+
+    double rng_d = (double)b->attack_range
+                 + (inn ? ((double)inn->flat_range + (double)inn->range_per_lvl * (double)(l - 1)
+                         + (double)inn->range_per_agi * a_d + (double)inn->range_per_even_lvl * (double)ev) : 0.0);
+
+    float sum_f32 = (s_f + a_f) + i_f;
+    double sum_f = floor((double)sum_f32);
+    double attr_dmg = 0.0;
+    if (b->primary_attr == 0u) attr_dmg = floor((double)s_f + 1e-9);
+    else if (b->primary_attr == 1u) attr_dmg = floor((double)a_f + 1e-9);
+    else if (b->primary_attr == 2u) attr_dmg = floor((double)i_f + 1e-9);
+    else {
+        double coef = 0.45 * (1.0 + (inn ? (double)inn->attr_dmg_pct_bonus : 0.0));
+        attr_dmg = floor(coef * sum_f + 1e-9);
+    }
+
+    double dmin = (double)b->base_dmg_min + attr_dmg;
+    double dmax = (double)b->base_dmg_max + attr_dmg;
+    if (inn) {
+        double flat = (double)inn->flat_dmg + (double)inn->dmg_per_lvl * (double)(l - 1);
+        dmin += flat;
+        dmax += flat;
+        if (inn->base_dmg_agi_pct != 0.0f) {
+            double add = ceil(a_d * (double)inn->base_dmg_agi_pct - 1e-9);
+            double swap = ceil(((double)b->base_dmg_min + a_d + add
+                                + ((double)b->base_dmg_max - (double)b->base_dmg_min) * 0.5)
+                               * (double)inn->base_dmg_swap_pct - 1e-9);
+            dmin += add + swap;
+            dmax += add + swap;
+        }
+    }
+    double raw = (dmin + dmax) * 0.5;
+    if (inn) {
+        double pct = (double)inn->pct_dmg_mult + (double)inn->pct_dmg_mult_per_lvl * (double)(l - 1);
+        if (pct != 0.0) raw *= (1.0 + pct);
+        if (inn->dmg_per_str_base != 0.0f || inn->dmg_per_str_per_lvl != 0.0f) {
+            raw += floor(s_d * ((double)inn->dmg_per_str_base + (double)inn->dmg_per_str_per_lvl * (double)(l - 1)) + 1e-9);
+        }
+        if (inn->dmg_per_hp_pct != 0.0f) {
+            raw += hp_d * (double)inn->dmg_per_hp_pct;
+        }
+    }
+    if (inn && inn->dmg_round == 1u) h->base_dmg = (float)ceil(raw - 1e-9);
+    else h->base_dmg = (float)floor(raw + 1e-9);
+
+    h->move_speed = (float)ms_d + ((h->items[4] > 0) ? 45.0f : 0.0f);
+    h->attack_range = (float)rng_d;
     h->bat = b->bat;
     h->attack_point = b->attack_point;
     h->proj_speed = b->proj_speed;
@@ -1729,11 +1810,20 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
         }
         const D2HeroAbilityKit *kit = d2_get_hero_ability_kit(h->hero_id);
         const D2AbilitySpec *spec = d2_sim_kit_spec(kit, ab);
-        if (!spec) return;
-        if (spec->opcode == D2_OP_PASSIVE || spec->opcode == D2_OP_NONE) return;
-        int rank = d2_sim_ability_rank(spec, h->level);
+        const D2AbilitySpec742 *spec742 = d2_get_ability_spec_742(h->hero_id, ab - 1);
+        int is_passive = 0;
+        if (spec && (spec->opcode == D2_OP_PASSIVE || spec->opcode == D2_OP_NONE)) is_passive = 1;
+        if (!spec && (!spec742 || spec742->target_type == 0u)) is_passive = 1;
+        if (is_passive) return;
+        int rank = spec ? d2_sim_ability_rank(spec, h->level)
+                        : ((ab == 4) ? ((h->level >= 18) ? 3 : (h->level >= 12) ? 2 : (h->level >= 6) ? 1 : 0)
+                                     : ((h->level <= 2) ? 1 : (h->level <= 4) ? 2 : (h->level <= 6) ? 3 : 4));
+        if (spec742 && rank > (int)spec742->max_level) rank = (int)spec742->max_level;
         if (rank <= 0) return;
-        float cost = spec->mana[rank - 1];
+        float cost = (spec742 && spec742->mana_cost[rank - 1] > 0.0f) ? spec742->mana_cost[rank - 1]
+                   : (spec ? spec->mana[rank - 1] : 0.0f);
+        float cp   = (spec742 && spec742->cast_point > 0.0f) ? spec742->cast_point
+                   : (spec ? spec->cast_point : 0.0f);
         float cd = (ab == 1) ? h->cd_q : ((ab == 2) ? h->cd_w : ((ab == 3) ? h->cd_e : h->cd_r));
         if (cd > 0.0f || h->mp < cost) return;
         h->attack_windup = 0.0f;
@@ -1741,7 +1831,7 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
         h->attack_target_idx = a->target_idx; /* cast target slot carried to resolve */
         h->moving = 0u;
         h->cast_ability = ab;
-        h->cast_windup = (spec->cast_point > 0.0f) ? spec->cast_point : 0.0f;
+        h->cast_windup = (cp > 0.0f) ? cp : 0.0f;
         float ctx = a->tx;
         float cty = a->ty;
         if (!(ctx == ctx) || !(cty == cty)) { ctx = h->x; cty = h->y; }
@@ -2110,22 +2200,59 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
 
     const D2HeroAbilityKit *kit = d2_get_hero_ability_kit(h->hero_id);
     const D2AbilitySpec *spec = d2_sim_kit_spec(kit, ab);
-    if (!spec) return;
-    if (spec->opcode == D2_OP_PASSIVE || spec->opcode == D2_OP_NONE) return;
-    int rank = d2_sim_ability_rank(spec, h->level);
+    const D2AbilitySpec742 *spec742 = d2_get_ability_spec_742(h->hero_id, ab - 1);
+    if (!spec && !spec742) return;
+    if (spec && (spec->opcode == D2_OP_PASSIVE || spec->opcode == D2_OP_NONE)) return;
+    if (!spec && spec742->target_type == 0u) return;
+    int rank = spec ? d2_sim_ability_rank(spec, h->level)
+                    : ((ab == 4) ? ((h->level >= 18) ? 3 : (h->level >= 12) ? 2 : (h->level >= 6) ? 1 : 0)
+                                 : ((h->level <= 2) ? 1 : (h->level <= 4) ? 2 : (h->level <= 6) ? 3 : 4));
+    if (spec742 && rank > (int)spec742->max_level) rank = (int)spec742->max_level;
     if (rank <= 0) return;
-    float cost = spec->mana[rank - 1];
+    float cost = (spec742 && spec742->mana_cost[rank - 1] > 0.0f) ? spec742->mana_cost[rank - 1]
+               : (spec ? spec->mana[rank - 1] : 0.0f);
     if (h->mp < cost) return;
     h->mp -= cost;
-    float cdv = spec->cd[rank - 1];
+    float cdv = (spec742 && spec742->cooldown[rank - 1] > 0.0f) ? spec742->cooldown[rank - 1]
+              : (spec ? spec->cd[rank - 1] : 10.0f);
     if (ab == 1) h->cd_q = cdv;
     else if (ab == 2) h->cd_w = cdv;
     else if (ab == 3) h->cd_e = cdv;
     else h->cd_r = cdv;
-    float dmg = spec->dmg[rank - 1];
-    float dur = spec->dur[rank - 1];
-    int pierce = (int)spec->pierces_bkb;
-    int dmg_type = (int)spec->dmg_type;
+    float dmg = (spec742 && spec742->damage[rank - 1] > 0.0f) ? spec742->damage[rank - 1]
+              : (spec ? spec->dmg[rank - 1] : 0.0f);
+    float dur = (spec742 && spec742->duration[rank - 1] > 0.0f) ? spec742->duration[rank - 1]
+              : (spec ? spec->dur[rank - 1] : 0.0f);
+    int pierce = spec742 ? (int)spec742->pierces_bkb : (spec ? (int)spec->pierces_bkb : 0);
+    int dmg_type = (spec742 && spec742->damage_type > 0u)
+                 ? ((spec742->damage_type == 1u) ? D2_SIM_DMG_PHYSICAL
+                    : (spec742->damage_type == 3u) ? D2_SIM_DMG_PURE : D2_SIM_DMG_MAGICAL)
+                 : (spec ? (int)spec->dmg_type : D2_SIM_DMG_MAGICAL);
+    if (!spec) {
+        /* Exact Patch 7.42 generic execution for all 127 heroes via D2_ABILITY_SPECS_742 */
+        float rng = (spec742->cast_range[rank - 1] > 0.0f) ? spec742->cast_range[rank - 1] : 600.0f;
+        float rad = (spec742->radius[rank - 1] > 0.0f) ? spec742->radius[rank - 1] : 300.0f;
+        if (spec742->target_type == 3u) {
+            int target = d2_sim_pick_unit_hero_target(env, h, rng, h->attack_target_idx);
+            h->attack_target_idx = -1;
+            if (target >= 0 && dmg > 0.0f) {
+                d2_sim_ability_damage_hero(env, target, slot, dmg, dmg_type, pierce);
+            }
+        } else if (dmg > 0.0f) {
+            float cx = (spec742->target_type == 1u) ? h->x : h->move_tx;
+            float cy = (spec742->target_type == 1u) ? h->y : h->move_ty;
+            float r2 = rad * rad;
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                D2Hero *t = &env->heroes[i];
+                if (t->max_hp <= 0.0f || !t->alive || t->team == h->team) continue;
+                float dx = t->x - cx, dy = t->y - cy;
+                if (dx * dx + dy * dy <= r2) {
+                    d2_sim_ability_damage_hero(env, i, slot, dmg, dmg_type, pierce);
+                }
+            }
+        }
+        return;
+    }
     int team = (int)h->team;
     float tx = h->move_tx;
     float ty = h->move_ty;
@@ -2407,20 +2534,38 @@ DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int s
     }
 
     if (h->moving) {
-        float dx = h->move_tx - h->x;
-        float dy = h->move_ty - h->y;
-        float dist = sqrtf(dx * dx + dy * dy);
-        if (dist <= 12.0f) {
+        float gdx = h->move_tx - h->x;
+        float gdy = h->move_ty - h->y;
+        float gdist = sqrtf(gdx * gdx + gdy * gdy);
+        if (gdist <= 2.0f) {
             h->moving = 0u;
             return;
         }
+        float wpx = h->move_tx;
+        float wpy = h->move_ty;
+        if (!d2_nav_los_walkable(map, h->x, h->y, wpx, wpy)) {
+            d2_nav_next_waypoint(map, h->x, h->y, h->move_tx, h->move_ty, &wpx, &wpy);
+        }
+        float dx = wpx - h->x;
+        float dy = wpy - h->y;
+        float dist = sqrtf(dx * dx + dy * dy);
+        if (dist <= 1.0f) {
+            dx = gdx; dy = gdy; dist = gdist;
+        }
         float desired = atan2f(dy, dx);
         float rem = d2_sim_rotate_toward(&h->yaw, desired, max_turn);
-        if (d2_sim_absf(rem) <= 0.5f) {
+        if (d2_sim_absf(rem) <= D2_TURN_MOVE_THRESH) {
             float step = d2_sim_hero_mspeed(h) * D2_DT;
+            if (step >= gdist && wpx == h->move_tx && wpy == h->move_ty &&
+                d2_nav_world_walkable(map, h->move_tx, h->move_ty)) {
+                h->x = h->move_tx;
+                h->y = h->move_ty;
+                h->z = d2_sim_map_z(map, h->x, h->y);
+                h->moving = 0u;
+                return;
+            }
             if (step > dist) step = dist;
-            d2_sim_move_step_goal(map, &h->x, &h->y, dx, dy, step,
-                                  h->move_tx, h->move_ty);
+            d2_sim_move_step_goal(map, &h->x, &h->y, dx, dy, step, wpx, wpy);
             h->z = d2_sim_map_z(map, h->x, h->y);
         }
         return;

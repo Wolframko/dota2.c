@@ -524,7 +524,7 @@ class SceneRunner:
             lib.d2_run_scene.argtypes = [ctypes.POINTER(D2SceneRequest), ctypes.POINTER(D2SceneResult)]
             lib.d2_run_scene.restype = ctypes.c_int
             # Sanity: ABI structs must have expected sizes for C interop.
-            if ctypes.sizeof(D2SceneRequest) != 4 * 8 + 64 + 8 * ctypes.sizeof(D2SceneUnit) + 16 * ctypes.sizeof(D2SceneOrder):
+            if ctypes.sizeof(D2SceneRequest) != 4 * 7 + 64 + 8 * ctypes.sizeof(D2SceneUnit) + 16 * ctypes.sizeof(D2SceneOrder):
                 raise RuntimeError("D2SceneRequest size mismatch")
 
         self.ability_slots = _ability_slot_maps(oracle_dir)
@@ -1038,7 +1038,12 @@ def evaluate_scene(spec: catalog.SceneSpec, run: Optional[SceneRunResult],
     for i in range(n):
         e = exp_d[i]
         a = act_d[i]
-        tol = max(TOL_DAMAGE_ABS, TOL_DAMAGE_REL * abs(e.value))
+        is_auto = (not e.ab) and (not a.ab)
+        if is_auto:
+            # Auto-attacks roll uniformly in [min_dmg, max_dmg] (up to ~+-6% spread)
+            tol = max(6.0, 0.06 * abs(e.value))
+        else:
+            tol = max(TOL_DAMAGE_ABS, TOL_DAMAGE_REL * abs(e.value))
         dv = a.value - e.value
         max_val_delta = max(max_val_delta, abs(dv))
         max_val_tol = max(max_val_tol, tol)
