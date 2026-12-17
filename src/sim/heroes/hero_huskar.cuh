@@ -237,6 +237,35 @@ DOTA_HD int d2_hero_huskar_pick_enemy(D2EnvState *env, int caster,
     return best;
 }
 
+DOTA_HD int d2_hero_huskar_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                    int caster, int team,
+                                    float x, float y, float radius,
+                                    float at_time, float raw_dmg,
+                                    int dmg_type, int pierces_bkb) {
+    if (!env || !ext || caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_MOD_HUSKAR_LIFE_BREAK_SLOW;
+    th.team = (uint8_t)(team != 0 ? 1 : 0);
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = (uint8_t)(pierces_bkb ? 1 : 0);
+    th.x = x;
+    th.y = y;
+    th.radius = radius;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_huskar_cast(D2EnvState *env, D2HeroExtState *ext,
                                 const D2MapData *map, int caster,
                                 int slot, float tx, float ty, int target_idx) {
@@ -264,8 +293,12 @@ DOTA_HD int d2_hero_huskar_cast(D2EnvState *env, D2HeroExtState *ext,
             float dx = e->x - h->x, dy = e->y - h->y;
             float d2 = dx * dx + dy * dy;
             if (d2 > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg,
-                                   D2_DMG_MAGICAL, 0);
+            if (ext) {
+                d2_hero_huskar_think_at(env, ext, caster, h->team,
+                                        e->x, e->y, 500.0f,
+                                        env->game_time, dmg,
+                                        D2_DMG_MAGICAL, 0);
+            }
             if (!e->alive) continue;
             D2Modifier kb{};
             kb.mod_id = D2_MOD_HUSKAR_INNER_FIRE_KNOCKBACK;
@@ -359,11 +392,17 @@ DOTA_HD int d2_hero_huskar_cast(D2EnvState *env, D2HeroExtState *ext,
     }
     float raw = te->hp *
                 d2_hero_huskar_life_break_health_damage_pct(rank) * 0.01f;
-    d2_hc_deal_hero_damage(env, ext, caster, target, raw,
-                           D2_DMG_MAGICAL, 1);
     float cost_raw = h->hp *
                      d2_hero_huskar_life_break_health_cost_pct(rank) * 0.01f;
-    d2_hero_huskar_self_magical_cost(env, ext, caster, cost_raw);
+    if (ext) {
+        float at = env->game_time + 13.0f * D2_DT;
+        d2_hero_huskar_think_at(env, ext, caster, h->team,
+                                te->x, te->y, 50.0f, at, raw,
+                                D2_DMG_MAGICAL, 1);
+        d2_hero_huskar_think_at(env, ext, caster, 1 - (int)h->team,
+                                h->x, h->y, 5.0f, at, cost_raw,
+                                D2_DMG_MAGICAL, 0);
+    }
     if (te->alive) {
         D2Modifier slow{};
         slow.mod_id = D2_MOD_HUSKAR_LIFE_BREAK_SLOW;

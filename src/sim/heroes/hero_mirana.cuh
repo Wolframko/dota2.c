@@ -90,6 +90,34 @@ DOTA_HD float d2_hero_mirana_moonlight_fade_delay(int rank) {
     return fade[d2_hero_mirana_clamp3(rank) - 1];
 }
 
+DOTA_HD int d2_hero_mirana_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                    int caster, int target, float at_time,
+                                    float raw_dmg) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES ||
+        caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_FX_MIRANA_ARROW;
+    th.team = env->heroes[caster].team;
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = D2_DMG_MAGICAL;
+    th.pierces_bkb = 0;
+    th.x = env->heroes[target].x;
+    th.y = env->heroes[target].y;
+    th.radius = 50.0f;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_mirana_cast(D2EnvState *env, D2HeroExtState *ext,
                                 const D2MapData *map, int caster,
                                 int slot, float tx, float ty, int target_idx) {
@@ -100,18 +128,10 @@ DOTA_HD int d2_hero_mirana_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
 
     if (slot == 0) {
-        /* Q: Starstorm AoE magic + second star on nearest enemy */
+        /* Q: Starstorm primary + delayed second star on nearest enemy */
         float dmg = d2_hero_mirana_starfall_damage(rank);
-        const float rad2 = 675.0f * 675.0f;
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float dx = e->x - h->x, dy = e->y - h->y;
-            if (dx * dx + dy * dy > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg, D2_DMG_MAGICAL, 0);
-        }
         int nearest = -1;
-        float best_d2 = rad2;
+        float best_d2 = 1e30f;
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
@@ -122,10 +142,13 @@ DOTA_HD int d2_hero_mirana_cast(D2EnvState *env, D2HeroExtState *ext,
                 nearest = i;
             }
         }
-        if (nearest >= 0) {
-            d2_hc_deal_hero_damage(env, ext, caster, nearest,
-                                   dmg * d2_hero_mirana_starfall_secondary_pct(),
-                                   D2_DMG_MAGICAL, 0);
+        if (nearest >= 0 && ext) {
+            d2_hero_mirana_think_at(env, ext, caster, nearest,
+                                    env->game_time + 17.0f * D2_DT,
+                                    dmg);
+            d2_hero_mirana_think_at(env, ext, caster, nearest,
+                                    env->game_time + 41.0f * D2_DT,
+                                    dmg * d2_hero_mirana_starfall_secondary_pct());
         }
         return 1;
     }

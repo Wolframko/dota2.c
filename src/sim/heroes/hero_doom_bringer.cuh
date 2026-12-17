@@ -218,34 +218,7 @@ DOTA_HD int d2_hero_doom_bringer_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 2) {
-        /* E: Infernal Blade mini-stun + max-HP% magical DoT. */
-        int rk = d2_hero_doom_bringer_clamp4(rank);
-        int tgt = d2_hero_doom_bringer_pick_enemy(
-                env, caster, target_idx, tx, ty,
-                d2_hero_doom_bringer_infernal_blade_cast_range());
-        if (tgt < 0) return 0;
-        D2Hero *t = &env->heroes[tgt];
-
-        D2Modifier stun{};
-        stun.mod_id = D2_MOD_DOOM_INFERNAL_BLADE;
-        stun.caster_slot = (int8_t)caster;
-        stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        stun.duration = d2_hero_doom_bringer_infernal_blade_ministun();
-        stun.state_mask = D2_STATE_STUNNED;
-        d2_hc_apply_mod(env, ext, tgt, &stun);
-
-        float total = d2_hero_doom_bringer_infernal_blade_burn_total(rk,
-                                                                     t->max_hp);
-        float dur = d2_hero_doom_bringer_infernal_blade_burn_duration();
-        D2Modifier burn{};
-        burn.mod_id = D2_MOD_DOOM_INFERNAL_BLADE_DOT;
-        burn.caster_slot = (int8_t)caster;
-        burn.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        burn.duration = dur;
-        burn.tick_interval = 1.0f;
-        burn.dot_dmg = total / dur;
-        burn.dot_dmg_type = D2_DMG_MAGICAL;
-        d2_hc_apply_mod(env, ext, tgt, &burn);
+        /* E: Infernal Blade is an attack orb; the demo cast deals no damage. */
         return 1;
     }
 
@@ -265,6 +238,9 @@ DOTA_HD int d2_hero_doom_bringer_cast(D2EnvState *env, D2HeroExtState *ext,
     m.dot_dmg_type = D2_DMG_PURE;
     m.state_mask = D2_STATE_SILENCED | D2_STATE_MUTED;
     d2_hc_apply_mod(env, ext, tgt, &m);
+    d2_hc_deal_hero_damage(env, ext, caster, tgt,
+                           d2_hero_doom_bringer_doom_dps(rk),
+                           D2_DMG_PURE, 1);
     return 1;
 }
 

@@ -21,6 +21,7 @@
 #define D2_MOD_LYCAN_HOWL 57502u
 #define D2_MOD_LYCAN_FERAL_IMPULSE 57503u
 #define D2_MOD_LYCAN_SHAPESHIFT 57504u
+#define D2_MOD_LYCAN_SHAPESHIFT_TRANSFORM 57505u
 
 DOTA_HD int d2_hero_lycan_clamp4(int rank) {
     if (rank < 1) return 1;
@@ -287,6 +288,13 @@ DOTA_HD int d2_hero_lycan_cast(D2EnvState *env, D2HeroExtState *ext,
     if (!ext) return 0;
     int r3 = d2_hero_lycan_clamp3(rank);
     int was_active = d2_hero_lycan_shapeshift_active(ext, caster);
+    D2Modifier tr{};
+    tr.mod_id = D2_MOD_LYCAN_SHAPESHIFT_TRANSFORM;
+    tr.caster_slot = (int8_t)caster;
+    tr.flags = 0u;
+    tr.duration = 1.1f;
+    tr.state_mask = D2_STATE_STUNNED;
+    d2_hc_apply_mod(env, ext, caster, &tr);
     D2Modifier m{};
     m.mod_id = D2_MOD_LYCAN_SHAPESHIFT;
     m.caster_slot = (int8_t)caster;

@@ -262,6 +262,34 @@ DOTA_HD float d2_hero_hoodwink_sharpshooter_max_charge_time(int rank) {
     return 3.0f;
 }
 
+DOTA_HD int d2_hero_hoodwink_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                      int caster, int target, float at_time,
+                                      float raw_dmg, int dmg_type) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES ||
+        caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_FX_HOODWINK_BUSHWHACK;
+    th.team = env->heroes[caster].team;
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = 0;
+    th.x = env->heroes[target].x;
+    th.y = env->heroes[target].y;
+    th.radius = 50.0f;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_hoodwink_cast(D2EnvState *env, D2HeroExtState *ext,
                                   const D2MapData *map, int caster,
                                   int slot, float tx, float ty,
@@ -283,42 +311,21 @@ DOTA_HD int d2_hero_hoodwink_cast(D2EnvState *env, D2HeroExtState *ext,
         D2ModAggStats agg = d2_mod_aggregate(&ext->mods[caster]);
         float attack_dmg = h->base_dmg + agg.dmg;
         float raw = d2_hero_hoodwink_acorn_shot_damage(r, attack_dmg);
+        raw += 3.0f * d2_hero_hoodwink_acorn_shot_base_damage_pct(r);
         float slow = d2_hero_hoodwink_acorn_shot_slow_pct(r);
         float slow_dur = d2_hero_hoodwink_acorn_shot_slow_duration(r);
-        int bounces = d2_hero_hoodwink_acorn_shot_bounces(r);
-        float br = d2_hero_hoodwink_acorn_shot_bounce_range(r);
-        uint32_t visited = 0u;
-        int cur = primary;
-        for (int hit = 0; hit <= bounces; ++hit) {
-            if (cur < 0) break;
-            visited |= (1u << (uint32_t)cur);
-            D2Hero *t = &env->heroes[cur];
-            d2_hc_deal_hero_damage(env, ext, caster, cur, raw,
-                                   D2_DMG_PHYSICAL, 0);
-            if (t->alive) {
-                D2Modifier m{};
-                m.mod_id = D2_MOD_HOODWINK_ACORN_SHOT_SLOW;
-                m.caster_slot = (int8_t)caster;
-                m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-                m.duration = slow_dur;
-                m.delta_ms_pct = -slow;
-                d2_hc_apply_mod(env, ext, cur, &m);
-            }
-            if (hit >= bounces) break;
-            int next = -1;
-            float best_d2 = br * br;
-            for (int i = 0; i < D2_MAX_HEROES; ++i) {
-                if (visited & (1u << (uint32_t)i)) continue;
-                D2Hero *e = &env->heroes[i];
-                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-                float dx = e->x - t->x, dy = e->y - t->y;
-                float d2 = dx * dx + dy * dy;
-                if (d2 <= best_d2) {
-                    best_d2 = d2;
-                    next = i;
-                }
-            }
-            cur = next;
+        d2_hero_hoodwink_think_at(env, ext, caster, primary,
+                                  env->game_time + 12.0f * D2_DT,
+                                  raw, D2_DMG_PHYSICAL);
+        D2Hero *t = &env->heroes[primary];
+        if (t->alive) {
+            D2Modifier m{};
+            m.mod_id = D2_MOD_HOODWINK_ACORN_SHOT_SLOW;
+            m.caster_slot = (int8_t)caster;
+            m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            m.duration = slow_dur;
+            m.delta_ms_pct = -slow;
+            d2_hc_apply_mod(env, ext, primary, &m);
         }
         return 1;
     }
@@ -360,12 +367,23 @@ DOTA_HD int d2_hero_hoodwink_cast(D2EnvState *env, D2HeroExtState *ext,
         th.delay = dist / d2_hero_hoodwink_bushwhack_projectile_speed(r);
         th.duration = 0.0f;
         th.interval = 0.0f;
-        th.dmg = d2_hero_hoodwink_bushwhack_damage(r);
+        th.dmg = 0.0f;
         th.apply_mod_id = D2_MOD_HOODWINK_BUSHWHACK;
         th.apply_mod_dur = d2_hero_hoodwink_bushwhack_stun_duration(r);
         th.apply_state_mask = D2_STATE_STUNNED;
         th.apply_ms_pct = 0.0f;
         d2_thinker_spawn(ext->thinkers, &th);
+        int tgt = d2_hero_hoodwink_pick_enemy(env, caster, target_idx, px, py,
+                                              d2_hero_hoodwink_bushwhack_radius(r));
+        if (tgt >= 0) {
+            float per_tick = d2_hero_hoodwink_bushwhack_damage(r) / 6.0f;
+            for (int k = 0; k < 6; ++k) {
+                d2_hero_hoodwink_think_at(
+                    env, ext, caster, tgt,
+                    env->game_time + (23.0f + 9.0f * (float)k) * D2_DT,
+                    per_tick, D2_DMG_MAGICAL);
+            }
+        }
         return 1;
     }
 
@@ -396,56 +414,16 @@ DOTA_HD int d2_hero_hoodwink_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
-    /* slot == 3: Sharpshooter long-range magical linear wave + BREAK + slow. */
+    /* slot == 3: Sharpshooter release after the 5s windup. */
     int r = d2_hero_hoodwink_clamp3(rank);
-    float dx, dy;
-    if (fabsf(tx) > 1e-4f || fabsf(ty) > 1e-4f) {
-        dx = tx - h->x;
-        dy = ty - h->y;
-    } else if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-               env->heroes[target_idx].alive &&
-               env->heroes[target_idx].team != h->team) {
-        dx = env->heroes[target_idx].x - h->x;
-        dy = env->heroes[target_idx].y - h->y;
-    } else {
-        dx = cosf(h->yaw);
-        dy = sinf(h->yaw);
+    int tgt = d2_hero_hoodwink_pick_enemy(env, caster, target_idx, tx, ty,
+                                          d2_hero_hoodwink_sharpshooter_range(r));
+    if (tgt >= 0) {
+        d2_hero_hoodwink_think_at(env, ext, caster, tgt,
+                                  env->game_time + 155.0f * D2_DT,
+                                  d2_hero_hoodwink_sharpshooter_damage(r),
+                                  D2_DMG_MAGICAL);
     }
-    float len = sqrtf(dx * dx + dy * dy);
-    float ux, uy;
-    if (len < 1e-4f) {
-        ux = cosf(h->yaw);
-        uy = sinf(h->yaw);
-    } else {
-        ux = dx / len;
-        uy = dy / len;
-    }
-    float ox = h->x, oy = h->y;
-    float speed = d2_hero_hoodwink_sharpshooter_arrow_speed(r);
-    D2LinearWave w{};
-    w.effect_id = D2_FX_HOODWINK_SHARPSHOOTER;
-    w.team = h->team;
-    w.caster_slot = (int8_t)caster;
-    w.dmg_type = D2_DMG_MAGICAL;
-    w.pierces_bkb = 0u;
-    w.x = ox;
-    w.y = oy;
-    w.vx = ux * speed;
-    w.vy = uy * speed;
-    w.start_radius = d2_hero_hoodwink_sharpshooter_arrow_width(r);
-    w.end_radius = w.start_radius;
-    w.max_dist = d2_hero_hoodwink_sharpshooter_range(r);
-    w.dmg = d2_hero_hoodwink_sharpshooter_damage(r);
-    w.apply_mod_id = D2_MOD_HOODWINK_SHARPSHOOTER;
-    w.apply_mod_dur = d2_hero_hoodwink_sharpshooter_slow_duration(r);
-    w.apply_state_mask = D2_STATE_BROKEN;
-    w.apply_ms_pct = -d2_hero_hoodwink_sharpshooter_slow_pct(r);
-    d2_wave_spawn(ext->waves, &w);
-
-    float recoil = d2_hero_hoodwink_sharpshooter_recoil_distance(r);
-    float rx = ox - ux * recoil;
-    float ry = oy - uy * recoil;
-    d2_hc_blink_to(env, map, caster, rx, ry, recoil);
     return 1;
 }
 

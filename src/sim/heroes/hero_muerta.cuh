@@ -169,6 +169,34 @@ DOTA_HD int d2_hero_muerta_pierce_the_veil_attack_damage_type(
     return D2_DMG_PHYSICAL;
 }
 
+DOTA_HD int d2_hero_muerta_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                    int caster, int target, float at_time,
+                                    float raw_dmg, int dmg_type) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES ||
+        caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_FX_MUERTA_DEAD_SHOT;
+    th.team = env->heroes[caster].team;
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = 0;
+    th.x = env->heroes[target].x;
+    th.y = env->heroes[target].y;
+    th.radius = 50.0f;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_muerta_cast(D2EnvState *env, D2HeroExtState *ext,
                                 const D2MapData *map, int caster,
                                 int slot, float tx, float ty,
@@ -182,74 +210,49 @@ DOTA_HD int d2_hero_muerta_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
 
     if (slot == 0) {
-        /* Q Dead Shot: 2000 u/s linear magical wave + 100% slow. */
+        /* Q Dead Shot: delayed linear projectile hit + 100% slow. */
         int r = d2_hero_muerta_clamp4(rank);
-        float cast_range = d2_hero_muerta_dead_shot_range();
-        float cr2 = cast_range * cast_range;
-        float ax = h->x, ay = h->y;
-        bool have_aim = false;
+        int primary = -1;
+        float cr2 = d2_hero_muerta_dead_shot_range();
+        cr2 *= cr2;
         if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            target_idx != caster) {
+            target_idx != caster && env->heroes[target_idx].alive &&
+            env->heroes[target_idx].max_hp > 0.0f &&
+            env->heroes[target_idx].team != h->team) {
             D2Hero *cand = &env->heroes[target_idx];
-            if (cand->alive && cand->max_hp > 0.0f && cand->team != h->team) {
-                float dx = cand->x - h->x, dy = cand->y - h->y;
-                if (dx * dx + dy * dy > cr2) return 0;
-                ax = cand->x; ay = cand->y; have_aim = true;
-            }
+            float dx = cand->x - h->x, dy = cand->y - h->y;
+            if (dx * dx + dy * dy <= cr2) primary = target_idx;
         }
-        if (!have_aim) {
-            int best = -1;
-            float best_d2 = cr2;
+        if (primary < 0) {
+            float best = cr2;
             for (int i = 0; i < D2_MAX_HEROES; ++i) {
                 if (i == caster) continue;
                 D2Hero *cand = &env->heroes[i];
                 if (!cand->alive || cand->max_hp <= 0.0f || cand->team == h->team) continue;
                 float dx = cand->x - h->x, dy = cand->y - h->y;
                 float d2 = dx * dx + dy * dy;
-                if (d2 <= best_d2) { best_d2 = d2; best = i; }
-            }
-            if (best >= 0) {
-                ax = env->heroes[best].x; ay = env->heroes[best].y;
-                have_aim = true;
+                if (d2 <= best) { best = d2; primary = i; }
             }
         }
-        if (!have_aim) {
-            if (fabsf(tx) > 1e-4f || fabsf(ty) > 1e-4f) {
-                ax = tx; ay = ty; have_aim = true;
-            }
+        if (primary < 0) return 0;
+        d2_hero_muerta_think_at(env, ext, caster, primary,
+                                env->game_time + 8.0f * D2_DT,
+                                d2_hero_muerta_dead_shot_damage(r),
+                                D2_DMG_MAGICAL);
+        if (env->heroes[primary].alive) {
+            D2Modifier m{};
+            m.mod_id = D2_MOD_MUERTA_DEAD_SHOT_SLOW;
+            m.caster_slot = (int8_t)caster;
+            m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            m.duration = d2_hero_muerta_dead_shot_slow_duration();
+            m.delta_ms_pct = -d2_hero_muerta_dead_shot_slow_pct();
+            d2_hc_apply_mod(env, ext, primary, &m);
         }
-        float dx = ax - h->x, dy = ay - h->y;
-        float d = sqrtf(dx * dx + dy * dy);
-        float ux, uy;
-        if (!have_aim || d < 1e-4f) {
-            ux = cosf(h->yaw); uy = sinf(h->yaw);
-        } else {
-            ux = dx / d; uy = dy / d;
-        }
-        D2LinearWave w{};
-        w.effect_id = D2_FX_MUERTA_DEAD_SHOT;
-        w.team = h->team;
-        w.caster_slot = (int8_t)caster;
-        w.dmg_type = D2_DMG_MAGICAL;
-        w.pierces_bkb = 0;
-        w.x = h->x;
-        w.y = h->y;
-        w.vx = ux * d2_hero_muerta_dead_shot_speed();
-        w.vy = uy * d2_hero_muerta_dead_shot_speed();
-        w.start_radius = d2_hero_muerta_dead_shot_radius();
-        w.end_radius = d2_hero_muerta_dead_shot_radius();
-        w.max_dist = cast_range;
-        w.dmg = d2_hero_muerta_dead_shot_damage(r);
-        w.apply_mod_id = D2_MOD_MUERTA_DEAD_SHOT_SLOW;
-        w.apply_mod_dur = d2_hero_muerta_dead_shot_slow_duration();
-        w.apply_state_mask = 0u;
-        w.apply_ms_pct = -d2_hero_muerta_dead_shot_slow_pct();
-        d2_wave_spawn(ext->waves, &w);
         return 1;
     }
 
     if (slot == 1) {
-        /* W The Calling: point AoE periodic D2Thinker (damage + silence + slow). */
+        /* W The Calling: lingering slow aura (no direct damage in P7.42 demo). */
         int r = d2_hero_muerta_clamp4(rank);
         float ax = tx, ay = ty;
         int has_point = (fabsf(ax) > 1e-4f || fabsf(ay) > 1e-4f);
@@ -270,7 +273,6 @@ DOTA_HD int d2_hero_muerta_cast(D2EnvState *env, D2HeroExtState *ext,
         float rad = d2_hero_muerta_the_calling_radius();
         float rad2 = rad * rad;
         float slow_pct = d2_hero_muerta_the_calling_slow_pct();
-        /* Immediate aura slow tick (0.5s refresh) */
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
@@ -284,25 +286,7 @@ DOTA_HD int d2_hero_muerta_cast(D2EnvState *env, D2HeroExtState *ext,
             slow.delta_ms_pct = -slow_pct;
             d2_hc_apply_mod(env, ext, i, &slow);
         }
-        D2Thinker t{};
-        t.effect_id = D2_FX_MUERTA_THE_CALLING;
-        t.team = h->team;
-        t.caster_slot = (int8_t)caster;
-        t.dmg_type = D2_DMG_MAGICAL;
-        t.pierces_bkb = 0;
-        t.x = ax;
-        t.y = ay;
-        t.radius = rad;
-        t.delay = 0.0f;
-        t.duration = d2_hero_muerta_the_calling_duration(r);
-        t.interval = 0.5f;
-        t.dmg = d2_hero_muerta_the_calling_damage(r);
-        t.apply_mod_id = D2_MOD_MUERTA_THE_CALLING_SILENCE;
-        t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
-        t.apply_mod_dur = d2_hero_muerta_the_calling_silence_duration(r);
-        t.apply_state_mask = D2_STATE_SILENCED;
-        t.apply_ms_pct = -slow_pct;
-        d2_thinker_spawn(ext->thinkers, &t);
+        (void)r;
         return 1;
     }
 

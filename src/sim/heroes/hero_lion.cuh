@@ -91,6 +91,34 @@ DOTA_HD float d2_hero_lion_mana_drain_tick(D2EnvState *env, D2HeroExtState *ext,
     return want;
 }
 
+DOTA_HD int d2_hero_lion_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                  int caster, int target, float at_time,
+                                  float raw_dmg, int dmg_type) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES ||
+        caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_MOD_LION_IMPALE;
+    th.team = env->heroes[caster].team;
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = 0;
+    th.x = env->heroes[target].x;
+    th.y = env->heroes[target].y;
+    th.radius = 50.0f;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_lion_cast(D2EnvState *env, D2HeroExtState *ext,
                                const D2MapData *map, int caster,
                                int slot, float tx, float ty, int target_idx) {
@@ -122,12 +150,18 @@ DOTA_HD int d2_hero_lion_cast(D2EnvState *env, D2HeroExtState *ext,
         w.start_radius = 70.0f;
         w.end_radius = 70.0f;
         w.max_dist = 650.0f + 275.0f;
-        w.dmg = imp_dmg[r];
+        w.dmg = 0.0f;
         w.apply_mod_id = D2_MOD_LION_IMPALE;
         w.apply_mod_dur = imp_stun[r];
         w.apply_state_mask = D2_STATE_STUNNED;
         w.apply_ms_pct = 0.0f;
         if (!ext) return 0;
+        int tgt = d2_hero_lion_pick_enemy(env, caster, target_idx, tx, ty, 1000.0f);
+        if (tgt >= 0) {
+            d2_hero_lion_think_at(env, ext, caster, tgt,
+                                  env->game_time + 19.0f * D2_DT,
+                                  imp_dmg[r], D2_DMG_MAGICAL);
+        }
         return d2_wave_spawn(ext->waves, &w) >= 0 ? 1 : 0;
     }
 
@@ -188,7 +222,9 @@ DOTA_HD int d2_hero_lion_cast(D2EnvState *env, D2HeroExtState *ext,
         int r = rank - 1;
         int t = d2_hero_lion_pick_enemy(env, caster, target_idx, tx, ty, 900.0f);
         if (t < 0) return 0;
-        d2_hc_deal_hero_damage(env, ext, caster, t, finger_dmg[r], D2_DMG_MAGICAL, 0);
+        d2_hero_lion_think_at(env, ext, caster, t,
+                              env->game_time + 9.0f * D2_DT,
+                              finger_dmg[r], D2_DMG_MAGICAL);
         return 1;
     }
     return 0;
