@@ -535,10 +535,23 @@ static void test_requiem(void) {
     env.heroes[5].max_hp = 10000.0f;
     env.heroes[5].hp = 10000.0f;
     env.heroes[0].souls = 0;
-    cast_and_settle(&env, D2_CMD_CAST_R, 60);
+    step1(&env, mk_action(D2_CMD_CAST_R, 0, 0, 0), mk_action(D2_CMD_NOOP, 0, 0, 0),
+          NULL, NULL, NULL);
+    CHECK(env.heroes[0].cast_windup > 0.0f);
+    CHECK(env.heroes[0].cast_ability == 4);
+    float cd_on_resolve = -1.0f;
+    for (int i = 0; i < 120 && env.heroes[0].cast_ability != 0; ++i) {
+        step1(&env, mk_action(D2_CMD_NOOP, 0, 0, 0), mk_action(D2_CMD_NOOP, 0, 0, 0),
+              NULL, NULL, NULL);
+        if (env.heroes[0].cast_ability == 0) cd_on_resolve = env.heroes[0].cd_r;
+    }
+    CHECK(env.heroes[0].cast_ability == 0);
+    /* lvl 6 Requiem: exact 120 s cooldown and 150 mana even with 0 souls. */
+    CHECK_NEAR(cd_on_resolve, 120.0f, 1e-3f);
+    CHECK_NEAR(env.heroes[0].mp, 350.0f, 0.05f);
+    step_repeat(&env, mk_action(D2_CMD_NOOP, 0, 0, 0), mk_action(D2_CMD_NOOP, 0, 0, 0), 60);
     float dmg0 = 10000.0f - env.heroes[5].hp;
     CHECK_NEAR(dmg0, 80.0f * (1.0f - 0.27f), 0.05f); /* 1 line * 80 dmg * (1-27% MR) */
-    CHECK_NEAR(env.heroes[0].mp, 350.0f, 0.05f);
     CHECK(env.heroes[0].cd_r > 100.0f);
     /* More souls -> proportionally more lines/damage. */
     init_env(&env, 4101u);
@@ -556,6 +569,19 @@ static void test_requiem(void) {
     float dmg10 = 10000.0f - env.heroes[5].hp;
     CHECK_NEAR(dmg10, 11.0f * 80.0f * (1.0f - 0.27f), 0.05f);
     CHECK(dmg10 > dmg0 * 3.0f);
+    /* Requiem stays locked below level 6: no mana, cast, or cooldown. */
+    init_env(&env, 4102u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_rad_hero(&env, 0.0f, 0.0f, 0.0f);
+    env.heroes[0].level = 5;
+    env.heroes[0].mp = 500.0f;
+    env.heroes[0].max_mp = 500.0f;
+    step1(&env, mk_action(D2_CMD_CAST_R, 0, 0, 0), mk_action(D2_CMD_NOOP, 0, 0, 0),
+          NULL, NULL, NULL);
+    CHECK(env.heroes[0].cast_windup == 0.0f && env.heroes[0].cast_ability == 0);
+    CHECK_NEAR(env.heroes[0].mp, 500.0f, 1e-4f);
+    CHECK_NEAR(env.heroes[0].cd_r, 0.0f, 1e-4f);
 }
 
 static void test_creeps_cs_deny_souls(void) {
@@ -1666,6 +1692,126 @@ static void test_roshan_aegis_neutrals_wards(void) {
     }
 }
 
+static void test_walkable_spawn_and_wallslide(void) {
+    /* Blocked fountain cell: respawn snaps to nearest walkable cell. */
+    D2MapData custom = *test_map();
+    float fx = custom.rad_fountain_x;
+    float fy = custom.rad_fountain_y;
+    int fcell = d2_sim_cell_index(&custom, fx, fy);
+    custom.walk_grid[fcell] = 0u;
+    CHECK(!d2_sim_walkable(&custom, fx, fy));
+    float near_x = 0.0f, near_y = 0.0f;
+    CHECK(d2_sim_find_nearest_walkable(&custom, fx, fy, &near_x, &near_y) == 1);
+    CHECK(d2_sim_walkable(&custom, near_x, near_y));
+    CHECK(fabsf(near_x - fx) <= D2_NAV_CELL * 1.5f);
+    CHECK(fabsf(near_y - fy) <= D2_NAV_CELL * 1.5f);
+    float keep_x = near_x, keep_y = near_y;
+    CHECK(d2_sim_find_nearest_walkable(&custom, near_x, near_y, &keep_x, &keep_y) == 0);
+    CHECK_NEAR(keep_x, near_x, 1e-5f);
+    CHECK_NEAR(keep_y, near_y, 1e-5f);
+
+    D2EnvState env;
+    memset(&env, 0, sizeof(env));
+    d2_sim_reset_env(&env, &custom, D2_MODE_1V1_SF, 7001u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    env.heroes[0].alive = 0u;
+    env.heroes[0].hp = 0.0f;
+    env.heroes[0].moving = 0u;
+    env.heroes[0].respawn_timer = 0.01f;
+    D2Action noops[2];
+    noops[0] = mk_action(D2_CMD_NOOP, 0.0f, 0.0f, 0);
+    noops[1] = mk_action(D2_CMD_NOOP, 0.0f, 0.0f, 0);
+    d2_sim_step_env(&env, &custom, noops, 2, NULL, NULL, NULL);
+    CHECK(env.heroes[0].alive == 1u);
+    CHECK(d2_sim_walkable(&custom, env.heroes[0].x, env.heroes[0].y));
+    CHECK_NEAR(env.heroes[0].x, near_x, 1e-3f);
+    CHECK_NEAR(env.heroes[0].y, near_y, 1e-3f);
+    CHECK(!(env.heroes[0].x == fx && env.heroes[0].y == fy));
+
+    /* Tree wall across the mid diagonal: hero glides around, not stuck. */
+    D2MapData wall = *test_map();
+    for (int cy = 0; cy < D2_NAV_SIZE; ++cy) {
+        for (int cx = 0; cx < D2_NAV_SIZE; ++cx) {
+            float wx = -D2_MAP_HALF + ((float)cx + 0.5f) * D2_NAV_CELL;
+            float wy = -D2_MAP_HALF + ((float)cy + 0.5f) * D2_NAV_CELL;
+            if (d2_sim_absf(wx + wy) <= 64.0f &&
+                d2_sim_absf(wx - wy) <= 260.0f) {
+                wall.walk_grid[cy * D2_NAV_SIZE + cx] = 2u; /* tree */
+            }
+        }
+    }
+    CHECK(!d2_sim_walkable(&wall, 0.0f, 0.0f));
+    CHECK(d2_sim_walkable(&wall, -600.0f, -600.0f));
+    CHECK(d2_sim_walkable(&wall, 600.0f, 600.0f));
+    memset(&env, 0, sizeof(env));
+    d2_sim_reset_env(&env, &wall, D2_MODE_1V1_SF, 7002u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    env.next_wave_tick = 100000000;
+    place_rad_hero(&env, -600.0f, -600.0f, 0.25f * D2_SIM_PI);
+    env.heroes[0].z = d2_sim_map_z(&wall, -600.0f, -600.0f);
+    D2Action move_acts[2];
+    move_acts[0] = mk_action(D2_CMD_MOVE, 600.0f, 600.0f, 0);
+    move_acts[1] = mk_action(D2_CMD_NOOP, 0.0f, 0.0f, 0);
+    d2_sim_step_env(&env, &wall, move_acts, 1, NULL, NULL, NULL);
+    int stopped = 0;
+    int wall_ticks = 0;
+    for (; wall_ticks < 1200; ++wall_ticks) {
+        d2_sim_step_env(&env, &wall, noops, 1, NULL, NULL, NULL);
+        if (env.heroes[0].moving == 0u) { stopped = 1; break; }
+    }
+    CHECK(stopped == 1);
+    float ex = 600.0f - env.heroes[0].x;
+    float ey = 600.0f - env.heroes[0].y;
+    CHECK(ex * ex + ey * ey <= 16.0f * 16.0f);
+    CHECK(env.heroes[0].x > 300.0f && env.heroes[0].y > 300.0f);
+    CHECK(d2_sim_walkable(&wall, env.heroes[0].x, env.heroes[0].y));
+    CHECK(wall_ticks > 100 && wall_ticks < 1200);
+
+    /* A unit caught inside blocked terrain nudges out instead of freezing. */
+    place_rad_hero(&env, 0.0f, 0.0f, 0.25f * D2_SIM_PI);
+    env.heroes[0].moving = 0u;
+    move_acts[0] = mk_action(D2_CMD_MOVE, 600.0f, 600.0f, 0);
+    d2_sim_step_env(&env, &wall, move_acts, 1, NULL, NULL, NULL);
+    for (int i = 0; i < 20; ++i) {
+        d2_sim_step_env(&env, &wall, noops, 1, NULL, NULL, NULL);
+    }
+    CHECK(d2_sim_walkable(&wall, env.heroes[0].x, env.heroes[0].y));
+
+    /* Blink into a wide blocked band must still land on a walkable cell. */
+    D2MapData blink_map = *test_map();
+    for (int cy = 126; cy <= 130; ++cy) {
+        for (int cx = 128; cx <= 145; ++cx) {
+            blink_map.walk_grid[cy * D2_NAV_SIZE + cx] = 2u;
+        }
+    }
+    CHECK(d2_sim_walkable(&blink_map, -32.0f, 32.0f));
+    CHECK(!d2_sim_walkable(&blink_map, 500.0f, 32.0f));
+    const int32_t lu[D2_MAX_HEROES] = { 39, 5, 6, 8, 1, 11, 2, 7, 25, 30 };
+    D2EnvState benv;
+    memset(&benv, 0, sizeof(benv));
+    for (int k = 0; k < D2_MAX_HEROES; ++k) benv.lineup[k] = lu[k];
+    d2_sim_reset_env(&benv, &blink_map, D2_MODE_5V5, 7003u);
+    clear_creeps(&benv);
+    clear_projectiles(&benv);
+    benv.next_wave_tick = 100000000;
+    place_slot(&benv, 0, -32.0f, 32.0f, 0.0f);
+    benv.heroes[0].max_mp = 500.0f;
+    benv.heroes[0].mp = 500.0f;
+    D2Action acts10[D2_MAX_HEROES];
+    for (int i = 0; i < D2_MAX_HEROES; ++i) acts10[i] = mk_action(D2_CMD_NOOP, 0.0f, 0.0f, 0);
+    acts10[0] = mk_action(D2_CMD_CAST_W, 2000.0f, 32.0f, 0);
+    d2_sim_step_env(&benv, &blink_map, acts10, 1, NULL, NULL, NULL);
+    acts10[0] = mk_action(D2_CMD_NOOP, 0.0f, 0.0f, 0);
+    for (int i = 0; i < 30; ++i) {
+        d2_sim_step_env(&benv, &blink_map, acts10, 1, NULL, NULL, NULL);
+    }
+    CHECK(benv.heroes[0].cd_w > 10.0f);
+    CHECK(benv.heroes[0].x > 900.0f);
+    CHECK(d2_sim_walkable(&blink_map, benv.heroes[0].x, benv.heroes[0].y));
+}
+
 static void test_obs_finiteness_and_fow_masking(void) {
     D2EnvState env;
     init_env(&env, 8001u);
@@ -1917,6 +2063,7 @@ int main(void) {
     test_5v5_3lanes_towers_ancient();
     test_5v5_abilities_cc_buyback();
     test_roshan_aegis_neutrals_wards();
+    test_walkable_spawn_and_wallslide();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

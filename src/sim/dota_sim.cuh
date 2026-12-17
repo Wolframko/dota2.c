@@ -571,6 +571,153 @@ DOTA_HD int d2_sim_move_unit(const D2MapData *map, float *x, float *y, float nx,
     return 0;
 }
 
+/* Find the nearest walkable NavGrid cell center for a coordinate that sits
+ * inside blocked terrain (base/fountain geometry, trees, cliffs, water).
+ * If (x, y) is already walkable it is returned unchanged. Returns 1 when the
+ * coordinate was relocated onto a walkable cell center, 0 otherwise. */
+DOTA_HD int d2_sim_find_nearest_walkable(const D2MapData *map, float x, float y,
+                                         float *out_x, float *out_y) {
+    if (d2_sim_walkable(map, x, y)) {
+        if (out_x) *out_x = x;
+        if (out_y) *out_y = y;
+        return 0;
+    }
+    int cx = (int)floorf((x + D2_MAP_HALF) / D2_NAV_CELL);
+    int cy = (int)floorf((y + D2_MAP_HALF) / D2_NAV_CELL);
+    if (cx < 0) cx = 0;
+    if (cx >= D2_NAV_SIZE) cx = D2_NAV_SIZE - 1;
+    if (cy < 0) cy = 0;
+    if (cy >= D2_NAV_SIZE) cy = D2_NAV_SIZE - 1;
+    for (int r = 1; r <= 16; ++r) {
+        int found = 0;
+        int best_d2 = 0x7fffffff;
+        int best_dx = 0, best_dy = 0;
+        for (int dy = -r; dy <= r; ++dy) {
+            for (int dx = -r; dx <= r; ++dx) {
+                if (dx > -r && dx < r && dy > -r && dy < r) continue;
+                int nx = cx + dx;
+                int ny = cy + dy;
+                if (nx < 0 || nx >= D2_NAV_SIZE || ny < 0 || ny >= D2_NAV_SIZE) continue;
+                if (!(map->walk_grid[ny * D2_NAV_SIZE + nx] & 1u)) continue;
+                int d2 = dx * dx + dy * dy;
+                if (!found || d2 < best_d2) {
+                    found = 1;
+                    best_d2 = d2;
+                    best_dx = dx;
+                    best_dy = dy;
+                }
+            }
+        }
+        if (found) {
+            if (out_x) {
+                *out_x = -D2_MAP_HALF + ((float)(cx + best_dx) + 0.5f) * D2_NAV_CELL;
+            }
+            if (out_y) {
+                *out_y = -D2_MAP_HALF + ((float)(cy + best_dy) + 0.5f) * D2_NAV_CELL;
+            }
+            return 1;
+        }
+    }
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+    return 0;
+}
+
+/* Steer a unit by step_len along (ux, uy), sliding along obstacles and
+ * trying rotated headings (closest to the desired heading on the wall's
+ * open side first). If the unit is standing inside blocked terrain, nudge
+ * it toward the nearest walkable cell center instead of letting it freeze
+ * forever. Returns 1 if the position changed. */
+DOTA_HD int d2_sim_move_step_goal(const D2MapData *map, float *x, float *y,
+                                  float ux, float uy, float step_len,
+                                  float goal_x, float goal_y) {
+    if (!x || !y || step_len <= 0.0f) return 0;
+    float len = sqrtf(ux * ux + uy * uy);
+    if (!(len > 1.0e-6f)) return 0;
+    float inv_len = 1.0f / len;
+    ux *= inv_len;
+    uy *= inv_len;
+
+    if (!d2_sim_walkable(map, *x, *y)) {
+        float wx = *x, wy = *y;
+        d2_sim_find_nearest_walkable(map, *x, *y, &wx, &wy);
+        float bx = wx - *x;
+        float by = wy - *y;
+        float bd = sqrtf(bx * bx + by * by);
+        if (bd > 1.0e-4f) {
+            float move = (step_len < bd) ? step_len : bd;
+            float inv_bd = move / bd;
+            *x += bx * inv_bd;
+            *y += by * inv_bd;
+            return 1;
+        }
+    }
+
+    float nx = *x + ux * step_len;
+    float ny = *y + uy * step_len;
+    if (d2_sim_walkable(map, nx, ny)) { *x = nx; *y = ny; return 1; }
+
+    /* Left (+90 deg, CCW) obstacle tangent; follow a consistent side so
+     * sliding never oscillates against the goal line. goal_x/goal_y are
+     * kept in the signature for callers that bias initial side selection. */
+    (void)goal_x; (void)goal_y;
+    int side = 1;
+    float ptx = -uy;
+    float pty = ux;
+
+    /* Axis-aligned wall slides, unless they would undo the chosen tangent. */
+    if (ux > 0.2f || ux < -0.2f) {
+        float dot_t = ux * ptx;
+        if (dot_t >= -1.0e-4f) {
+            nx = *x + ux * step_len;
+            ny = *y;
+            if (d2_sim_walkable(map, nx, ny)) { *x = nx; return 1; }
+        }
+    }
+    if (uy > 0.2f || uy < -0.2f) {
+        float dot_t = uy * pty;
+        if (dot_t >= -1.0e-4f) {
+            nx = *x;
+            ny = *y + uy * step_len;
+            if (d2_sim_walkable(map, nx, ny)) { *y = ny; return 1; }
+        }
+    }
+
+    /* Rotated steering angles: 30/60/90/120 deg, trying the open side first. */
+    for (int pass = 0; pass < 2; ++pass) {
+        float sign = (pass == 0) ? (float)side : (float)(-side);
+        for (int ai = 0; ai < 6; ++ai) {
+            float ca, sa_mag;
+            if (ai == 0) { ca = 0.8660254f; sa_mag = 0.5f; }
+            else if (ai == 1) { ca = 0.5f; sa_mag = 0.8660254f; }
+            else if (ai == 2) { ca = 0.0f; sa_mag = 1.0f; }
+            else if (ai == 3) { ca = -0.5f; sa_mag = 0.8660254f; }
+            else if (ai == 4) { ca = -0.8660254f; sa_mag = 0.5f; }
+            else { ca = -1.0f; sa_mag = 0.0f; }
+            float sa = sa_mag * sign;
+            float rx = ux * ca - uy * sa;
+            float ry = ux * sa + uy * ca;
+            float cx = *x + rx * step_len;
+            float cy = *y + ry * step_len;
+            if (d2_sim_walkable(map, cx, cy)) {
+                *x = cx;
+                *y = cy;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+DOTA_HD int d2_sim_move_step(const D2MapData *map, float *x, float *y,
+                              float ux, float uy, float step_len) {
+    float len = sqrtf(ux * ux + uy * uy);
+    if (!(len > 1.0e-6f)) return 0;
+    float gx = *x + ux * (1.0f / len);
+    float gy = *y + uy * (1.0f / len);
+    return d2_sim_move_step_goal(map, x, y, ux, uy, step_len, gx, gy);
+}
+
 DOTA_HD int d2_sim_los_clear(const D2MapData *map, float x0, float y0, float x1, float y1) {
     float dx = x1 - x0;
     float dy = y1 - y0;
@@ -1045,6 +1192,7 @@ DOTA_HD void d2_sim_setup_hero(D2Hero *h, int slot, int mode, const D2MapData *m
         y = by + dy * along + dx * lat;
         if (!d2_sim_walkable(map, x, y)) { x = bx; y = by; }
     }
+    d2_sim_find_nearest_walkable(map, x, y, &x, &y);
     h->team = (uint8_t)team;
     h->hero_id = hid;
     h->lane = lane;
@@ -1099,6 +1247,7 @@ DOTA_HD void d2_sim_respawn_hero(D2EnvState *env, const D2MapData *map, int slot
     D2Hero *h = &env->heroes[slot];
     float fx = (h->team == 0u) ? map->rad_fountain_x : map->dire_fountain_x;
     float fy = (h->team == 0u) ? map->rad_fountain_y : map->dire_fountain_y;
+    d2_sim_find_nearest_walkable(map, fx, fy, &fx, &fy);
     h->x = fx;
     h->y = fy;
     h->z = d2_sim_map_z(map, fx, fy);
@@ -1150,6 +1299,7 @@ DOTA_HD void d2_sim_spawn_wave(D2EnvState *env, const D2MapData *map) {
                 x = t1x + dirx * along;
                 y = t1y + diry * along;
             }
+            d2_sim_find_nearest_walkable(map, x, y, &x, &y);
             c->x = x;
             c->y = y;
             c->z = d2_sim_map_z(map, x, y);
@@ -1211,6 +1361,7 @@ DOTA_HD void d2_sim_spawn_wave_5v5(D2EnvState *env, const D2MapData *map) {
                     y = by + diry * along;
                     if (!d2_sim_walkable(map, x, y)) { x = bx; y = by; }
                 }
+                d2_sim_find_nearest_walkable(map, x, y, &x, &y);
                 c->x = x;
                 c->y = y;
                 c->z = d2_sim_map_z(map, x, y);
@@ -2000,6 +2151,7 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
             uy = dy * inv;
             use = (dist > range) ? range : dist;
         }
+        int landed = 0;
         for (int trial = 0; trial < 8; ++trial) {
             float scale = 1.0f - 0.125f * (float)trial;
             float px = h->x + ux * use * scale;
@@ -2010,7 +2162,20 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
                 h->x = px;
                 h->y = py;
                 h->z = d2_sim_map_z(map, px, py);
+                landed = 1;
                 break;
+            }
+        }
+        if (!landed) {
+            float px = h->x + ux * use;
+            float py = h->y + uy * use;
+            px = d2_sim_clampf(px, -D2_MAP_HALF + 16.0f, D2_MAP_HALF - 16.0f);
+            py = d2_sim_clampf(py, -D2_MAP_HALF + 16.0f, D2_MAP_HALF - 16.0f);
+            int relocated = d2_sim_find_nearest_walkable(map, px, py, &px, &py);
+            if (relocated || d2_sim_walkable(map, px, py)) {
+                h->x = px;
+                h->y = py;
+                h->z = d2_sim_map_z(map, px, py);
             }
         }
         return;
@@ -2234,10 +2399,7 @@ DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int s
             if (d2_sim_absf(rem) <= 0.5f) {
                 float step = d2_sim_hero_mspeed(h) * D2_DT;
                 if (step > dist) step = dist;
-                float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
-                float nx = h->x + dx * inv * step;
-                float ny = h->y + dy * inv * step;
-                d2_sim_move_unit(map, &h->x, &h->y, nx, ny);
+                d2_sim_move_step_goal(map, &h->x, &h->y, dx, dy, step, tx, ty);
                 h->z = d2_sim_map_z(map, h->x, h->y);
             }
         }
@@ -2257,12 +2419,9 @@ DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int s
         if (d2_sim_absf(rem) <= 0.5f) {
             float step = d2_sim_hero_mspeed(h) * D2_DT;
             if (step > dist) step = dist;
-            float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
-            float nx = h->x + dx * inv * step;
-            float ny = h->y + dy * inv * step;
-            int moved = d2_sim_move_unit(map, &h->x, &h->y, nx, ny);
+            d2_sim_move_step_goal(map, &h->x, &h->y, dx, dy, step,
+                                  h->move_tx, h->move_ty);
             h->z = d2_sim_map_z(map, h->x, h->y);
-            if (!moved) h->moving = 0u;
         }
         return;
     }
@@ -2285,10 +2444,7 @@ DOTA_HD void d2_sim_neutral_creep_tick(D2EnvState *env, const D2MapData *map, in
         float dist = sqrtf(od2);
         float step = 325.0f * D2_DT;
         if (step > dist) step = dist;
-        float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
-        float nx = c->x - odx * inv * step;
-        float ny = c->y - ody * inv * step;
-        d2_sim_move_unit(map, &c->x, &c->y, nx, ny);
+        d2_sim_move_step_goal(map, &c->x, &c->y, -odx, -ody, step, ox, oy);
         c->z = d2_sim_map_z(map, c->x, c->y);
         return;
     }
@@ -2307,10 +2463,7 @@ DOTA_HD void d2_sim_neutral_creep_tick(D2EnvState *env, const D2MapData *map, in
             float dist = sqrtf(od2);
             float step = 220.0f * D2_DT;
             if (step > dist) step = dist;
-            float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
-            float nx = c->x - odx * inv * step;
-            float ny = c->y - ody * inv * step;
-            d2_sim_move_unit(map, &c->x, &c->y, nx, ny);
+            d2_sim_move_step_goal(map, &c->x, &c->y, -odx, -ody, step, ox, oy);
             c->z = d2_sim_map_z(map, c->x, c->y);
         }
         return;
@@ -2337,10 +2490,7 @@ DOTA_HD void d2_sim_neutral_creep_tick(D2EnvState *env, const D2MapData *map, in
     } else {
         float step = 250.0f * D2_DT;
         if (step > dist) step = dist;
-        float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
-        float nx = c->x + dx * inv * step;
-        float ny = c->y + dy * inv * step;
-        d2_sim_move_unit(map, &c->x, &c->y, nx, ny);
+        d2_sim_move_step_goal(map, &c->x, &c->y, dx, dy, step, th->x, th->y);
         c->z = d2_sim_map_z(map, c->x, c->y);
     }
 }
@@ -2469,10 +2619,7 @@ DOTA_HD void d2_sim_lane_creep_tick(D2EnvState *env, const D2MapData *map, int c
         } else {
             float step = 325.0f * D2_DT;
             if (step > dist) step = dist;
-            float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
-            float nx = c->x + dx * inv * step;
-            float ny = c->y + dy * inv * step;
-            d2_sim_move_unit(map, &c->x, &c->y, nx, ny);
+            d2_sim_move_step_goal(map, &c->x, &c->y, dx, dy, step, tx, ty);
             c->z = d2_sim_map_z(map, c->x, c->y);
         }
         return;
@@ -2508,10 +2655,7 @@ DOTA_HD void d2_sim_lane_creep_tick(D2EnvState *env, const D2MapData *map, int c
     if (mdist > 1.0f) {
         float step = 325.0f * D2_DT;
         if (step > mdist) step = mdist;
-        float inv = 1.0f / mdist;
-        float nx = c->x + mdx * inv * step;
-        float ny = c->y + mdy * inv * step;
-        d2_sim_move_unit(map, &c->x, &c->y, nx, ny);
+        d2_sim_move_step_goal(map, &c->x, &c->y, mdx, mdy, step, wx, wy);
         c->z = d2_sim_map_z(map, c->x, c->y);
     }
 }
@@ -2649,10 +2793,7 @@ DOTA_HD void d2_sim_creeps_tick(D2EnvState *env, const D2MapData *map) {
             } else {
                 float step = 325.0f * D2_DT;
                 if (step > dist) step = dist;
-                float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
-                float nx = c->x + dx * inv * step;
-                float ny = c->y + dy * inv * step;
-                d2_sim_move_unit(map, &c->x, &c->y, nx, ny);
+                d2_sim_move_step_goal(map, &c->x, &c->y, dx, dy, step, tx, ty);
                 c->z = d2_sim_map_z(map, c->x, c->y);
             }
         } else {
@@ -2668,10 +2809,9 @@ DOTA_HD void d2_sim_creeps_tick(D2EnvState *env, const D2MapData *map) {
             if (dist > 1.0f) {
                 float step = 325.0f * D2_DT;
                 if (step > dist) step = dist;
-                float inv = 1.0f / dist;
-                float nx = c->x + dx * inv * step;
-                float ny = c->y + dy * inv * step;
-                d2_sim_move_unit(map, &c->x, &c->y, nx, ny);
+                float gx = (tower_found >= 0) ? tower_x : c->x + dx;
+                float gy = (tower_found >= 0) ? tower_y : c->y + dy;
+                d2_sim_move_step_goal(map, &c->x, &c->y, dx, dy, step, gx, gy);
                 c->z = d2_sim_map_z(map, c->x, c->y);
             }
         }
@@ -2890,6 +3030,7 @@ DOTA_HD void d2_sim_spawn_camp_creeps(D2EnvState *env, const D2MapData *map, int
         float px = ox + ((k == 0) ? -45.0f : 55.0f);
         float py = oy + ((k == 0) ? 25.0f : -35.0f);
         if (!d2_sim_walkable(map, px, py)) { px = ox; py = oy; }
+        d2_sim_find_nearest_walkable(map, px, py, &px, &py);
         c->x = px;
         c->y = py;
         c->z = d2_sim_map_z(map, px, py);
