@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "dota2.h"
+#include "dota2_abilities_742.h"
 #include "dota_sim.cuh"
 
 /* CUDA-native extensions implemented in dota_cuda.cu */
