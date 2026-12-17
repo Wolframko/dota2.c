@@ -37,3 +37,9 @@ cuda: $(OUT_DIR)
 
 clean:
 	rm -rf $(OUT_DIR)
+
+$(OUT_DIR)/fuzz_sim: src/tools/fuzz_sim.cpp src/sim/dota_cpu.cpp src/sim/dota_sim.cuh include/dota2.h | $(OUT_DIR)
+	$(CXX) $(CXXFLAGS) -o $@ src/tools/fuzz_sim.cpp src/sim/dota_cpu.cpp $(LDFLAGS)
+
+fuzz: $(OUT_DIR)/fuzz_sim
+	./$(OUT_DIR)/fuzz_sim --envs 128 --steps 1000
