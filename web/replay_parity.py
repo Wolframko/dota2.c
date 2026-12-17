@@ -346,16 +346,31 @@ class ReplayParityController:
             tx, ty = float(o["tx"]), float(o["ty"])
             tslot = int(o["target_slot"])
             aslot = int(o["ability_slot"])
-            if ot in (1, 2, 3):  # MOVE_TO_POSITION, MOVE_TO_TARGET, ATTACK_MOVE
+            if ot in (1, 3):  # MOVE_TO_POSITION, ATTACK_MOVE
                 arr[slot].cmd = 1
                 arr[slot].tx = tx
                 arr[slot].ty = ty
                 arr[slot].target_idx = -1
+            elif ot == 2:  # MOVE_TO_TARGET (resolve target hero/creep coords, never walk to 0,0!)
+                if 0 <= tslot < 10:
+                    th = gt["heroes"][tslot]
+                    arr[slot].cmd = 1
+                    arr[slot].tx = float(th["x"])
+                    arr[slot].ty = float(th["y"])
+                    arr[slot].target_idx = -1
+                else:
+                    cidx = self.creep_ent_to_idx.get(int(o["target_ent"]), -1)
+                    if 0 <= cidx < len(gt["creeps"]):
+                        gc = gt["creeps"][cidx]
+                        arr[slot].cmd = 1
+                        arr[slot].tx = float(gc["x"])
+                        arr[slot].ty = float(gc["y"])
+                        arr[slot].target_idx = -1
             elif ot == 4:  # ATTACK_TARGET (hero OR lane/neutral creep!)
                 if 0 <= tslot < 10:
                     arr[slot].cmd = 3
-                    arr[slot].tx = tx
-                    arr[slot].ty = ty
+                    arr[slot].tx = float(gt["heroes"][tslot]["x"])
+                    arr[slot].ty = float(gt["heroes"][tslot]["y"])
                     arr[slot].target_idx = tslot
                 else:
                     cidx = self.creep_ent_to_idx.get(int(o["target_ent"]), -1)
@@ -368,8 +383,12 @@ class ReplayParityController:
                         arr[slot].cmd = 2
             elif ot in (5, 6, 8) and 0 <= aslot <= 3:  # CAST_POSITION / TARGET / NO_TARGET
                 arr[slot].cmd = 6 + aslot
-                arr[slot].tx = tx
-                arr[slot].ty = ty
+                if ot == 6 and 0 <= tslot < 10:
+                    arr[slot].tx = float(gt["heroes"][tslot]["x"])
+                    arr[slot].ty = float(gt["heroes"][tslot]["y"])
+                else:
+                    arr[slot].tx = tx
+                    arr[slot].ty = ty
                 arr[slot].target_idx = tslot if tslot >= 0 else 0
             elif ot in (10, 21):  # HOLD_POSITION / STOP
                 arr[slot].cmd = 2
