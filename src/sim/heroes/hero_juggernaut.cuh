@@ -108,7 +108,8 @@ DOTA_HD int d2_hero_juggernaut_cast(D2EnvState *env, D2HeroExtState *ext,
             th.delay = 0.0f;
             th.duration = 5.0f;
             th.interval = 0.2f;
-            th.dmg = tick_dmg[r];
+            /* DPS value is per-second; each 0.2s tick deals 20% of it. */
+            th.dmg = tick_dmg[r] * 0.2f;
             d2_thinker_spawn(ext->thinkers, &th);
 
             D2Modifier m{};

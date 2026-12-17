@@ -278,7 +278,14 @@ DOTA_HD int d2_hero_batrider_cast(D2EnvState *env, D2HeroExtState *ext,
             m.delta_ms_pct = -d2_hero_batrider_sticky_napalm_slow_per_stack(rk);
             m.dot_dmg = d2_hero_batrider_sticky_napalm_damage(rk);
             m.dot_dmg_type = D2_DMG_MAGICAL;
-            if (d2_hc_apply_mod(env, ext, i, &m)) ++hits;
+            if (d2_hc_apply_mod(env, ext, i, &m)) {
+                /* Sticky Napalm deals its application damage on cast. */
+                d2_hc_deal_hero_damage(
+                    env, ext, caster, i,
+                    d2_hero_batrider_sticky_napalm_application_damage(rk),
+                    D2_DMG_MAGICAL, 0);
+                ++hits;
+            }
         }
         (void)hits;
         return 1;

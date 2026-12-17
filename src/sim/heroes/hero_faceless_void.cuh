@@ -202,12 +202,31 @@ DOTA_HD int d2_hero_faceless_void_cast(D2EnvState *env, D2HeroExtState *ext,
             m.caster_slot = (int8_t)caster;
             m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
             m.duration = dur;
-            m.tick_interval = 1.0f;
-            m.dot_dmg = tick_dmg;
-            m.dot_dmg_type = D2_DMG_MAGICAL;
             m.delta_ms_pct = -slow_pct * 0.01f;
             m.delta_as = -slow_pct;
             d2_hc_apply_mod(env, ext, i, &m);
+        }
+        /* Damage pulses start one second after the debuff and stop at 8s
+         * (Source 2 records 8 ticks inside the 9s debuff window). */
+        if (ext) {
+            D2Thinker th{};
+            th.effect_id = 41112u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = h->x;
+            th.y = h->y;
+            th.radius = 700.0f;
+            th.delay = 1.05f;
+            th.duration = 7.1f;
+            th.interval = 1.0f;
+            th.dmg = tick_dmg;
+            th.apply_mod_id = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
         }
         return 1;
     }
@@ -246,38 +265,19 @@ DOTA_HD int d2_hero_faceless_void_cast(D2EnvState *env, D2HeroExtState *ext,
         float radius = d2_hero_fv_chronosphere_radius(rank);
         float dur = d2_hero_fv_chronosphere_duration(rank);
 
-        D2Thinker t{};
-        t.effect_id = D2_FX_FV_CHRONO;
-        t.team = h->team;
-        t.caster_slot = (int8_t)caster;
-        t.dmg_type = D2_DMG_MAGICAL;
-        t.pierces_bkb = 1;
-        t.x = ax;
-        t.y = ay;
-        t.radius = radius;
-        t.delay = 0.0f;
-        t.duration = dur;
-        t.interval = 0.0f;
-        t.dmg = 0.0f;
-        t.apply_mod_id = D2_MOD_FV_CHRONO_STUN;
-        t.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
-        t.apply_mod_dur = dur;
-        t.apply_state_mask = D2_STATE_STUNNED;
-        t.apply_ms_pct = 0.0f;
-        if (ext) d2_thinker_spawn(ext->thinkers, &t);
-
         float rad2 = radius * radius;
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
             float ex = e->x - ax, ey = e->y - ay;
             if (ex * ex + ey * ey > rad2) continue;
+            /* Chronosphere applies the 0.1s root marker to affected units. */
             D2Modifier m{};
             m.mod_id = D2_MOD_FV_CHRONO_STUN;
             m.caster_slot = (int8_t)caster;
             m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
-            m.duration = dur;
-            m.state_mask = D2_STATE_STUNNED;
+            m.duration = 0.1f;
+            m.state_mask = D2_STATE_ROOTED;
             d2_hc_apply_mod(env, ext, i, &m);
         }
 

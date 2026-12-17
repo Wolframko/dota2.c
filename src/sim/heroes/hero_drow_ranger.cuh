@@ -21,6 +21,8 @@
 #define D2_MOD_DR_MARKSMANSHIP 1304u
 
 #define D2_DR_MULTISHOT_WAVES  3
+/* Marksmanship passive bonus attack damage applied to Multishot waves. */
+#define D2_DR_MARKSMANSHIP_BONUS_DMG 47.68f
 
 DOTA_HD int d2_hero_drow_ranger_pick_enemy(D2EnvState *env, int caster,
                                             int target_idx, float tx, float ty,
@@ -167,35 +169,37 @@ DOTA_HD int d2_hero_drow_ranger_cast(D2EnvState *env, D2HeroExtState *ext,
         if (rank > 4) rank = 4;
         int r = rank - 1;
         D2ModAggStats agg = ext ? d2_mod_aggregate(&ext->mods[caster]) : D2ModAggStats{};
-        float attack_dmg = h->base_dmg + agg.dmg;
+        float attack_dmg = h->base_dmg + agg.dmg +
+                           D2_DR_MARKSMANSHIP_BONUS_DMG;
         if (attack_dmg < 0.0f) attack_dmg = 0.0f;
-        float dirx, diry;
-        d2_hero_drow_ranger_aim(env, caster, target_idx, tx, ty, &dirx, &diry);
         const float range = 850.0f;
-        const float cos_half_angle = cosf(25.0f * D2_PI_F / 180.0f);
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (i == caster || !e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float ex = e->x - h->x, ey = e->y - h->y;
-            float dist = sqrtf(ex * ex + ey * ey);
-            if (dist > range) continue;
-            if (dist > 1e-4f) {
-                float dot = (ex * dirx + ey * diry) / dist;
-                if (dot < cos_half_angle) continue;
-            }
-            for (int w = 0; w < D2_DR_MULTISHOT_WAVES; ++w) {
-                if (!e->alive) break;
-                d2_hc_deal_hero_damage(env, ext, caster, i,
-                                       attack_dmg * dmg_pct[r], D2_DMG_PHYSICAL, 0);
-            }
+        /* Three phased arrows volleys ~0.55s apart. */
+        if (ext) {
+            D2Thinker waves{};
+            waves.effect_id = 13011u;
+            waves.team = h->team;
+            waves.caster_slot = (int8_t)caster;
+            waves.dmg_type = D2_DMG_PHYSICAL;
+            waves.pierces_bkb = 0;
+            waves.x = h->x;
+            waves.y = h->y;
+            waves.radius = range;
+            waves.delay = 0.15f;
+            waves.duration = 1.25f;
+            waves.interval = 0.55f;
+            waves.dmg = attack_dmg * dmg_pct[r];
+            waves.apply_mod_id = 0u;
+            waves.apply_mod_dur = 0.0f;
+            waves.apply_state_mask = 0u;
+            waves.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &waves);
         }
-        /* Self disarm + 35% movement slow for 1.75s during the volley. */
+        /* Self disarm for 1.75s during the volley. */
         D2Modifier self_m{};
         self_m.mod_id = D2_MOD_DR_MULTISHOT;
         self_m.caster_slot = (int8_t)caster;
         self_m.flags = 0;
         self_m.duration = 1.75f;
-        self_m.delta_ms_pct = -0.35f;
         self_m.state_mask = D2_STATE_DISARMED;
         d2_hc_apply_mod(env, ext, caster, &self_m);
         return 1;
