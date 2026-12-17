@@ -54,11 +54,46 @@ DOTA_HD float d2_hero_antimage_mana_break_hit(D2EnvState *env, D2HeroExtState *e
     if (!h->alive || !th->alive || th->max_hp <= 0.0f || th->team == h->team) {
         return 0.0f;
     }
-    float burned = d2_hero_antimage_mana_break_burn(env, ext, caster, target);
-    float raw = (attack_dmg > 0.0f ? attack_dmg : 0.0f) + burned * 0.65f;
+    int rank = d2_hc_ability_rank(env, ext, caster, 0);
+    if (rank <= 0) return 0.0f;
+    static const float mana_flat[4] = { 25.0f, 30.0f, 35.0f, 40.0f };
+    static const float mana_pct[4] = { 1.8f, 2.7f, 3.6f, 4.5f };
+    int r = rank - 1;
+    /* Aghanim's Scepter raises Mana Break's max-mana burn from 4.5% to 6%. */
+    float pct = (h->max_hp > 1900.0f) ? 6.0f : mana_pct[r];
+    float burn = mana_flat[r] + th->max_mp * pct * 0.01f;
+    if (burn > th->mp) burn = th->mp;
+    if (burn < 0.0f) burn = 0.0f;
+    th->mp -= burn;
+    float raw = (attack_dmg > 0.0f ? attack_dmg : 0.0f) + burn * 0.65f;
     if (raw <= 0.0f) return 0.0f;
-    return d2_hc_deal_hero_damage(env, ext, caster, target, raw,
-                                  D2_DMG_PHYSICAL, 0);
+    float dealt = d2_hc_deal_hero_damage(env, ext, caster, target, raw,
+                                         D2_DMG_PHYSICAL, 0);
+    /* Persecutor innate: every 10th attack (7th with Scepter) slows 0.75s. */
+    int trigger = (h->max_hp > 1900.0f) ? 7 : 10;
+    D2Modifier cnt{};
+    cnt.mod_id = 198u;
+    cnt.caster_slot = (int8_t)caster;
+    cnt.flags = 0u;
+    cnt.duration = -1.0f;
+    cnt.stacks = 1;
+    cnt.max_stacks = 255;
+    d2_hc_apply_mod(env, ext, caster, &cnt);
+    int stacks = 0;
+    for (int i = 0; i < D2_MAX_MODS_PER_HERO; ++i) {
+        D2Modifier *cm = &ext->mods[caster].mods[i];
+        if (cm->active && cm->mod_id == 198u) { stacks = (int)cm->stacks; break; }
+    }
+    if (stacks == trigger && th->alive) {
+        D2Modifier slow{};
+        slow.mod_id = 199u;
+        slow.caster_slot = (int8_t)caster;
+        slow.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        slow.duration = 0.75f;
+        slow.delta_ms_pct = -0.25f;
+        d2_hc_apply_mod(env, ext, target, &slow);
+    }
+    return dealt;
 }
 
 /* Apply permanent passive Counterspell magic resistance buff. */

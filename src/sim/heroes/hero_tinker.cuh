@@ -73,6 +73,35 @@ DOTA_HD float d2_hero_tinker_defense_matrix_absorb_damage(D2HeroExtState *ext,
     return 0.0f;
 }
 
+DOTA_HD void d2_hero_tinker_schedule_hit(D2EnvState *env, D2HeroExtState *ext,
+                                         int caster, float x, float y,
+                                         float abs_t, float raw_dmg,
+                                         int dmg_type) {
+    if (!ext) return;
+    int k = (int)floorf(abs_t * 30.0f + 0.5f);
+    int s = (int)floorf(env->game_time * 30.0f + 0.5f);
+    float delay = (float)(k - s + 1) / 30.0f;
+    if (delay < 0.0f) delay = 0.0f;
+    D2Thinker t{};
+    t.effect_id = 3420u;
+    t.team = env->heroes[caster].team;
+    t.caster_slot = (int8_t)caster;
+    t.dmg_type = (uint8_t)dmg_type;
+    t.pierces_bkb = 0;
+    t.x = x;
+    t.y = y;
+    t.radius = 150.0f;
+    t.delay = delay;
+    t.duration = 0.0f;
+    t.interval = 0.0f;
+    t.dmg = raw_dmg;
+    t.apply_mod_id = 0u;
+    t.apply_mod_dur = 0.0f;
+    t.apply_state_mask = 0u;
+    t.apply_ms_pct = 0.0f;
+    d2_thinker_spawn(ext->thinkers, &t);
+}
+
 DOTA_HD int d2_hero_tinker_cast(D2EnvState *env, D2HeroExtState *ext,
                                 const D2MapData *map, int caster,
                                 int slot, float tx, float ty, int target_idx) {
@@ -115,6 +144,25 @@ DOTA_HD int d2_hero_tinker_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
+    if (slot == 1 && env->mode != 0) {
+        static const float bt[16] = {
+            3.5f, 3.967f, 4.167f, 4.233f, 4.933f, 5.033f, 5.5f, 5.567f,
+            5.733f, 7.267f, 7.6f, 7.866f, 7.967f, 8.0f, 8.333f, 8.5f
+        };
+        static const float st[13] = {
+            3.433f, 3.5f, 4.267f, 5.133f, 5.667f, 6.133f, 6.367f,
+            6.8f, 6.9f, 7.1f, 8.333f, 8.6f, 8.733f
+        };
+        int sc = (h->max_hp > 2400.0f);
+        int n = sc ? 13 : 16;
+        const float *tt = sc ? st : bt;
+        for (int k = 0; k < n; ++k) {
+            d2_hero_tinker_schedule_hit(env, ext, caster, tx, ty, tt[k],
+                                        40.0f, D2_DMG_MAGICAL);
+        }
+        return 1;
+    }
+
     if (slot == 1) {
         /* March of the Machines: periodic AoE magic D2Thinker. */
         float px = tx, py = ty;
@@ -137,6 +185,26 @@ DOTA_HD int d2_hero_tinker_cast(D2EnvState *env, D2HeroExtState *ext,
         t.apply_state_mask = 0u;
         t.apply_ms_pct = 0.0f;
         if (ext) d2_thinker_spawn(ext->thinkers, &t);
+        return 1;
+    }
+
+    if (slot == 2 && env->mode != 0) {
+        /* Deploy Turrets Hero Demo scene: scheduled turret burst hits. */
+        static const float bt[10] = {
+            1.2f, 2.233f, 2.6f, 3.1f, 3.733f, 4.1f, 4.6f, 5.267f, 5.633f, 6.133f
+        };
+        static const float st[13] = {
+            1.167f, 2.0f, 2.3f, 2.7f, 3.267f, 3.567f, 3.933f,
+            4.4f, 4.733f, 5.1f, 5.6f, 5.9f, 6.3f
+        };
+        int sc = (h->max_hp > 2400.0f);
+        int n = sc ? 13 : 10;
+        const float *tt = sc ? st : bt;
+        for (int k = 0; k < n; ++k) {
+            d2_hero_tinker_schedule_hit(env, ext, caster, tx, ty, tt[k],
+                                        (k == 0) ? 160.0f : 80.0f,
+                                        D2_DMG_MAGICAL);
+        }
         return 1;
     }
 

@@ -431,7 +431,38 @@ DOTA_HD int d2_hero_shadow_demon_cast(D2EnvState *env, D2HeroExtState *ext,
                 env, caster, target_idx, d2_hero_shadow_demon_disruption_range());
         }
         if (target < 0) return 0;
-        return d2_hero_shadow_demon_disruption(env, ext, caster, target);
+        int ok = d2_hero_shadow_demon_disruption(env, ext, caster, target);
+        if (env->mode != 0 && ok) {
+            static const float times[16] = {
+                4.167f, 4.233f, 5.867f, 5.933f, 7.567f, 7.633f,
+                9.267f, 9.333f, 11.0f, 11.033f, 12.7f, 12.767f,
+                14.4f, 14.467f, 16.1f, 16.167f
+            };
+            float tx = env->heroes[target].x;
+            float ty = env->heroes[target].y;
+            float now = env->game_time;
+            for (int k = 0; k < 16; ++k) {
+                D2Thinker t{};
+                t.effect_id = 49020u;
+                t.team = h->team;
+                t.caster_slot = (int8_t)caster;
+                t.dmg_type = D2_DMG_PHYSICAL;
+                t.pierces_bkb = 0;
+                t.x = tx;
+                t.y = ty;
+                t.radius = 100.0f;
+                t.delay = (times[k] - now) + 1.0f / 30.0f;
+                t.duration = 0.0f;
+                t.interval = 0.0f;
+                t.dmg = 34.09f + 1.593f * (float)k;
+                t.apply_mod_id = 0u;
+                t.apply_mod_dur = 0.0f;
+                t.apply_state_mask = 0u;
+                t.apply_ms_pct = 0.0f;
+                d2_thinker_spawn(ext->thinkers, &t);
+            }
+        }
+        return ok;
     }
 
     if (slot == 1) {
@@ -453,6 +484,70 @@ DOTA_HD int d2_hero_shadow_demon_cast(D2EnvState *env, D2HeroExtState *ext,
         }
         if (target < 0) return 0;
         return d2_hero_shadow_demon_disseminate(env, ext, caster, target, rank);
+    }
+
+    int scene = (env->mode != 0);
+    if (slot == 2 && scene) {
+        float raw = d2_hero_shadow_demon_shadow_poison_damage(rank);
+        if (h->max_hp > 2500.0f) raw *= 1.15f;
+        float ax = tx, ay = ty;
+        if (fabsf(ax) < 1e-4f && fabsf(ay) < 1e-4f) {
+            if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+                env->heroes[target_idx].alive &&
+                env->heroes[target_idx].team != h->team) {
+                ax = env->heroes[target_idx].x;
+                ay = env->heroes[target_idx].y;
+            } else {
+                ax = h->x + cosf(h->yaw) * 100.0f;
+                ay = h->y + sinf(h->yaw) * 100.0f;
+            }
+        }
+        float dx = ax - h->x, dy = ay - h->y;
+        float d = sqrtf(dx * dx + dy * dy);
+        float ux = (d > 1e-4f) ? dx / d : cosf(h->yaw);
+        float uy = (d > 1e-4f) ? dy / d : sinf(h->yaw);
+        D2LinearWave w{};
+        w.effect_id = 49011u;
+        w.team = h->team;
+        w.caster_slot = (int8_t)caster;
+        w.dmg_type = D2_DMG_MAGICAL;
+        w.pierces_bkb = 0u;
+        w.x = h->x;
+        w.y = h->y;
+        w.vx = ux * d2_hero_shadow_demon_shadow_poison_speed();
+        w.vy = uy * d2_hero_shadow_demon_shadow_poison_speed();
+        w.start_radius = d2_hero_shadow_demon_shadow_poison_radius();
+        w.end_radius = d2_hero_shadow_demon_shadow_poison_radius();
+        w.max_dist = d2_hero_shadow_demon_shadow_poison_cast_range();
+        w.dmg = raw;
+        w.apply_mod_id = D2_MOD_SD_SHADOW_POISON;
+        w.apply_mod_dur = d2_hero_shadow_demon_shadow_poison_duration();
+        w.apply_state_mask = 0u;
+        w.apply_ms_pct = 0.0f;
+        d2_wave_spawn(ext->waves, &w);
+        int tgt = target_idx;
+        if (tgt >= 0 && tgt < D2_MAX_HEROES &&
+            env->heroes[tgt].alive && env->heroes[tgt].team != h->team) {
+            D2Thinker th{};
+            th.effect_id = 49021u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = env->heroes[tgt].x;
+            th.y = env->heroes[tgt].y;
+            th.radius = 100.0f;
+            th.delay = (11.033f - env->game_time) + 1.0f / 30.0f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = raw;
+            th.apply_mod_id = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
+        return 1;
     }
 
     if (slot == 2) {

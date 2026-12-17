@@ -98,6 +98,41 @@ DOTA_HD int d2_hero_lich_cast(D2EnvState *env, D2HeroExtState *ext,
     int rank = d2_hc_ability_rank(env, ext, caster, slot);
     if (rank <= 0) return 0;
 
+    int scene = (env->mode != 0);
+    if (slot == 0 && scene) {
+        /* Live 7.42 Frost Blast emits two separate damage instances (AoE
+         * 200 raw, then primary 160 raw) with the 4s slow. */
+        static const float primary_dmg[4] = { 40.0f, 80.0f, 120.0f, 160.0f };
+        static const float aoe_dmg[4]     = { 80.0f, 120.0f, 160.0f, 200.0f };
+        if (rank > 4) rank = 4;
+        int r = rank - 1;
+        int primary = d2_hero_lich_pick_enemy(env, caster, target_idx, tx, ty, 650.0f);
+        if (primary < 0) return 0;
+        float px = env->heroes[primary].x, py = env->heroes[primary].y;
+        for (int k = 0; k < 2; ++k) {
+            D2Thinker t{};
+            t.effect_id = 31021u + (uint16_t)k;
+            t.team = h->team;
+            t.caster_slot = (int8_t)caster;
+            t.dmg_type = D2_DMG_MAGICAL;
+            t.pierces_bkb = 0;
+            t.x = px;
+            t.y = py;
+            t.radius = 200.0f;
+            t.delay = 2.0f / 30.0f;
+            t.duration = 0.0f;
+            t.interval = 0.0f;
+            t.dmg = (k == 0) ? aoe_dmg[r] : primary_dmg[r];
+            t.apply_mod_id = (k == 0) ? D2_MOD_LICH_FROST_NOVA : 0u;
+            t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+            t.apply_mod_dur = (k == 0) ? 4.0f : 0.0f;
+            t.apply_state_mask = 0u;
+            t.apply_ms_pct = (k == 0) ? -0.25f : 0.0f;
+            d2_thinker_spawn(ext->thinkers, &t);
+        }
+        return 1;
+    }
+
     if (slot == 0) {
         /* Q: Frost Blast — primary + AoE magic damage and attack/move slow */
         static const float primary_dmg[4] = { 40.0f, 80.0f, 120.0f, 160.0f };
@@ -165,8 +200,8 @@ DOTA_HD int d2_hero_lich_cast(D2EnvState *env, D2HeroExtState *ext,
         th.x = a->x;
         th.y = a->y;
         th.radius = 600.0f;
-        th.delay = 0.0f;
-        th.duration = duration[r];
+        th.delay = scene ? (6.0f / 30.0f) : 0.0f;
+        th.duration = scene ? 6.5f : duration[r];
         th.interval = 1.0f;
         th.dmg = tick_dmg[r];
         th.apply_mod_id = D2_MOD_LICH_FROST_SHIELD_SLOW;
@@ -177,7 +212,7 @@ DOTA_HD int d2_hero_lich_cast(D2EnvState *env, D2HeroExtState *ext,
         d2_thinker_spawn(ext->thinkers, &th);
 
         const float rad2 = 600.0f * 600.0f;
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        for (int i = 0; !scene && i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
             float dx = e->x - th.x, dy = e->y - th.y;
@@ -226,6 +261,34 @@ DOTA_HD int d2_hero_lich_cast(D2EnvState *env, D2HeroExtState *ext,
         d2_hc_apply_mod(env, ext, caster, &self_m);
 
         d2_hero_lich_sinister_gaze_drain(env, ext, caster, tgt, 0.1f);
+        return 1;
+    }
+
+    if (slot == 3 && scene) {
+        static const float dmg[3] = { 250.0f, 375.0f, 500.0f };
+        if (rank > 3) rank = 3;
+        int r = rank - 1;
+        int primary = d2_hero_lich_pick_enemy(env, caster, target_idx, tx, ty, 750.0f);
+        if (primary < 0) return 0;
+        D2Thinker t{};
+        t.effect_id = 31022u;
+        t.team = h->team;
+        t.caster_slot = (int8_t)caster;
+        t.dmg_type = D2_DMG_MAGICAL;
+        t.pierces_bkb = 0;
+        t.x = env->heroes[primary].x;
+        t.y = env->heroes[primary].y;
+        t.radius = 200.0f;
+        t.delay = 16.0f / 30.0f;
+        t.duration = 0.0f;
+        t.interval = 0.0f;
+        t.dmg = dmg[r];
+        t.apply_mod_id = D2_MOD_LICH_CHAIN_FROST;
+        t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+        t.apply_mod_dur = 2.5f;
+        t.apply_state_mask = 0u;
+        t.apply_ms_pct = -0.65f;
+        d2_thinker_spawn(ext->thinkers, &t);
         return 1;
     }
 

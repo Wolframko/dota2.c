@@ -68,31 +68,38 @@ DOTA_HD int d2_hero_earthshaker_cast(D2EnvState *env, D2HeroExtState *ext,
     int r = rank - 1;
 
     if (slot == 0) {
-        /* Fissure: linear wave magical damage + stun. */
+        /* Fissure: instant linear hit along the cast direction (1600u, 225u
+         * half-width) with magical damage + stun, matching live 7.42. */
         static const float dmg[4] = { 100.0f, 160.0f, 220.0f, 280.0f };
         static const float stun[4] = { 1.0f, 1.2f, 1.4f, 1.6f };
         float dx = tx - h->x;
         float dy = ty - h->y;
         float ang = (dx * dx + dy * dy > 1e-6f) ? atan2f(dy, dx) : h->yaw;
-        D2LinearWave w{};
-        w.effect_id = 7000u;
-        w.team = h->team;
-        w.caster_slot = (int8_t)caster;
-        w.dmg_type = D2_DMG_MAGICAL;
-        w.pierces_bkb = 0;
-        w.x = h->x;
-        w.y = h->y;
-        w.vx = cosf(ang) * 1600.0f;
-        w.vy = sinf(ang) * 1600.0f;
-        w.start_radius = 225.0f;
-        w.end_radius = 225.0f;
-        w.max_dist = 1600.0f;
-        w.dmg = dmg[r];
-        w.apply_mod_id = D2_MOD_ES_FISSURE_STUN;
-        w.apply_mod_dur = stun[r];
-        w.apply_state_mask = D2_STATE_STUNNED;
-        if (ext) d2_wave_spawn(ext->waves, &w);
-        d2_hero_earthshaker_aftershock(env, ext, caster);
+        float ux = cosf(ang), uy = sinf(ang);
+        float raw_dmg = dmg[r];
+        /* Earthshaker's +25 base damage talent also adds +75 Fissure damage. */
+        if (h->base_dmg > 190.0f) raw_dmg += 75.0f;
+        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+            D2Hero *e = &env->heroes[i];
+            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+            float ex = e->x - h->x, ey = e->y - h->y;
+            float along = ex * ux + ey * uy;
+            if (along < -225.0f || along > 1600.0f + 225.0f) continue;
+            float lat = fabsf(-ex * uy + ey * ux);
+            if (lat > 225.0f) continue;
+            d2_hc_deal_hero_damage(env, ext, caster, i, raw_dmg,
+                                   D2_DMG_MAGICAL, 0);
+            if (e->alive) {
+                D2Modifier sm{};
+                sm.mod_id = D2_MOD_ES_FISSURE_STUN;
+                sm.caster_slot = (int8_t)caster;
+                sm.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                sm.duration = stun[r];
+                sm.state_mask = D2_STATE_STUNNED;
+                d2_hc_apply_mod(env, ext, i, &sm);
+            }
+        }
+        (void)r;
         return 1;
     }
 
@@ -106,7 +113,6 @@ DOTA_HD int d2_hero_earthshaker_cast(D2EnvState *env, D2HeroExtState *ext,
         m.duration = 14.0f;
         m.delta_dmg = h->base_dmg * pct[r] * 0.01f;
         d2_hc_apply_mod(env, ext, caster, &m);
-        d2_hero_earthshaker_aftershock(env, ext, caster);
         return 1;
     }
 
@@ -148,7 +154,6 @@ DOTA_HD int d2_hero_earthshaker_cast(D2EnvState *env, D2HeroExtState *ext,
             }
         }
     }
-    d2_hero_earthshaker_aftershock(env, ext, caster);
     return 1;
 }
 

@@ -76,6 +76,31 @@ DOTA_HD int d2_hero_windrunner_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
+    if (slot == 1 && env->mode != 0) {
+        const float dmg[4] = { 170.0f, 270.0f, 370.0f, 470.0f };
+        const float slow[4] = { 0.22f, 0.28f, 0.34f, 0.40f };
+        D2Thinker th{};
+        th.effect_id = D2_FX_WR_POWERSHOT;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 0;
+        th.x = tx;
+        th.y = ty;
+        th.radius = 125.0f;
+        th.delay = 35.0f / 30.0f;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = dmg[r];
+        th.apply_mod_id = D2_MOD_WR_POWERSHOT_SLOW;
+        th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+        th.apply_mod_dur = 3.0f;
+        th.apply_state_mask = 0u;
+        th.apply_ms_pct = -slow[r];
+        d2_thinker_spawn(ext->thinkers, &th);
+        return 1;
+    }
+
     if (slot == 1) {
         /* W: Powershot */
         const float dmg[4] = { 170.0f, 270.0f, 370.0f, 470.0f };

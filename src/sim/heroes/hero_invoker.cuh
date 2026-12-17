@@ -108,6 +108,24 @@ DOTA_HD int d2_hero_invoker_cast(D2EnvState *env, D2HeroExtState *ext,
     int rank = d2_hc_ability_rank(env, ext, caster, slot);
     if (rank <= 0) return 0;
 
+    if (env->mode != 0 && ext && ext->ability_lvl[caster][slot] > 0) {
+        /* Patch 7.42 Hero Demo slot mapping: Q Quas / W Wex / E Exort /
+         * R Invoke. Attribute orbs and Invoke deal no direct damage. */
+        if (slot < 3) {
+            static const uint16_t orb_mod[3] = { 7421u, 7422u, 7423u };
+            D2Modifier om{};
+            om.mod_id = orb_mod[slot];
+            om.caster_slot = (int8_t)caster;
+            om.flags = 0u;
+            om.duration = -1.0f;
+            om.stacks = 1;
+            om.max_stacks = 1;
+            if (slot == 1) om.delta_as = 8.0f;
+            if (slot == 2) om.delta_dmg = 16.0f;
+            d2_hc_apply_mod(env, ext, caster, &om);
+        }
+        return 1;
+    }
     if (slot == 0) {
         /* EMP delayed AoE thinker + Cold Snap on the selected enemy target. */
         float px = tx, py = ty;

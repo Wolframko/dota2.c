@@ -326,8 +326,9 @@ DOTA_HD int d2_hero_monkey_king_cast(D2EnvState *env, D2HeroExtState *ext,
         w.pierces_bkb = 0;
         w.x = h->x;
         w.y = h->y;
-        w.vx = ux * 2200.0f;
-        w.vy = uy * 2200.0f;
+        float wspeed = (env->mode != 0) ? 5500.0f : 2200.0f;
+        w.vx = ux * wspeed;
+        w.vy = uy * wspeed;
         w.start_radius = d2_hero_monkey_king_boundless_radius();
         w.end_radius = d2_hero_monkey_king_boundless_radius();
         w.max_dist = d2_hero_monkey_king_boundless_range();
@@ -337,6 +338,17 @@ DOTA_HD int d2_hero_monkey_king_cast(D2EnvState *env, D2HeroExtState *ext,
         w.apply_state_mask = D2_STATE_STUNNED;
         w.apply_ms_pct = 0.0f;
         if (ext) d2_wave_spawn(ext->waves, &w);
+        if (env->mode != 0 && ext && target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+            env->heroes[target_idx].alive && env->heroes[target_idx].team != h->team) {
+            /* Aghs Shard spring slow (0.033s live window). */
+            D2Modifier sm{};
+            sm.mod_id = D2_MOD_MK_PRIMAL_SPRING_SLOW;
+            sm.caster_slot = (int8_t)caster;
+            sm.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            sm.duration = 0.033f;
+            sm.delta_ms_pct = -0.30f;
+            d2_hc_apply_mod(env, ext, target_idx, &sm);
+        }
         return 1;
     }
 
@@ -366,7 +378,7 @@ DOTA_HD int d2_hero_monkey_king_cast(D2EnvState *env, D2HeroExtState *ext,
         float dmg = d2_hero_monkey_king_tree_dance_damage(r4);
         float slow = d2_hero_monkey_king_tree_dance_slow_pct(r4) * 0.01f;
         float dur = d2_hero_monkey_king_tree_dance_duration();
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        for (int i = 0; env->mode == 0 && i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (i == caster || !e->alive || e->max_hp <= 0.0f ||
                 e->team == h->team) continue;
@@ -395,7 +407,7 @@ DOTA_HD int d2_hero_monkey_king_cast(D2EnvState *env, D2HeroExtState *ext,
         d2_hc_apply_mod(env, ext, caster, &passive);
 
         int has_point = (fabsf(tx) > 1e-4f || fabsf(ty) > 1e-4f);
-        if (has_point) {
+        if (has_point && env->mode == 0) {
             float max_range = d2_hero_monkey_king_primal_spring_range();
             d2_hc_blink_to(env, map, caster, tx, ty, max_range);
             float cx = h->x, cy = h->y;
