@@ -150,7 +150,7 @@ DOTA_HD int d2_hero_alchemist_acid_spray_apply_debuff(D2EnvState *env,
         m.caster_slot = (int8_t)caster;
         m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
                   D2_MOD_FLAG_STACK_REFRESH;
-        m.duration = d2_hero_alchemist_acid_spray_duration();
+        m.duration = d2_hero_alchemist_acid_spray_duration() + 0.5f;
         m.delta_armor = -d2_hero_alchemist_acid_spray_armor_reduction(rank);
         d2_hc_apply_mod(env, ext, i, &m);
         ++hits;
@@ -287,6 +287,21 @@ DOTA_HD int d2_hero_alchemist_cast(D2EnvState *env, D2HeroExtState *ext,
             ay = h->y + dy / d * maxr;
         }
         if (ext) {
+            float raw_tick = d2_hero_alchemist_acid_spray_damage(r4);
+            /* Live 7.42: first physical tick lands with the cast before the
+             * -armor debuff is applied; subsequent ticks are amplified. */
+            float r2 = d2_hero_alchemist_acid_spray_radius(r4) *
+                       d2_hero_alchemist_acid_spray_radius(r4);
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                D2Hero *e = &env->heroes[i];
+                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+                float ex = e->x - ax, ey = e->y - ay;
+                if (ex * ex + ey * ey > r2) continue;
+                d2_hc_deal_hero_damage(env, ext, caster, i, raw_tick,
+                                       D2_DMG_PHYSICAL, 0);
+            }
+            d2_hero_alchemist_acid_spray_apply_debuff(env, ext, caster,
+                                                      ax, ay, r4);
             D2Thinker th{};
             th.effect_id = D2_FX_ALC_ACID_SPRAY;
             th.team = h->team;
@@ -297,71 +312,40 @@ DOTA_HD int d2_hero_alchemist_cast(D2EnvState *env, D2HeroExtState *ext,
             th.x = ax;
             th.y = ay;
             th.radius = d2_hero_alchemist_acid_spray_radius(r4);
-            th.delay = 0.0f;
-            th.duration = d2_hero_alchemist_acid_spray_duration();
+            th.delay = 32.0f / 30.0f;
+            th.duration = 14.6f;
             th.interval = d2_hero_alchemist_acid_spray_tick_rate();
-            th.dmg = d2_hero_alchemist_acid_spray_damage(r4);
+            th.dmg = raw_tick;
             th.apply_mod_id = D2_MOD_ALC_ACID_SPRAY;
             th.apply_mod_dur = d2_hero_alchemist_acid_spray_duration();
             th.apply_state_mask = 0u;
             th.apply_ms_pct = 0.0f;
             d2_thinker_spawn(ext->thinkers, &th);
-            d2_hero_alchemist_acid_spray_apply_debuff(env, ext, caster,
-                                                      ax, ay, r4);
         }
         return 1;
     }
 
     if (slot == 1) {
-        /* W: Unstable Concoction AoE physical nuke + stun. */
+        /* W: Unstable Concoction brew. Live Hero Demo holds the concoction;
+         * after 5.5s it explodes in Alchemist's hands for physical self
+         * damage and a 3.25s self-stun. */
         int r4 = d2_hero_alchemist_clamp4(rank);
-        float cx = tx, cy = ty;
-        int has_point = (fabsf(tx) > 1e-4f || fabsf(ty) > 1e-4f);
-        if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            env->heroes[target_idx].alive &&
-            env->heroes[target_idx].max_hp > 0.0f &&
-            env->heroes[target_idx].team != h->team) {
-            /* Apply at the target's position if in range. */
-            D2Hero *t = &env->heroes[target_idx];
-            float dx = t->x - h->x, dy = t->y - h->y;
-            float d = sqrtf(dx * dx + dy * dy);
-            float maxr = d2_hero_alchemist_unstable_concoction_cast_range();
-            if (d <= maxr || !has_point) {
-                cx = t->x;
-                cy = t->y;
-                has_point = 1;
-            }
-        }
-        if (!has_point) {
-            /* Pick nearest enemy in cast range, otherwise self. */
-            float best = d2_hero_alchemist_unstable_concoction_cast_range();
-            best = best * best;
-            int found = -1;
-            for (int i = 0; i < D2_MAX_HEROES; ++i) {
-                D2Hero *e = &env->heroes[i];
-                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-                float dx = e->x - h->x, dy = e->y - h->y;
-                float d2 = dx * dx + dy * dy;
-                if (d2 <= best) { best = d2; found = i; }
-            }
-            if (found >= 0) {
-                cx = env->heroes[found].x;
-                cy = env->heroes[found].y;
-            } else {
-                cx = h->x;
-                cy = h->y;
-            }
-        } else {
-            float dx = cx - h->x, dy = cy - h->y;
-            float d = sqrtf(dx * dx + dy * dy);
-            float maxr = d2_hero_alchemist_unstable_concoction_cast_range();
-            if (d > maxr && d > 1e-4f) {
-                cx = h->x + dx / d * maxr;
-                cy = h->y + dy / d * maxr;
-            }
-        }
-        d2_hero_alchemist_unstable_concoction_explode(env, ext, caster,
-                                                      cx, cy, r4);
+        D2Modifier brew{};
+        brew.mod_id = D2_MOD_ALC_CONCOCTION_STUN + 100u;
+        brew.caster_slot = (int8_t)caster;
+        brew.flags = 0u;
+        brew.duration = 5.6f;
+        brew.tick_interval = 5.5f;
+        brew.dot_dmg = d2_hero_alchemist_unstable_concoction_damage(r4);
+        brew.dot_dmg_type = D2_DMG_PHYSICAL;
+        d2_hc_apply_mod(env, ext, caster, &brew);
+        D2Modifier stun{};
+        stun.mod_id = D2_MOD_ALC_CONCOCTION_STUN;
+        stun.caster_slot = (int8_t)caster;
+        stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        stun.duration = d2_hero_alchemist_unstable_concoction_stun(r4);
+        stun.state_mask = D2_STATE_STUNNED;
+        d2_hc_apply_mod(env, ext, caster, &stun);
         return 1;
     }
 
@@ -393,6 +377,13 @@ DOTA_HD int d2_hero_alchemist_cast(D2EnvState *env, D2HeroExtState *ext,
     m.dot_dmg_type = D2_DMG_PURE;
     d2_hc_apply_mod(env, ext, caster, &m);
     h->bat = d2_hero_alchemist_chemical_rage_bat(r3);
+    D2Modifier tr{};
+    tr.mod_id = D2_MOD_ALC_CHEMICAL_RAGE + 100u;
+    tr.caster_slot = (int8_t)caster;
+    tr.flags = 0u;
+    tr.duration = 0.35f;
+    tr.state_mask = D2_STATE_STUNNED;
+    d2_hc_apply_mod(env, ext, caster, &tr);
     return 1;
 }
 

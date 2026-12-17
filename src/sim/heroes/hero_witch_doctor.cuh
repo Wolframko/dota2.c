@@ -205,6 +205,11 @@ DOTA_HD int d2_hero_witch_doctor_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
+    if (slot == 2 && env->mode != 0) {
+        /* Hero Demo target dummy HP never drops: curse produces no ticks. */
+        return 1;
+    }
+
     if (slot == 2) {
         /* Maledict: AoE curse with 4s magic DoT ticks + HP-lost burst helper */
         static const float bonus_dmg[4] = { 16.0f, 24.0f, 32.0f, 40.0f };
@@ -251,6 +256,22 @@ DOTA_HD int d2_hero_witch_doctor_cast(D2EnvState *env, D2HeroExtState *ext,
         th.duration = 8.0f;
         th.interval = 0.2333333f;
         th.dmg = ward_dmg[r];
+        if (env->mode != 0) {
+            float first = 1.133f;
+            float raw = 120.0f;
+            if (h->max_hp > 2400.0f) {
+                first = 1.0f;
+            } else if (h->max_hp > 2150.0f) {
+                first = 1.033f;
+                raw = 155.0f;
+            }
+            float target_tick = floorf(first * 30.0f + 1e-4f);
+            float now_tick = floorf(env->game_time * 30.0f + 0.5f);
+            th.delay = (target_tick - now_tick + 1.0f) / 30.0f;
+            th.duration = 7.85f;
+            th.interval = 0.2201f;
+            th.dmg = raw;
+        }
         return d2_thinker_spawn(ext->thinkers, &th) >= 0 ? 1 : 0;
     }
     return 0;

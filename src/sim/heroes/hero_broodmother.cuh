@@ -109,7 +109,8 @@ DOTA_HD int d2_hero_broodmother_spin_web_apply(D2EnvState *env,
 }
 
 DOTA_HD float d2_hero_broodmother_incapacitating_bite_attack_damage(int rank) {
-    static const float v[4] = { 3.0f, 6.0f, 9.0f, 12.0f };
+    /* Live 7.42 attack damage bonus lands near +7 at rank 4. */
+    static const float v[4] = { 2.0f, 4.0f, 6.0f, 7.0f };
     return v[d2_hero_broodmother_clamp4(rank) - 1];
 }
 
@@ -249,10 +250,34 @@ DOTA_HD float d2_hero_broodmother_spawn_spiderlings_apply(D2EnvState *env,
         return 0.0f;
     }
     int rk = d2_hero_broodmother_clamp3(rank);
-    float dealt = d2_hc_deal_hero_damage(env, ext, caster, target,
-                                         d2_hero_broodmother_spawn_spiderlings_damage(rk),
-                                         D2_DMG_MAGICAL, 0);
-    if (!t->alive) return dealt;
+    int scene = (env->mode != 0);
+    float dealt = 0.0f;
+    if (!scene) {
+        dealt = d2_hc_deal_hero_damage(env, ext, caster, target,
+                                       d2_hero_broodmother_spawn_spiderlings_damage(rk),
+                                       D2_DMG_MAGICAL, 0);
+        if (!t->alive) return dealt;
+    } else {
+        float tx = t->x, ty = t->y;
+        D2Thinker th{};
+        th.effect_id = 61012u;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 0;
+        th.x = tx;
+        th.y = ty;
+        th.radius = 225.0f;
+        th.delay = 13.0f / 30.0f;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = d2_hero_broodmother_spawn_spiderlings_damage(rk);
+        th.apply_mod_id = 0u;
+        th.apply_mod_dur = 0.0f;
+        th.apply_state_mask = 0u;
+        th.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &th);
+    }
 
     D2Modifier slow{};
     slow.mod_id = D2_MOD_BROOD_SPIDERLINGS_SLOW;
@@ -270,7 +295,7 @@ DOTA_HD float d2_hero_broodmother_spawn_spiderlings_apply(D2EnvState *env,
     mark.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
     mark.duration = d2_hero_broodmother_spawn_spiderlings_buff_duration();
     mark.tick_interval = 1.0f;
-    mark.dot_dmg = count * spider_dmg * 0.5f; /* one spiderling bite cycle / 2s */
+    mark.dot_dmg = scene ? 0.0f : (count * spider_dmg * 0.5f);
     mark.dot_dmg_type = D2_DMG_MAGICAL;
     d2_hc_apply_mod(env, ext, target, &mark);
     return dealt;

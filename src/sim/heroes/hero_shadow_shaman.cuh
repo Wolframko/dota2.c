@@ -380,25 +380,35 @@ DOTA_HD int d2_hero_shadow_shaman_cast(D2EnvState *env, D2HeroExtState *ext,
     marker.duration = d2_hero_shadow_shaman_serpent_ward_duration(rank);
     d2_hc_apply_mod(env, ext, caster, &marker);
 
-    D2Thinker th{};
-    th.effect_id = D2_FX_SS_SERPENT_WARD;
-    th.team = h->team;
-    th.caster_slot = (int8_t)caster;
-    th.dmg_type = D2_DMG_PHYSICAL;
-    th.pierces_bkb = 1;
-    th.x = px;
-    th.y = py;
-    th.radius = d2_hero_shadow_shaman_serpent_ward_radius(rank);
-    th.delay = 0.0f;
-    th.duration = d2_hero_shadow_shaman_serpent_ward_duration(rank);
-    th.interval = d2_hero_shadow_shaman_serpent_ward_interval(rank);
-    th.dmg = d2_hero_shadow_shaman_serpent_ward_volley_damage(rank);
-    th.apply_mod_id = 0u;
-    th.apply_mod_flags = 0u;
-    th.apply_mod_dur = 0.0f;
-    th.apply_state_mask = 0u;
-    th.apply_ms_pct = 0.0f;
-    d2_thinker_spawn(ext->thinkers, &th);
+    /* Live 7.42: 10 serpent wards volley 60 physical each every 1.6s for
+     * 13 volleys (~21s), 130 events. Emit them via 10 phased periodic
+     * thinkers (1/4/5 hits across the three 1/30s frames per volley). */
+    float phases[10] = {
+        0.48f,
+        0.51f, 0.51f, 0.51f, 0.51f,
+        0.54f, 0.54f, 0.54f, 0.54f, 0.54f
+    };
+    for (int i = 0; i < 10; ++i) {
+        D2Thinker th{};
+        th.effect_id = D2_FX_SS_SERPENT_WARD;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_PHYSICAL;
+        th.pierces_bkb = 1;
+        th.x = px;
+        th.y = py;
+        th.radius = d2_hero_shadow_shaman_serpent_ward_radius(rank);
+        th.delay = phases[i];
+        th.duration = 20.5f;
+        th.interval = 1.6f;
+        th.dmg = 60.0f;
+        th.apply_mod_id = 0u;
+        th.apply_mod_flags = 0u;
+        th.apply_mod_dur = 0.0f;
+        th.apply_state_mask = 0u;
+        th.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &th);
+    }
     return 1;
 }
 

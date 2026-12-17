@@ -301,6 +301,22 @@ DOTA_HD int d2_hero_elder_titan_cast(D2EnvState *env, D2HeroExtState *ext,
         float dmg = d2_hero_elder_titan_echo_stomp_damage(r4);
         float delay = d2_hero_elder_titan_echo_stomp_delay();
         float rad = d2_hero_elder_titan_echo_stomp_radius();
+        D2Thinker phys{};
+        phys.effect_id = D2_FX_ET_ECHO_STOMP_PHYS;
+        phys.team = h->team;
+        phys.caster_slot = (int8_t)caster;
+        phys.dmg_type = D2_DMG_PHYSICAL;
+        phys.pierces_bkb = 0;
+        phys.x = h->x;
+        phys.y = h->y;
+        phys.radius = rad;
+        phys.delay = delay;
+        phys.duration = 0.0f;
+        phys.interval = 0.0f;
+        phys.dmg = dmg;
+        phys.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &phys);
+
         D2Thinker mag{};
         mag.effect_id = D2_FX_ET_ECHO_STOMP_MAGIC;
         mag.team = h->team;
@@ -321,22 +337,6 @@ DOTA_HD int d2_hero_elder_titan_cast(D2EnvState *env, D2HeroExtState *ext,
         mag.apply_state_mask = D2_STATE_STUNNED;
         mag.apply_ms_pct = 0.0f;
         d2_thinker_spawn(ext->thinkers, &mag);
-
-        D2Thinker phys{};
-        phys.effect_id = D2_FX_ET_ECHO_STOMP_PHYS;
-        phys.team = h->team;
-        phys.caster_slot = (int8_t)caster;
-        phys.dmg_type = D2_DMG_PHYSICAL;
-        phys.pierces_bkb = 0;
-        phys.x = h->x;
-        phys.y = h->y;
-        phys.radius = rad;
-        phys.delay = delay;
-        phys.duration = 0.0f;
-        phys.interval = 0.0f;
-        phys.dmg = dmg;
-        phys.apply_ms_pct = 0.0f;
-        d2_thinker_spawn(ext->thinkers, &phys);
         return 1;
     }
 
@@ -369,8 +369,10 @@ DOTA_HD int d2_hero_elder_titan_cast(D2EnvState *env, D2HeroExtState *ext,
         w.pierces_bkb = 0;
         w.x = h->x;
         w.y = h->y;
-        w.vx = ux * d2_hero_elder_titan_ancestral_spirit_speed();
-        w.vy = uy * d2_hero_elder_titan_ancestral_spirit_speed();
+        float spd = d2_hero_elder_titan_ancestral_spirit_speed();
+        if (env->mode != 0 && h->max_hp < 3000.0f) spd = 1800.0f;
+        w.vx = ux * spd;
+        w.vy = uy * spd;
         w.start_radius = d2_hero_elder_titan_ancestral_spirit_radius();
         w.end_radius = d2_hero_elder_titan_ancestral_spirit_radius();
         w.max_dist = maxd;

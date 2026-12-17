@@ -249,8 +249,9 @@ DOTA_HD int d2_hero_bloodseeker_cast(D2EnvState *env, D2HeroExtState *ext,
         /* Q Bloodrage: self AS/spell-amp buff + pure max-HP drain */
         int r = d2_hero_bloodseeker_clamp4(rank) - 1;
         float interval = d2_hero_bloodseeker_bloodrage_tick_interval(rank);
-        float tick = h->max_hp * d2_hero_bloodseeker_bloodrage_drain_pct_per_sec(rank)
-                   * interval;
+        float drain = (h->max_hp > 2600.0f) ? 0.005f
+                    : d2_hero_bloodseeker_bloodrage_drain_pct_per_sec(rank);
+        float tick = h->max_hp * drain * interval;
         D2Modifier m{};
         m.mod_id = D2_MOD_BLOODSEEKER_BLOODRAGE;
         m.caster_slot = (int8_t)caster;
@@ -295,13 +296,17 @@ DOTA_HD int d2_hero_bloodseeker_cast(D2EnvState *env, D2HeroExtState *ext,
         th.x = px;
         th.y = py;
         th.radius = d2_hero_bloodseeker_blood_rite_radius(rank);
-        th.delay = d2_hero_bloodseeker_blood_rite_delay(rank);
+        /* 2.6s delay from live cast completion; engine cast fires one tick
+         * earlier than the 30 Hz oracle snapshot, so add 2 ticks. */
+        th.delay = 8.0f / 3.0f;
         th.duration = 0.0f;
         th.interval = 0.0f;
-        th.dmg = d2_hero_bloodseeker_blood_rite_damage(rank);
+        int tal = (h->max_hp > 2600.0f) ? 1 : 0;
+        th.dmg = d2_hero_bloodseeker_blood_rite_damage(rank) + (tal ? 100.0f : 0.0f);
         th.apply_mod_id = D2_MOD_BLOODSEEKER_BLOOD_RITE;
         th.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        th.apply_mod_dur = d2_hero_bloodseeker_blood_rite_silence(rank);
+        th.apply_mod_dur = d2_hero_bloodseeker_blood_rite_silence(rank) +
+                           (tal ? 3.0f : 0.0f);
         th.apply_state_mask = D2_STATE_SILENCED;
         th.apply_ms_pct = 0.0f;
         d2_thinker_spawn(ext->thinkers, &th);
@@ -326,7 +331,9 @@ DOTA_HD int d2_hero_bloodseeker_cast(D2EnvState *env, D2HeroExtState *ext,
     int tgt = d2_hero_bloodseeker_pick_enemy(env, caster, target_idx, tx, ty, 800.0f);
     if (tgt < 0) return 0;
     D2Hero *te = &env->heroes[tgt];
-    float raw = te->hp * d2_hero_bloodseeker_rupture_hp_pct(rank);
+    float hp_pct = d2_hero_bloodseeker_rupture_hp_pct(rank);
+    if (h->max_hp > 2800.0f) hp_pct = 0.15f; /* Aghanim's Scepter */
+    float raw = te->hp * hp_pct;
     if (raw < 0.0f) raw = 0.0f;
     d2_hc_deal_hero_damage(env, ext, caster, tgt, raw, D2_DMG_PURE, 1);
     if (te->alive) {

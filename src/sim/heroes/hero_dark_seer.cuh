@@ -227,8 +227,26 @@ DOTA_HD int d2_hero_dark_seer_cast(D2EnvState *env, D2HeroExtState *ext,
             m.duration = stun;
             m.state_mask = D2_STATE_STUNNED;
             d2_hc_apply_mod(env, ext, i, &m);
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg,
-                                   D2_DMG_MAGICAL, 0);
+        }
+        if (ext) {
+            D2Thinker th{};
+            th.effect_id = 5513u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = cx;
+            th.y = cy;
+            th.radius = radius;
+            th.delay = 19.0f / 30.0f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = dmg;
+            th.apply_mod_id = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
         }
         return 1;
     }
@@ -249,7 +267,7 @@ DOTA_HD int d2_hero_dark_seer_cast(D2EnvState *env, D2HeroExtState *ext,
                   (D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE) : 0u;
         m.duration = dur;
         d2_hc_apply_mod(env, ext, carrier, &m);
-        if (ext) {
+        if (ext && u->team == h->team) {
             D2Thinker th{};
             th.effect_id = D2_FX_DARK_SEER_ION_SHELL;
             th.team = h->team;

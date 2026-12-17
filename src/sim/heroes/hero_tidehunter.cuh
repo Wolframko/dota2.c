@@ -193,8 +193,10 @@ DOTA_HD int d2_hero_tidehunter_cast(D2EnvState *env, D2HeroExtState *ext,
             float dx = e->x - h->x;
             float dy = e->y - h->y;
             if (dx * dx + dy * dy > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, ravage_dmg[r_idx],
-                                   D2_DMG_MAGICAL, 0);
+            if (env->mode == 0) {
+                d2_hc_deal_hero_damage(env, ext, caster, i, ravage_dmg[r_idx],
+                                       D2_DMG_MAGICAL, 0);
+            }
             if (e->alive) {
                 D2Modifier m{};
                 m.mod_id = D2_MOD_TH_RAVAGE;
@@ -204,6 +206,26 @@ DOTA_HD int d2_hero_tidehunter_cast(D2EnvState *env, D2HeroExtState *ext,
                 m.state_mask = D2_STATE_STUNNED;
                 d2_hc_apply_mod(env, ext, i, &m);
             }
+        }
+        if (env->mode != 0) {
+            D2Thinker th{};
+            th.effect_id = 2909u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = h->x;
+            th.y = h->y;
+            th.radius = 1250.0f;
+            th.delay = 18.0f / 30.0f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = ravage_dmg[r_idx];
+            th.apply_mod_id = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
         }
         return 1;
     }

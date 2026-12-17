@@ -253,20 +253,43 @@ DOTA_HD int d2_hero_marci_cast(D2EnvState *env, D2HeroExtState *ext,
             float rad2 = rad * rad;
             float dmg = d2_hero_marci_grapple_damage(r);
             float slow_pct = d2_hero_marci_grapple_slow_pct(r);
-            for (int i = 0; i < D2_MAX_HEROES; ++i) {
-                D2Hero *e = &env->heroes[i];
-                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-                float ex = e->x - lx, ey = e->y - ly;
-                if (ex * ex + ey * ey > rad2) continue;
-                d2_hc_deal_hero_damage(env, ext, caster, i, dmg,
-                                       D2_DMG_MAGICAL, 0);
-                D2Modifier slow{};
-                slow.mod_id = D2_MOD_MARCI_GRAPPLE_SLOW;
-                slow.caster_slot = (int8_t)caster;
-                slow.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-                slow.duration = d2_hero_marci_grapple_slow_duration();
-                slow.delta_ms_pct = -slow_pct;
-                d2_hc_apply_mod(env, ext, i, &slow);
+            if (env->mode != 0) {
+                /* Patch 7.42: landing damage lands after the 0.5s throw. */
+                D2Thinker th{};
+                th.effect_id = 13612u;
+                th.team = h->team;
+                th.caster_slot = (int8_t)caster;
+                th.dmg_type = D2_DMG_MAGICAL;
+                th.pierces_bkb = 0;
+                th.x = lx;
+                th.y = ly;
+                th.radius = rad;
+                th.delay = 16.0f / 30.0f;
+                th.duration = 0.0f;
+                th.interval = 0.0f;
+                th.dmg = dmg;
+                th.apply_mod_id = D2_MOD_MARCI_GRAPPLE_SLOW;
+                th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+                th.apply_mod_dur = d2_hero_marci_grapple_slow_duration();
+                th.apply_state_mask = 0u;
+                th.apply_ms_pct = -slow_pct;
+                d2_thinker_spawn(ext->thinkers, &th);
+            } else {
+                for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                    D2Hero *e = &env->heroes[i];
+                    if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+                    float ex = e->x - lx, ey = e->y - ly;
+                    if (ex * ex + ey * ey > rad2) continue;
+                    d2_hc_deal_hero_damage(env, ext, caster, i, dmg,
+                                           D2_DMG_MAGICAL, 0);
+                    D2Modifier slow{};
+                    slow.mod_id = D2_MOD_MARCI_GRAPPLE_SLOW;
+                    slow.caster_slot = (int8_t)caster;
+                    slow.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                    slow.duration = d2_hero_marci_grapple_slow_duration();
+                    slow.delta_ms_pct = -slow_pct;
+                    d2_hc_apply_mod(env, ext, i, &slow);
+                }
             }
         }
         return 1;
@@ -326,6 +349,17 @@ DOTA_HD int d2_hero_marci_cast(D2EnvState *env, D2HeroExtState *ext,
         float rad2 = rad * rad;
         float dmg = d2_hero_marci_companion_run_damage(r);
         float stun_dur = d2_hero_marci_companion_run_stun(r);
+        if (env->mode != 0) {
+            /* Live Hero Demo landing animation self-stun (0.7s). */
+            D2Modifier stun{};
+            stun.mod_id = D2_MOD_MARCI_COMPANION_STUN;
+            stun.caster_slot = (int8_t)caster;
+            stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            stun.duration = 0.7f;
+            stun.state_mask = D2_STATE_STUNNED;
+            d2_hc_apply_mod(env, ext, caster, &stun);
+            return 1;
+        }
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
