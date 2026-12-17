@@ -223,7 +223,7 @@ DOTA_HD int d2_hero_dark_willow_cast(D2EnvState *env, D2HeroExtState *ext,
         t.delay = d2_hero_dark_willow_bramble_delay();
         t.duration = d2_hero_dark_willow_bramble_duration();
         t.interval = d2_hero_dark_willow_bramble_interval();
-        t.dmg = d2_hero_dark_willow_bramble_damage(r4);
+        t.dmg = 0.0f;
         t.apply_mod_id = D2_MOD_DW_BRAMBLE_ROOT;
         t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
         t.apply_mod_dur = d2_hero_dark_willow_bramble_root_duration(r4);

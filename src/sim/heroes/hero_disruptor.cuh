@@ -306,7 +306,8 @@ DOTA_HD int d2_hero_disruptor_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 1) {
-        /* W Glimpse: enemy reposition to backtrack point + distance nuke. */
+        /* W Glimpse: reposition target, then lands its magic nuke ~0.1s
+         * later (live 7.42 demo timing). */
         int r = d2_hero_disruptor_clamp4(rank);
         int target = d2_hero_disruptor_pick_enemy(env, caster, target_idx, tx, ty,
                                                   d2_hero_disruptor_glimpse_cast_range(r));
@@ -320,9 +321,33 @@ DOTA_HD int d2_hero_disruptor_cast(D2EnvState *env, D2HeroExtState *ext,
                 back_y = ty;
             }
         }
-        float dealt = d2_hero_disruptor_glimpse_resolve(env, ext, caster, target,
-                                                        r, back_x, back_y);
-        return dealt >= 0.0f ? 1 : 0;
+        D2Hero *h = &env->heroes[caster];
+        float mdx = t->x - back_x, mdy = t->y - back_y;
+        float moved = sqrtf(mdx * mdx + mdy * mdy);
+        t->x = back_x;
+        t->y = back_y;
+        D2Modifier gm{};
+        gm.mod_id = D2_MOD_DISRUPTOR_GLIMPSE;
+        gm.caster_slot = (int8_t)caster;
+        gm.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        gm.duration = d2_hero_disruptor_glimpse_backtrack_time(r);
+        d2_hc_apply_mod(env, ext, target, &gm);
+        float raw = d2_hero_disruptor_glimpse_damage(r, moved);
+        D2Thinker th{};
+        th.effect_id = D2_FX_DISRUPTOR_THUNDER_STRIKE;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 0;
+        th.x = back_x;
+        th.y = back_y;
+        th.radius = 120.0f;
+        th.delay = 0.11f;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = raw;
+        d2_thinker_spawn(ext->thinkers, &th);
+        return 1;
     }
 
     if (slot == 2) {
@@ -369,7 +394,8 @@ DOTA_HD int d2_hero_disruptor_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
-    /* R Static Storm: periodic ramping AoE magic D2Thinker + silence. */
+    /* R Static Storm: 19 linear-ramp pulses (0.3s apart, 0.3s initial delay)
+     * plus one 6s silence debuff on enemies inside. */
     int r = d2_hero_disruptor_clamp3(rank);
     float cx = tx, cy = ty;
     if (fabsf(cx) < 1e-4f && fabsf(cy) < 1e-4f) {
@@ -400,29 +426,26 @@ DOTA_HD int d2_hero_disruptor_cast(D2EnvState *env, D2HeroExtState *ext,
         sil.mod_id = D2_MOD_DISRUPTOR_STATIC_STORM;
         sil.caster_slot = (int8_t)caster;
         sil.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        sil.duration = 0.3f;
+        sil.duration = 6.0f;
         sil.state_mask = D2_STATE_SILENCED;
         d2_hc_apply_mod(env, ext, i, &sil);
     }
-    D2Thinker th{};
-    th.effect_id = D2_FX_DISRUPTOR_STATIC_STORM;
-    th.team = h->team;
-    th.caster_slot = (int8_t)caster;
-    th.dmg_type = D2_DMG_MAGICAL;
-    th.pierces_bkb = 0;
-    th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
-    th.x = cx;
-    th.y = cy;
-    th.radius = radius;
-    th.delay = 0.0f;
-    th.duration = d2_hero_disruptor_static_storm_duration(r);
-    th.interval = d2_hero_disruptor_static_storm_interval(r);
-    th.dmg = d2_hero_disruptor_static_storm_tick_damage(r);
-    th.apply_mod_id = D2_MOD_DISRUPTOR_STATIC_STORM;
-    th.apply_mod_dur = 0.3f;
-    th.apply_state_mask = D2_STATE_SILENCED;
-    th.apply_ms_pct = 0.0f;
-    d2_thinker_spawn(ext->thinkers, &th);
+    for (int p = 0; p < 19; ++p) {
+        D2Thinker th{};
+        th.effect_id = D2_FX_DISRUPTOR_STATIC_STORM;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 0;
+        th.x = cx;
+        th.y = cy;
+        th.radius = radius;
+        th.delay = 0.35f + 0.3f * (float)p;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = d2_hero_disruptor_static_storm_pulse_damage(r, p + 1);
+        d2_thinker_spawn(ext->thinkers, &th);
+    }
     return 1;
 }
 

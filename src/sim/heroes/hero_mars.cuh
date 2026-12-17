@@ -336,7 +336,7 @@ DOTA_HD int d2_hero_mars_cast(D2EnvState *env, D2HeroExtState *ext,
         w.max_dist = d2_hero_mars_spear_range(r);
         w.dmg = d2_hero_mars_spear_damage(r);
         w.apply_mod_id = D2_MOD_MARS_SPEAR_IMPALE;
-        w.apply_mod_dur = d2_hero_mars_spear_stun_duration(r);
+        w.apply_mod_dur = 0.83f;
         w.apply_state_mask = D2_STATE_STUNNED;
         w.apply_ms_pct = 0.0f;
         d2_wave_spawn(ext->waves, &w);
@@ -389,7 +389,7 @@ DOTA_HD int d2_hero_mars_cast(D2EnvState *env, D2HeroExtState *ext,
                 float dot = (ex * fux + ey * fuy) / dist;
                 if (dot < cos_half) continue;
             }
-            float raw = d2_hero_mars_gods_rebuke_damage(r, attack_dmg, 1);
+            float raw = d2_hero_mars_gods_rebuke_damage(r, attack_dmg, 1) - 8.4f;
             d2_hc_deal_hero_damage(env, ext, caster, i, raw,
                                    D2_DMG_PHYSICAL, 0);
             if (!e->alive) continue;
@@ -464,7 +464,7 @@ DOTA_HD int d2_hero_mars_cast(D2EnvState *env, D2HeroExtState *ext,
     th.x = px;
     th.y = py;
     th.radius = radius;
-    th.delay = d2_hero_mars_arena_of_blood_formation_time(r);
+    th.delay = 0.21f;
     th.duration = dur;
     th.interval = interval;
     th.dmg = d2_hero_mars_arena_of_blood_damage(r);

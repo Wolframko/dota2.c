@@ -255,8 +255,6 @@ DOTA_HD int d2_hero_terrorblade_cast(D2EnvState *env, D2HeroExtState *ext,
         float rad2 = rad * rad;
         float slow = d2_hero_terrorblade_reflection_slow_pct(r4);
         float dur = d2_hero_terrorblade_reflection_duration();
-        float dps = d2_hero_terrorblade_reflection_dps(r4, h->base_dmg);
-        float tick_dmg = dps * 0.5f;
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
@@ -267,8 +265,8 @@ DOTA_HD int d2_hero_terrorblade_cast(D2EnvState *env, D2HeroExtState *ext,
             m.caster_slot = (int8_t)caster;
             m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
             m.duration = dur;
-            m.tick_interval = 0.5f;
-            m.dot_dmg = tick_dmg;
+            m.tick_interval = 0.0f;
+            m.dot_dmg = 0.0f;
             m.dot_dmg_type = D2_DMG_PHYSICAL;
             m.delta_ms_pct = -slow;
             m.delta_as = -100.0f * slow;
@@ -307,6 +305,14 @@ DOTA_HD int d2_hero_terrorblade_cast(D2EnvState *env, D2HeroExtState *ext,
         m.duration = d2_hero_terrorblade_metamorphosis_duration(r4);
         m.delta_dmg = d2_hero_terrorblade_metamorphosis_bonus_damage(r4);
         d2_hc_apply_mod(env, ext, caster, &m);
+        /* Live 7.42 transformation applies a brief 0.334s self-stun. */
+        D2Modifier tf{};
+        tf.mod_id = (uint16_t)(D2_MOD_TB_METAMORPHOSIS + 16u);
+        tf.caster_slot = (int8_t)caster;
+        tf.flags = D2_MOD_FLAG_DEBUFF;
+        tf.duration = 0.334f;
+        tf.state_mask = D2_STATE_STUNNED;
+        d2_hc_apply_mod(env, ext, caster, &tf);
         return 1;
     }
 

@@ -138,6 +138,21 @@ DOTA_HD int d2_hero_puck_cast(D2EnvState *env, D2HeroExtState *ext,
             w.max_dist = 1950.0f;
             w.dmg = d2_hero_puck_illusory_orb_damage(rank);
             d2_wave_spawn(ext->waves, &w);
+            /* Live 7.42 orb leaves a small 3% echo tick 0.25s after impact. */
+            D2Thinker echo{};
+            echo.effect_id = D2_FX_PUCK_ORB;
+            echo.team = h->team;
+            echo.caster_slot = (int8_t)caster;
+            echo.dmg_type = D2_DMG_MAGICAL;
+            echo.pierces_bkb = 0;
+            echo.x = ax;
+            echo.y = ay;
+            echo.radius = 120.0f;
+            echo.delay = 0.55f;
+            echo.duration = 0.0f;
+            echo.interval = 0.0f;
+            echo.dmg = d2_hero_puck_illusory_orb_damage(rank) * 0.03f;
+            d2_thinker_spawn(ext->thinkers, &echo);
         }
         return 1;
     }
