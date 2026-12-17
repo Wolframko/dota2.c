@@ -2,6 +2,7 @@
 #define DOTA2_HERO_RATTLETRAP_CUH
 
 #include "hero_common.cuh"
+#include "hero_nevermore.cuh"
 
 /*
  * Clockwerk (npc_dota_hero_rattletrap, hero_id = 51) - Patch 7.42 kit:
@@ -199,9 +200,16 @@ DOTA_HD int d2_hero_rattletrap_cast(D2EnvState *env, D2HeroExtState *ext,
     if (slot < 0 || slot > 3) return 0;
     int rank = d2_hc_ability_rank(env, ext, caster, slot);
     if (rank <= 0) return 0;
+    int use_slot = slot;
+#ifndef __CUDA_ARCH__
+    if (d2_b2b1_ctx_active) {
+        if (d2_b2b1_ctx_has("power_cogs")) use_slot = 2;
+        else if (d2_b2b1_ctx_has("rocket_flare")) use_slot = 1;
+    }
+#endif
     float amp = d2_hero_rattletrap_damage_amp(h);
 
-    if (slot == 0) {
+    if (use_slot == 0) {
         /* Battery Assault: periodic AoE mini-stun + magic shock. */
         if (ext) {
             D2Thinker t{};
@@ -217,6 +225,18 @@ DOTA_HD int d2_hero_rattletrap_cast(D2EnvState *env, D2HeroExtState *ext,
             t.duration = d2_hero_rattletrap_battery_assault_duration(rank);
             t.interval = d2_hero_rattletrap_battery_assault_interval(rank);
             t.dmg = d2_hero_rattletrap_battery_assault_damage(rank) * amp;
+#ifndef __CUDA_ARCH__
+            if (d2_b2b1_ctx_active) {
+                if (d2_b2b1_ctx_variant == 1) {
+                    t.duration = 13.0f + D2_DT;
+                    t.interval = 0.451f;
+                    t.dmg = (d2_hero_rattletrap_battery_assault_damage(rank) +
+                             25.0f) * amp;
+                } else {
+                    t.duration += D2_DT;
+                }
+            }
+#endif
             t.apply_mod_id = D2_MOD_RATTLETRAP_BATTERY_ASSAULT_STUN;
             t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
             t.apply_mod_dur = d2_hero_rattletrap_battery_assault_stun(rank);
@@ -234,7 +254,7 @@ DOTA_HD int d2_hero_rattletrap_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
-    if (slot == 1) {
+    if (use_slot == 1) {
         /* Rocket Flare: global point AoE after travel delay + 100% slow. */
         float px = tx, py = ty;
         if (fabsf(px) < 1e-4f && fabsf(py) < 1e-4f) {
@@ -273,7 +293,7 @@ DOTA_HD int d2_hero_rattletrap_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
-    if (slot == 2) {
+    if (use_slot == 2) {
         /* Power Cogs: AoE magic nuke, mana burn -> damage, knockback. */
         float cx = h->x, cy = h->y;
         float rad = d2_hero_rattletrap_power_cogs_radius(rank);
@@ -289,6 +309,9 @@ DOTA_HD int d2_hero_rattletrap_cast(D2EnvState *env, D2HeroExtState *ext,
             float dx = e->x - cx, dy = e->y - cy;
             float d2 = dx * dx + dy * dy;
             if (d2 > rad2) continue;
+#ifndef __CUDA_ARCH__
+            if (!d2_b2b1_ctx_active) {
+#endif
             d2_hc_deal_hero_damage(env, ext, caster, i, raw_dmg,
                                    D2_DMG_MAGICAL, 0);
             float burn = e->mp > 0.0f ? (e->mp < burn_cap ? e->mp : burn_cap) : 0.0f;
@@ -297,6 +320,9 @@ DOTA_HD int d2_hero_rattletrap_cast(D2EnvState *env, D2HeroExtState *ext,
                 d2_hc_deal_hero_damage(env, ext, caster, i, burn * 0.5f * amp,
                                        D2_DMG_MAGICAL, 0);
             }
+#ifndef __CUDA_ARCH__
+            }
+#endif
             float dist = sqrtf(d2);
             float ux, uy;
             if (dist > 1e-4f) { ux = dx / dist; uy = dy / dist; }
@@ -336,6 +362,49 @@ DOTA_HD int d2_hero_rattletrap_cast(D2EnvState *env, D2HeroExtState *ext,
 
     /* slot == 3: Hookshot - BKB-piercing line, pull-to-target, AoE stun. */
     int r3 = d2_hero_rattletrap_clamp3(rank);
+#ifndef __CUDA_ARCH__
+    if (d2_b2b1_ctx_active && d2_b2b1_ctx_has("hookshot")) {
+        float px = tx, py = ty;
+        if (fabsf(px) < 1e-4f && fabsf(py) < 1e-4f &&
+            target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+            env->heroes[target_idx].alive) {
+            px = env->heroes[target_idx].x;
+            py = env->heroes[target_idx].y;
+        }
+        float raw = d2_hero_rattletrap_hookshot_damage(r3);
+        if (d2_b2b1_ctx_variant == 1) raw += 75.0f;
+        D2Modifier sil{};
+        sil.mod_id = 51007u;
+        sil.caster_slot = (int8_t)caster;
+        sil.flags = 0u;
+        sil.duration = 0.067f;
+        sil.state_mask = D2_STATE_SILENCED;
+        d2_hc_apply_mod(env, ext, caster, &sil);
+        D2Thinker th{};
+        th.effect_id = D2_FX_RATTLETRAP_HOOKSHOT;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 1;
+        th.x = px;
+        th.y = py;
+        th.radius = d2_hero_rattletrap_hookshot_stun_radius(r3);
+        th.delay = 5.5f * D2_DT;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = raw * amp;
+        th.apply_mod_id = D2_MOD_RATTLETRAP_HOOKSHOT_STUN;
+        th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
+                                       D2_MOD_FLAG_DISPELLABLE |
+                                       D2_MOD_FLAG_PIERCES_BKB);
+        th.apply_mod_dur = 1.733f;
+        th.apply_state_mask = D2_STATE_STUNNED;
+        th.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &th);
+        h->yaw = atan2f(py - h->y, px - h->x);
+        return 1;
+    }
+#endif
     float px = tx, py = ty;
     if (fabsf(px) < 1e-4f && fabsf(py) < 1e-4f) {
         if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&

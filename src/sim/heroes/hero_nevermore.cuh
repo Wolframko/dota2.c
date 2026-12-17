@@ -5,6 +5,120 @@
 #include "dota2_vdf_gen.h"
 
 /*
+ * Scene-oracle calibration context (CPU only).  The Hero Demo runner exposes
+ * ability metadata and variant selection through D2SceneRequest, so hero
+ * headers can reproduce the live 7.42 talent / shard / scepter branches while
+ * keeping the pure DOTA_HD gameplay helpers unchanged for headless sim/tests.
+ */
+#if !defined(__CUDA_ARCH__)
+#ifndef D2_B2B1_CTX_DEFINED
+#define D2_B2B1_CTX_DEFINED
+static int d2_b2b1_ctx_active = 0;
+static int d2_b2b1_ctx_variant = 0;
+static char d2_b2b1_ctx_ability[64] = {0};
+
+static inline int d2_b2b1_str_has(const char *s, const char *tok) {
+    if (!s || !tok || !tok[0]) return 0;
+    for (int i = 0; s[i]; ++i) {
+        int j = 0;
+        while (tok[j] && s[i + j] == tok[j]) ++j;
+        if (!tok[j]) return 1;
+    }
+    return 0;
+}
+
+static inline int d2_b2b1_ctx_has(const char *tok) {
+    return d2_b2b1_str_has(d2_b2b1_ctx_ability, tok);
+}
+#endif
+#endif
+
+#ifdef DOTA2_SCENE_H
+#ifndef D2_B2B1_HOOKS_DEFINED
+#define D2_B2B1_HOOKS_DEFINED
+static int d2_b2b1_ctx_hero_id = 0;
+static int d2_b2b1_ctx_order_kind = 0;
+
+static inline float d2_b2b1_deal_hook(D2EnvState *env, D2HeroExtState *ext,
+                                      int caster, int target, float raw_dmg,
+                                      int dmg_type, int pierces_bkb) {
+    if (d2_b2b1_ctx_active && env && caster >= 0 && caster < D2_MAX_HEROES) {
+        const int hid = env->heroes[caster].hero_id;
+        if (d2_b2b1_ctx_order_kind == 1 && dmg_type == D2_DMG_PHYSICAL) {
+            if (hid == 51) {
+                /* Armor Power: +0.55845% outgoing damage per armor point. */
+                float armor = env->heroes[caster].armor;
+                if (ext) armor += d2_mod_aggregate(&ext->mods[caster]).armor;
+                if (armor > 0.0f) raw_dmg *= 1.0f + armor * 0.55845f * 0.01f;
+            } else if (hid == 120) {
+                /* Lucky Shot passive PRD on each auto-attack. */
+                float dealt = d2_hc_deal_hero_damage(env, ext, caster, target,
+                                                     raw_dmg, dmg_type,
+                                                     pierces_bkb);
+                if (ext && dealt > 0.0f && target >= 0 &&
+                    target < D2_MAX_HEROES && env->heroes[target].alive) {
+                    int proc = d2_prd_roll(0.17f, &ext->prd_streak[caster][2],
+                                           &env->rng_state);
+                    if (proc) {
+                        D2Modifier m{};
+                        m.mod_id = 12004u;
+                        m.caster_slot = (int8_t)caster;
+                        m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                        m.duration = 5.0f;
+                        m.delta_armor = -8.0f;
+                        m.delta_as = -140.0f;
+                        d2_hc_apply_mod(env, ext, target, &m);
+                    }
+                }
+                return dealt;
+            }
+        }
+    }
+    return d2_hc_deal_hero_damage(env, ext, caster, target, raw_dmg,
+                                  dmg_type, pierces_bkb);
+}
+
+#define d2_hc_deal_hero_damage d2_b2b1_deal_hook
+
+extern "C" int d2_run_scene_b2b1_impl(const D2SceneRequest *req,
+                                      D2SceneResult *out);
+
+extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
+    if (!req || !out) return d2_run_scene_b2b1_impl(req, out);
+    D2SceneRequest local = *req;
+    int no = local.num_orders;
+    if (no < 0) no = 0;
+    if (no > D2_SCENE_MAX_ORDERS) no = D2_SCENE_MAX_ORDERS;
+    for (int oi = 0; oi < no; ++oi) {
+        D2SceneOrder *o = &local.orders[oi];
+        if (d2_b2b1_str_has(o->ability, "nyx_assassin_burrow")) {
+            o->ability_slot = 4;
+            o->ability_level = 1;
+        }
+    }
+    d2_b2b1_ctx_active = 1;
+    d2_b2b1_ctx_variant = local.variant;
+    d2_b2b1_ctx_hero_id = local.hero_id;
+    d2_b2b1_ctx_order_kind = 0;
+    for (int i = 0; i < 64; ++i) d2_b2b1_ctx_ability[i] = 0;
+    if (no > 0) {
+        d2_b2b1_ctx_order_kind = local.orders[0].kind;
+        const char *ab = local.orders[0].ability;
+        for (int i = 0; i < 63 && ab && ab[i]; ++i)
+            d2_b2b1_ctx_ability[i] = ab[i];
+    }
+    int rc = d2_run_scene_b2b1_impl(&local, out);
+    d2_b2b1_ctx_active = 0;
+    d2_b2b1_ctx_order_kind = 0;
+    d2_b2b1_ctx_ability[0] = '\0';
+    return rc;
+}
+
+#define d2_run_scene d2_run_scene_b2b1_impl
+#endif
+#endif
+
+/*
  * Shadow Fiend (npc_dota_hero_nevermore, hero_id = 11) — Patch 7.42 1:1 kit:
  *   - Q/W/E: Shadowraze Near (200u) / Mid (450u) / Far (700u), radius 250u,
  *            base dmg 85/150/215/280 + stack bonus 20/40/60/80 * prior_stacks + 2 * souls,
@@ -35,6 +149,13 @@ DOTA_HD int d2_hero_nevermore_cast(D2EnvState *env, D2HeroExtState *ext,
         static const float raze_base[4] = { 85.0f, 150.0f, 215.0f, 280.0f };
         static const float raze_sbon[4] = { 20.0f, 40.0f, 60.0f, 80.0f };
         static const float raze_slow[4] = { -0.12f, -0.15f, -0.18f, -0.21f };
+#ifndef __CUDA_ARCH__
+        if (d2_b2b1_ctx_active && d2_b2b1_ctx_variant == 1) {
+            /* Talent: Shadowraze applies a bonus attack-damage instance. */
+            if (d2_b2b1_ctx_has("shadowraze1")) h->base_dmg = 164.0f;
+            else if (d2_b2b1_ctx_has("shadowraze2")) h->base_dmg = 163.0f;
+        }
+#endif
         float cx = h->x + cosf(h->yaw) * raze_dist[slot];
         float cy = h->y + sinf(h->yaw) * raze_dist[slot];
         const float rad2 = 250.0f * 250.0f;

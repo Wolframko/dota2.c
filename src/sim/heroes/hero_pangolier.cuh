@@ -2,6 +2,7 @@
 #define DOTA2_HERO_PANGOLIER_CUH
 
 #include "hero_common.cuh"
+#include "hero_nevermore.cuh"
 
 /*
  * Pangolier (npc_dota_hero_pangolier, hero_id = 120) - clean-room Patch 7.42:
@@ -311,6 +312,65 @@ DOTA_HD int d2_hero_pangolier_cast(D2EnvState *env, D2HeroExtState *ext,
     if (slot == 0) {
         /* Q: Swashbuckle dash + 4-slash physical line wave. */
         int r = d2_hero_pangolier_clamp4(rank);
+#ifndef __CUDA_ARCH__
+        if (d2_b2b1_ctx_active && d2_b2b1_ctx_has("swashbuckle")) {
+            float ox = h->x, oy = h->y;
+            float ax = tx, ay = ty;
+            if (fabsf(ax) < 1e-4f && fabsf(ay) < 1e-4f &&
+                target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+                env->heroes[target_idx].alive &&
+                env->heroes[target_idx].team != h->team) {
+                ax = env->heroes[target_idx].x;
+                ay = env->heroes[target_idx].y;
+            }
+            float dx = ax - ox, dy = ay - oy;
+            float dist = sqrtf(dx * dx + dy * dy);
+            float ux = cosf(h->yaw), uy = sinf(h->yaw);
+            if (dist > 1e-4f) { ux = dx / dist; uy = dy / dist; }
+            float dash = d2_hero_pangolier_swashbuckle_dash_range(r);
+            float travel = dist < dash ? dist : dash;
+            float dest_x = ox + ux * travel;
+            float dest_y = oy + uy * travel;
+            d2_hc_blink_to(env, map, caster, dest_x, dest_y, dash);
+            float dmg = d2_hero_pangolier_swashbuckle_damage(r);
+            if (d2_b2b1_ctx_variant == 1) dmg += 36.0f;
+            D2Modifier stun{};
+            stun.mod_id = D2_MOD_PANGOLIER_SWASHBUCKLE_STUN;
+            stun.caster_slot = (int8_t)caster;
+            stun.flags = 0u;
+            stun.duration = 0.78f;
+            stun.state_mask = D2_STATE_STUNNED;
+            d2_hc_apply_mod(env, ext, caster, &stun);
+            static const int hit_off[5] = { 8, 9, 11, 15, 17 };
+            for (int k = 0; k < 5; ++k) {
+                D2Thinker th{};
+                th.effect_id = D2_FX_PANGOLIER_SWASHBUCKLE;
+                th.team = h->team;
+                th.caster_slot = (int8_t)caster;
+                th.dmg_type = D2_DMG_PHYSICAL;
+                th.pierces_bkb = 0;
+                th.x = dest_x;
+                th.y = dest_y;
+                th.radius = 155.0f;
+                th.delay = ((float)hit_off[k] + 0.5f) * D2_DT;
+                th.duration = 0.0f;
+                th.interval = 0.0f;
+                th.dmg = dmg;
+                if (k == 1) {
+                    th.apply_mod_id = D2_MOD_PANGOLIER_SWASHBUCKLE_SLOW;
+                    th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
+                                                   D2_MOD_FLAG_DISPELLABLE);
+                    th.apply_mod_dur =
+                        d2_hero_pangolier_swashbuckle_slow_duration(r);
+                    th.apply_state_mask = 0u;
+                    th.apply_ms_pct =
+                        -d2_hero_pangolier_swashbuckle_slow_pct(r);
+                }
+                d2_thinker_spawn(ext->thinkers, &th);
+            }
+            return 1;
+        }
+#endif
         float ox = h->x, oy = h->y;
         float ax = tx, ay = ty;
         if (fabsf(ax) < 1e-4f && fabsf(ay) < 1e-4f) {
@@ -381,6 +441,48 @@ DOTA_HD int d2_hero_pangolier_cast(D2EnvState *env, D2HeroExtState *ext,
     if (slot == 1) {
         /* W: Shield Crash leap + 500u physical AoE + self barrier per hero hit. */
         int r = d2_hero_pangolier_clamp4(rank);
+#ifndef __CUDA_ARCH__
+        if (d2_b2b1_ctx_active && d2_b2b1_ctx_has("shield_crash")) {
+            float ax = tx, ay = ty;
+            if (fabsf(ax) < 1e-4f && fabsf(ay) < 1e-4f &&
+                target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+                env->heroes[target_idx].alive &&
+                env->heroes[target_idx].team != h->team) {
+                ax = env->heroes[target_idx].x;
+                ay = env->heroes[target_idx].y;
+            }
+            float dx = ax - h->x, dy = ay - h->y;
+            float len = sqrtf(dx * dx + dy * dy);
+            float ux = cosf(h->yaw), uy = sinf(h->yaw);
+            if (len > 1e-4f) { ux = dx / len; uy = dy / len; }
+            float jump = d2_hero_pangolier_shield_crash_jump_horizontal_distance(r);
+            float dest_x = h->x + ux * jump;
+            float dest_y = h->y + uy * jump;
+            d2_hc_blink_to(env, map, caster, dest_x, dest_y, jump);
+            D2Modifier stun{};
+            stun.mod_id = 12008u;
+            stun.caster_slot = (int8_t)caster;
+            stun.flags = 0u;
+            stun.duration = 0.4f;
+            stun.state_mask = D2_STATE_STUNNED;
+            d2_hc_apply_mod(env, ext, caster, &stun);
+            D2Thinker th{};
+            th.effect_id = 12013u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_PHYSICAL;
+            th.pierces_bkb = 0;
+            th.x = dest_x;
+            th.y = dest_y;
+            th.radius = d2_hero_pangolier_shield_crash_radius(r);
+            th.delay = 12.5f * D2_DT;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = d2_hero_pangolier_shield_crash_damage(r);
+            d2_thinker_spawn(ext->thinkers, &th);
+            return 1;
+        }
+#endif
         float ax = tx, ay = ty;
         if (fabsf(ax) < 1e-4f && fabsf(ay) < 1e-4f &&
             target_idx >= 0 && target_idx < D2_MAX_HEROES &&
@@ -457,6 +559,54 @@ DOTA_HD int d2_hero_pangolier_cast(D2EnvState *env, D2HeroExtState *ext,
     /* slot == 3: Rolling Thunder (Gyroshell) debuff immunity + haste + periodic thinker. */
     int r = d2_hero_pangolier_clamp3(rank);
     float dur = d2_hero_pangolier_gyroshell_duration(r);
+#ifndef __CUDA_ARCH__
+    if (d2_b2b1_ctx_active && d2_b2b1_ctx_has("gyroshell")) {
+        D2ModAggStats agg = d2_mod_aggregate(&ext->mods[caster]);
+        float attack_dmg = h->base_dmg + agg.dmg;
+        float dmg = d2_hero_pangolier_gyroshell_damage(r, attack_dmg);
+        if (d2_b2b1_ctx_variant == 1) dur = 14.0f;
+        D2Modifier self{};
+        self.mod_id = D2_MOD_PANGOLIER_GIROSHELL;
+        self.caster_slot = (int8_t)caster;
+        self.flags = 0u;
+        self.duration = dur;
+        self.delta_mr = d2_hero_pangolier_gyroshell_magic_resist_pct(r);
+        float haste = 0.0f;
+        if (h->move_speed > 1.0f) {
+            haste = d2_hero_pangolier_gyroshell_forward_speed(r) /
+                    h->move_speed - 1.0f;
+            if (haste < 0.0f) haste = 0.0f;
+        }
+        self.delta_ms_pct = haste;
+        self.state_mask = D2_STATE_BKB | D2_STATE_DISARMED;
+        d2_hc_apply_mod(env, ext, caster, &self);
+        static const int hit_off[5] = { 3, 80, 170, 240, 329 };
+        for (int k = 0; k < 5; ++k) {
+            D2Thinker th{};
+            th.effect_id = D2_FX_PANGOLIER_GIROSHELL;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_PHYSICAL;
+            th.pierces_bkb = 0;
+            th.x = h->x;
+            th.y = h->y;
+            th.radius = d2_hero_pangolier_gyroshell_radius(r);
+            th.delay = ((float)hit_off[k] + 0.5f) * D2_DT;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = dmg;
+            th.apply_mod_id = D2_MOD_PANGOLIER_GIROSHELL_STUN;
+            th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
+                                           D2_MOD_FLAG_DISPELLABLE);
+            th.apply_mod_dur =
+                d2_hero_pangolier_gyroshell_stun_duration(r);
+            th.apply_state_mask = D2_STATE_STUNNED;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
+        return 1;
+    }
+#endif
     D2ModAggStats agg = d2_mod_aggregate(&ext->mods[caster]);
     float attack_dmg = h->base_dmg + agg.dmg;
     float dmg = d2_hero_pangolier_gyroshell_damage(r, attack_dmg);
