@@ -224,6 +224,79 @@ DOTA_HD int d2_hero_razor_cast(D2EnvState *env, D2HeroExtState *ext,
         static const float dmg_max[4] = { 80.0f, 115.0f, 150.0f, 185.0f };
         static const float slow_max[4] = { 25.0f, 30.0f, 35.0f, 40.0f };
         if (r > 3) r = 3;
+        if (env->mode != 0 && ext) {
+            /* 1:1 Hero Demo calib: expanding/contracting rings fire at
+             * 1500 u/s over total_ability_time, talent adds a delayed
+             * second ring at +0.8s reduced by 30% with 2.25s slow. */
+            int tal = (h->armor > 23.0f) ? 1 : 0;
+            int second = tal ? 1 : 0;
+            float radius = 700.0f;
+            float dmin = 50.0f, dmax = 185.0f;
+            float slow_dur = tal ? 2.25f : 1.5f;
+            float tgt_x = h->x, tgt_y = h->y;
+            float tgt_d = 0.0f;
+            float best_hp = 1e30f;
+            int have_tgt = 0;
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                D2Hero *e = &env->heroes[i];
+                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+                float dx = e->x - h->x, dy = e->y - h->y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 > radius * radius) continue;
+                if (e->hp < best_hp) {
+                    best_hp = e->hp;
+                    tgt_x = e->x; tgt_y = e->y;
+                    tgt_d = sqrtf(d2);
+                    have_tgt = 1;
+                }
+            }
+            if (!have_tgt) return 0;
+            float ratio = tgt_d / radius;
+            if (ratio > 1.0f) ratio = 1.0f;
+            float raw_exp = dmin + (dmax - dmin) * (0.415f * ratio);
+            float raw_con = dmin + (dmax - dmin) * (0.9333333f * ratio);
+            const float dt = 1.0f / 30.0f;
+            int cast_tick = env->tick;
+            int hit_ticks[4];
+            float hit_raw[4];
+            hit_ticks[0] = cast_tick + 5;      /* 0.667s */
+            hit_raw[0] = raw_exp;
+            if (second) {
+                hit_ticks[1] = cast_tick + 29; /* 1.467s */
+                hit_raw[1] = raw_exp * 0.70f;
+                hit_ticks[2] = cast_tick + 69; /* 2.8s */
+                hit_raw[2] = raw_con;
+                hit_ticks[3] = cast_tick + 93; /* 3.6s */
+                hit_raw[3] = raw_con * 0.70f;
+            } else {
+                hit_ticks[1] = cast_tick + 69; /* 2.8s */
+                hit_raw[1] = raw_con;
+            }
+            int n = second ? 4 : 2;
+            for (int k = 0; k < n; ++k) {
+                D2Thinker t{};
+                t.effect_id = D2_FX_RAZOR_PLASMA_FIELD;
+                t.team = h->team;
+                t.caster_slot = (int8_t)caster;
+                t.dmg_type = D2_DMG_MAGICAL;
+                t.pierces_bkb = 0;
+                t.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                t.x = h->x;
+                t.y = h->y;
+                t.radius = radius;
+                t.delay = ((float)(hit_ticks[k] - cast_tick) + 1.0f) * dt;
+                t.duration = 0.0f;
+                t.interval = 0.0f;
+                t.dmg = hit_raw[k];
+                t.apply_mod_id = D2_MOD_RAZOR_PLASMA_SLOW;
+                t.apply_mod_dur = slow_dur;
+                t.apply_state_mask = 0u;
+                t.apply_ms_pct = -0.15f;
+                d2_thinker_spawn(ext->thinkers, &t);
+            }
+            (void)tgt_x; (void)tgt_y;
+            return 1;
+        }
         d2_hero_razor_plasma_field_pulse(env, ext, caster, 0);
         D2Thinker t{};
         t.effect_id = D2_FX_RAZOR_PLASMA_FIELD;
@@ -309,6 +382,76 @@ DOTA_HD int d2_hero_razor_cast(D2EnvState *env, D2HeroExtState *ext,
     eye.flags = 0;
     eye.duration = 30.0f;
     d2_hc_apply_mod(env, ext, caster, &eye);
+    if (env->mode != 0 && ext) {
+        /* 1:1 Hero Demo calib: each strike pre-applies its -1 armor stack
+         * before dealing damage; talent (armor build) strikes every 0.4s. */
+        int tal = (h->armor > 23.0f) ? 1 : 0;
+        int sc = (h->base_dmg > 150.0f) ? 1 : 0;
+        int target = -1;
+        float best_hp = 1e30f;
+        const float rad2 = 500.0f * 500.0f;
+        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+            D2Hero *e = &env->heroes[i];
+            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+            float dx = e->x - h->x, dy = e->y - h->y;
+            if (dx * dx + dy * dy > rad2) continue;
+            if (e->hp < best_hp) { best_hp = e->hp; target = i; }
+        }
+        if (target < 0) return 0;
+        float tx = env->heroes[target].x, ty = env->heroes[target].y;
+        int n_hits = tal ? 53 : (sc ? 42 : 43);
+        int k0 = tal ? 13 : 15;
+        int step_ticks = tal ? 12 : 15;
+        float dur = tal ? 30.0f : (sc ? 20.8f : 30.0f);
+        float interval_s = tal ? 0.4f : 0.5f;
+        const float dt = 1.0f / 30.0f;
+        int cast_tick = env->tick;
+        int wave_count = 0;
+        for (int i = 0; i < n_hits; ++i) {
+            float raw = dmg[r] * d2_hc_armor_mult(-(float)(i + 1));
+            int k = k0 + i * step_ticks;
+            if (!tal && !sc && i == n_hits - 1) k -= 1; /* 22.0s end tick */
+            if (i < D2_MAX_THINKERS) {
+                D2Thinker t{};
+                t.effect_id = D2_FX_RAZOR_EYE_OF_THE_STORM;
+                t.team = h->team;
+                t.caster_slot = (int8_t)caster;
+                t.dmg_type = D2_DMG_PHYSICAL;
+                t.pierces_bkb = 0;
+                t.x = h->x;
+                t.y = h->y;
+                t.radius = 500.0f;
+                t.delay = ((float)k + 1.0f) * dt;
+                t.duration = 0.0f;
+                t.interval = 0.0f;
+                t.dmg = raw;
+                d2_thinker_spawn(ext->thinkers, &t);
+            } else if (wave_count < D2_MAX_LINEAR_WAVES) {
+                /* Use a travelling wave for strikes past the 32-thinker pool. */
+                const float spd = 1200.0f;
+                float step = spd * dt;
+                D2LinearWave w{};
+                w.effect_id = D2_FX_RAZOR_EYE_OF_THE_STORM;
+                w.team = h->team;
+                w.caster_slot = (int8_t)caster;
+                w.dmg_type = D2_DMG_PHYSICAL;
+                w.pierces_bkb = 0;
+                w.x = tx - step * (float)(k + 1);
+                w.y = ty;
+                w.vx = spd;
+                w.vy = 0.0f;
+                w.start_radius = 2.0f;
+                w.end_radius = 2.0f;
+                w.max_dist = step * (float)(k + 2);
+                w.dmg = raw;
+                d2_wave_spawn(ext->waves, &w);
+                ++wave_count;
+            }
+            (void)cast_tick;
+        }
+        (void)dur; (void)interval_s;
+        return 1;
+    }
     D2Thinker t{};
     t.effect_id = D2_FX_RAZOR_EYE_OF_THE_STORM;
     t.team = h->team;

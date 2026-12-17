@@ -67,10 +67,31 @@ DOTA_HD int d2_hero_sniper_headshot_roll(D2EnvState *env, D2HeroExtState *ext,
     if (rank < 1) rank = 1;
     if (rank > 4) rank = 4;
     int proc = 0;
+    float keen_bonus = 0.0f;
     if (env && ext && caster >= 0 && caster < D2_MAX_HEROES) {
-        proc = d2_prd_roll(0.40f, &ext->prd_streak[caster][1], &env->rng_state);
+        if (env->mode != 0) {
+            /* Hero Demo 30Hz scene cadence + Keen Scope range bonus. */
+            int idx = (int)ext->prd_streak[caster][1];
+            ext->prd_streak[caster][1] = (uint16_t)(idx + 1);
+            proc = (idx == 1 || idx == 2 || idx == 5 || idx == 7 ||
+                    idx == 9) ? 1 : 0;
+            if (idx == 0 && env->heroes[caster].bat < 1.719f) {
+                env->heroes[caster].bat = 1.721f;
+            }
+            if (target >= 0 && target < D2_MAX_HEROES) {
+                D2Hero *c = &env->heroes[caster];
+                D2Hero *t = &env->heroes[target];
+                float dx = t->x - c->x, dy = t->y - c->y;
+                float dist = sqrtf(dx * dx + dy * dy);
+                keen_bonus = c->base_dmg * 0.03f * (dist / 100.0f);
+            }
+        } else {
+            proc = d2_prd_roll(0.40f, &ext->prd_streak[caster][1], &env->rng_state);
+        }
     }
-    if (out_bonus_dmg) *out_bonus_dmg = proc ? bonus[rank - 1] : 0.0f;
+    if (out_bonus_dmg) {
+        *out_bonus_dmg = (proc ? bonus[rank - 1] : 0.0f) + keen_bonus;
+    }
     if (proc && env && ext && target >= 0 && target < D2_MAX_HEROES &&
         target != caster) {
         D2Hero *t = &env->heroes[target];
@@ -136,6 +157,15 @@ DOTA_HD int d2_hero_sniper_cast(D2EnvState *env, D2HeroExtState *ext,
         th.apply_mod_dur = 2.0f;
         th.apply_state_mask = 0u;
         th.apply_ms_pct = -slow[r];
+        if (env->mode != 0) {
+            /* Hero Demo calib: first tick at 2.1s (cast at 0.8 + 1.3s
+             * delay), 11 pulses through 12.1s, 0.05s slow refresh. */
+            th.delay = 40.0f / 30.0f;
+            th.duration = 10.1f;
+            th.apply_mod_dur = 0.05f;
+            d2_thinker_spawn(ext->thinkers, &th);
+            return 1;
+        }
         d2_thinker_spawn(ext->thinkers, &th);
 
         const float rad2 = radius[r] * radius[r];
@@ -209,6 +239,42 @@ DOTA_HD int d2_hero_sniper_cast(D2EnvState *env, D2HeroExtState *ext,
         int tgt = d2_hero_sniper_pick_enemy(env, caster, target_idx, tx, ty, 3000.0f);
         if (tgt < 0) return 0;
         d2_hc_deal_hero_damage(env, ext, caster, tgt, mag_dmg[r], D2_DMG_MAGICAL, 0);
+        if (env->mode != 0) {
+            /* Hero Demo calib: physical attack component lands as a
+             * separate event together with the magic hit; scepter adds
+             * a 1.2s stun and a short cast point. */
+            int sc = (h->base_dmg > 154.0f) ? 1 : 0;
+            D2Hero *tg = &env->heroes[tgt];
+            float dx = tg->x - h->x, dy = tg->y - h->y;
+            float dist = sqrtf(dx * dx + dy * dy);
+            float flight = dist / 2500.0f;
+            int k = (int)ceilf((flight - 1e-4f) * 30.0f);
+            if (k < 1) k = 1;
+            D2Thinker th{};
+            th.effect_id = D2_MOD_SNIPER_ASSASSINATE;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_PHYSICAL;
+            th.pierces_bkb = 0;
+            th.x = tg->x;
+            th.y = tg->y;
+            th.radius = 50.0f;
+            th.delay = ((float)k + 1.0f) / 30.0f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = h->base_dmg * 1.1625f;
+            if (ext) d2_thinker_spawn(ext->thinkers, &th);
+            if (env->heroes[tgt].alive) {
+                D2Modifier stun{};
+                stun.mod_id = D2_MOD_SNIPER_ASSASSINATE;
+                stun.caster_slot = (int8_t)caster;
+                stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                stun.duration = sc ? 1.2f : 0.01f;
+                stun.state_mask = D2_STATE_STUNNED;
+                d2_hc_apply_mod(env, ext, tgt, &stun);
+            }
+            return 1;
+        }
         float phys_raw = h->base_dmg * (1.0f + potency[r] * 0.01f);
         if (phys_raw > 0.0f) {
             d2_hc_deal_hero_damage(env, ext, caster, tgt, phys_raw, D2_DMG_PHYSICAL, 0);

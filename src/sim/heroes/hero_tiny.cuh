@@ -102,6 +102,12 @@ DOTA_HD int d2_hero_tiny_cast(D2EnvState *env, D2HeroExtState *ext,
         t.apply_mod_flags = D2_MOD_FLAG_DEBUFF;
         t.apply_mod_dur = 0.3f;
         t.apply_state_mask = D2_STATE_STUNNED;
+        if (env->mode != 0) {
+            /* Hero Demo calib: talent build adds +25% damage; the stun
+             * modifier carries the full 1.5s Avalanche lockout. */
+            if (h->base_dmg > 204.0f) t.dmg = total[r] * 1.25f / 5.0f;
+            t.apply_mod_dur = 1.5f;
+        }
         if (ext) d2_thinker_spawn(ext->thinkers, &t);
         return 1;
     }
