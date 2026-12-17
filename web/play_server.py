@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Playable 2D browser client server for dota2.c (stdlib + ctypes only).
 
-Runs a live 1v1 Mid Shadow Fiend match from `build/libdota2_cpu.so` at 30 Hz.
-Human plays Radiant SF (hero slot 0); opponent is the Rule-Based Scripted SF
-Bot (hero slot 5) or an optional PPO checkpoint if torch is available.
-In spectator mode two AI SF bots duel live for browser viewing.
+Runs a live 1v1 Mid Shadow Fiend match or full 5v5 Dota 2 match (10 heroes,
+22 towers + 2 Ancients, Roshan, wards, neutral camps) from
+`build/libdota2_cpu.so` at 30 Hz. In 5v5 mode the human controls hero slot 0
+with four allied scripted bots, or in spectator mode ten scripted AI bots
+battle across all three lanes. Game mode (1v1/5v5) and the 10-hero draft can
+be switched live over HTTP without restarting.
 
 If `--map` is omitted, `build/dota_742.d2map` is auto-detected when present and
 the synthetic mid arena is used otherwise.
 
 Usage:
-  python3 web/play_server.py --port 8765 [--map path.d2map] [--bot scripted|ppo|none] [--spectator]
+  python3 web/play_server.py --port 8765 [--mode 1v1|5v5] [--lineup 1,11,...] [--map path.d2map] [--bot scripted|ppo|none] [--spectator]
 Open http://127.0.0.1:8765/
 """
 
@@ -22,6 +24,7 @@ import ctypes
 import json
 import math
 import os
+import re
 import signal
 import sys
 import threading
@@ -34,6 +37,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB = REPO_ROOT / "build" / "libdota2_cpu.so"
 DEFAULT_MAP = REPO_ROOT / "build" / "dota_742.d2map"
 WEB_DIR = Path(__file__).resolve().parent
+HEROES_HEADER = REPO_ROOT / "include" / "dota2_heroes_742.h"
+ABILITIES_HEADER = REPO_ROOT / "include" / "dota2_abilities_742.h"
 
 # Engine constants (include/dota2.h)
 D2_TICK_HZ = 30.0
@@ -46,16 +51,90 @@ D2_MAX_TOWERS = 24
 D2_MAX_PROJ = 64
 D2_MAX_RUNES = 4
 D2_MAX_TREES = 2048
+D2_MAX_WARDS = 16
+D2_MAX_CAMPS = 18
 D2_OBS_DIM = 160
+D2_MODE_1V1_SF = 0
+D2_MODE_5V5 = 1
 
 CMD_NOOP, CMD_MOVE, CMD_STOP, CMD_ATTACK_HERO, CMD_ATTACK_CREEP, CMD_ATTACK_TOWER = 0, 1, 2, 3, 4, 5
 CMD_CAST_Q, CMD_CAST_W, CMD_CAST_E, CMD_CAST_R = 6, 7, 8, 9
 CMD_USE_ITEM, CMD_BUY_ITEM = 10, 11
+CMD_BUYBACK, CMD_PLACE_WARD, CMD_ATTACK_ROSHAN = 12, 13, 14
 
 ITEM_SALVE, ITEM_MANGO, ITEM_FAERIE, ITEM_BOTTLE = 0, 1, 2, 3
 SF_RAZE_RANGE = (200.0, 450.0, 700.0)
 SF_RAZE_RADIUS = 250.0
 SF_REQUIEM_RANGE = 700.0
+
+DEFAULT_5V5_LINEUP = [1, 11, 7, 5, 25, 8, 39, 2, 26, 30]
+DEFAULT_1V1_LINEUP = [11] * 10
+SLOT_LANE_5V5 = (2, 1, 0, 2, 0, 0, 1, 2, 0, 2)
+LANE_WAYPOINTS_5V5 = (
+    ((-6000.0, -5200.0), (-6000.0, -4000.0), (-6000.0, -1500.0),
+     (-6000.0, 1500.0), (-6100.0, 5400.0), (-1700.0, 5800.0),
+     (1600.0, 5900.0), (4300.0, 6000.0), (5800.0, 5800.0)),
+    ((-6000.0, -6000.0), (-5200.0, -5200.0), (-4000.0, -4000.0),
+     (-2400.0, -2400.0), (0.0, 0.0), (2400.0, 2400.0),
+     (4000.0, 4000.0), (5200.0, 5200.0), (6000.0, 6000.0)),
+    ((-5800.0, -6000.0), (-4300.0, -6000.0), (-1600.0, -6000.0),
+     (1700.0, -6000.0), (5800.0, -5600.0), (6000.0, -1500.0),
+     (6000.0, 1500.0), (6000.0, 4000.0), (5800.0, 5800.0)),
+)
+WARD_SPOTS_5V5 = ((-1400.0, 1300.0), (-350.0, 350.0), (1300.0, -1400.0))
+ROSHAN_PIT_5V5 = (-2400.0, 1800.0)
+FOUNTAIN_RADIANT = (-6800.0, -6600.0)
+FOUNTAIN_DIRE = (6900.0, 6500.0)
+OPP_SLOT_5V5 = {0: 7, 1: 6, 2: 5, 3: 9, 4: 8, 5: 2, 6: 1, 7: 0, 8: 4, 9: 3}
+
+HERO_NAMES_FALLBACK = {
+    1: "antimage", 2: "axe", 5: "crystal_maiden", 6: "drow_ranger",
+    7: "earthshaker", 8: "juggernaut", 11: "nevermore", 18: "sven",
+    19: "tiny", 21: "windrunner", 22: "zuus", 25: "lina", 26: "lion",
+    30: "witch_doctor", 31: "lich", 35: "sniper", 37: "warlock",
+    39: "queenofpain", 44: "phantom_assassin", 47: "viper",
+}
+
+
+def _load_hero_names():
+    names = dict(HERO_NAMES_FALLBACK)
+    try:
+        text = HEROES_HEADER.read_text(encoding="utf-8")
+        for hid, name in re.findall(r'\{\s*(\d+)\s*,\s*"([^"]+)"', text):
+            names[int(hid)] = name
+    except OSError:
+        pass
+    return names
+
+
+def _load_ability_active():
+    active = {0: (True, True, True, True)}
+    try:
+        text = ABILITIES_HEADER.read_text(encoding="utf-8")
+        pat = re.compile(
+            r"\n    \{ (\d+),\n"
+            r"      \{ (D2_OP_\w+),.*?\n"
+            r"      \{ (D2_OP_\w+),.*?\n"
+            r"      \{ (D2_OP_\w+),.*?\n"
+            r"      \{ (D2_OP_\w+),"
+        )
+        fallback = []
+        for hid, q, w, e, r in pat.findall(text):
+            flags = tuple(op not in ("D2_OP_PASSIVE", "D2_OP_NONE") for op in (q, w, e, r))
+            i = int(hid)
+            if i > 0:
+                active[i] = flags
+            else:
+                fallback.append(flags)
+        if fallback:
+            active[0] = fallback[0]
+    except OSError:
+        pass
+    return active
+
+
+HERO_NAMES = _load_hero_names()
+HERO_ABILITY_ACTIVE = _load_ability_active()
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +185,12 @@ class D2Hero(ctypes.Structure):
         ("items", ctypes.c_int32 * 6),
         ("move_tx", ctypes.c_float), ("move_ty", ctypes.c_float),
         ("moving", ctypes.c_uint8), ("alive", ctypes.c_uint8), ("team", ctypes.c_uint8), ("vis_mask", ctypes.c_uint8),
+        ("hero_id", ctypes.c_int32),
+        ("stun_timer", ctypes.c_float), ("slow_timer", ctypes.c_float), ("slow_pct", ctypes.c_float),
+        ("silence_timer", ctypes.c_float), ("bkb_timer", ctypes.c_float), ("buyback_cd", ctypes.c_float),
+        ("magic_resist", ctypes.c_float), ("attack_point", ctypes.c_float), ("bat", ctypes.c_float),
+        ("proj_speed", ctypes.c_float), ("turn_rate", ctypes.c_float),
+        ("lane", ctypes.c_uint8), ("has_aegis", ctypes.c_uint8), ("_pad_s3", ctypes.c_uint8 * 2),
     ]
 
 
@@ -116,6 +201,7 @@ class D2Creep(ctypes.Structure):
         ("armor", ctypes.c_float), ("attack_range", ctypes.c_float), ("attack_cd", ctypes.c_float),
         ("aggro_timer", ctypes.c_float), ("aggro_hero", ctypes.c_int32),
         ("alive", ctypes.c_uint8), ("team", ctypes.c_uint8), ("is_ranged", ctypes.c_uint8), ("vis_mask", ctypes.c_uint8),
+        ("lane", ctypes.c_uint8), ("wp_idx", ctypes.c_uint8), ("camp_id", ctypes.c_uint8), ("is_neutral", ctypes.c_uint8),
     ]
 
 
@@ -125,7 +211,7 @@ class D2Tower(ctypes.Structure):
         ("hp", ctypes.c_float), ("max_hp", ctypes.c_float), ("dmg", ctypes.c_float),
         ("armor", ctypes.c_float), ("attack_range", ctypes.c_float), ("attack_cd", ctypes.c_float),
         ("target_kind", ctypes.c_int32), ("target_idx", ctypes.c_int32),
-        ("alive", ctypes.c_uint8), ("team", ctypes.c_uint8), ("tier", ctypes.c_uint8), ("_pad", ctypes.c_uint8),
+        ("alive", ctypes.c_uint8), ("team", ctypes.c_uint8), ("tier", ctypes.c_uint8), ("lane", ctypes.c_uint8),
     ]
 
 
@@ -145,6 +231,22 @@ class D2Rune(ctypes.Structure):
     ]
 
 
+class D2Roshan(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_float), ("y", ctypes.c_float), ("hp", ctypes.c_float), ("max_hp", ctypes.c_float),
+        ("dmg", ctypes.c_float), ("armor", ctypes.c_float), ("attack_cd", ctypes.c_float),
+        ("respawn_timer", ctypes.c_float), ("death_count", ctypes.c_int32), ("aegis_carrier", ctypes.c_int32),
+        ("aegis_timer", ctypes.c_float), ("alive", ctypes.c_uint8), ("_pad", ctypes.c_uint8 * 3),
+    ]
+
+
+class D2Ward(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_float), ("y", ctypes.c_float), ("timer", ctypes.c_float),
+        ("team", ctypes.c_uint8), ("ward_type", ctypes.c_uint8), ("active", ctypes.c_uint8), ("_pad", ctypes.c_uint8),
+    ]
+
+
 class D2EnvState(ctypes.Structure):
     _fields_ = [
         ("rng_state", ctypes.c_uint32), ("tick", ctypes.c_int32), ("game_time", ctypes.c_float),
@@ -159,15 +261,22 @@ class D2EnvState(ctypes.Structure):
         ("raze_fx_x", ctypes.c_float * 2),
         ("raze_fx_y", ctypes.c_float * 2),
         ("raze_fx_timer", ctypes.c_float * 2),
+        ("roshan", D2Roshan),
+        ("wards", D2Ward * D2_MAX_WARDS),
+        ("camp_respawn", ctypes.c_float * D2_MAX_CAMPS),
+        ("lineup", ctypes.c_int32 * D2_MAX_HEROES),
     ]
 
 
-assert ctypes.sizeof(D2Hero) == 176
-assert ctypes.sizeof(D2Creep) == 48
+assert ctypes.sizeof(D2Action) == 16
+assert ctypes.sizeof(D2Hero) == 228
+assert ctypes.sizeof(D2Creep) == 52
 assert ctypes.sizeof(D2Tower) == 48
 assert ctypes.sizeof(D2Projectile) == 36
 assert ctypes.sizeof(D2Rune) == 12
-assert ctypes.sizeof(D2EnvState) == 8400
+assert ctypes.sizeof(D2Roshan) == 48
+assert ctypes.sizeof(D2Ward) == 16
+assert ctypes.sizeof(D2EnvState) == 9592
 
 
 # ---------------------------------------------------------------------------
@@ -281,12 +390,268 @@ def scripted_bot_action(env: D2EnvState, my_slot: int, opp_slot: int, tick: int)
 
 
 # ---------------------------------------------------------------------------
+# Scripted 5v5 team bot (pure Python on full D2EnvState)
+# ---------------------------------------------------------------------------
+def _unit(dx: float, dy: float) -> Tuple[float, float]:
+    d = math.hypot(dx, dy)
+    if d < 1e-6:
+        return 1.0, 0.0
+    return dx / d, dy / d
+
+
+def _lane_target_5v5(x: float, y: float, lane: int, team: int) -> Tuple[float, float]:
+    pts = LANE_WAYPOINTS_5V5[lane if 0 <= lane <= 2 else 1]
+    best_i, best_d = 0, 1e18
+    for i, (px, py) in enumerate(pts):
+        dd = (px - x) ** 2 + (py - y) ** 2
+        if dd < best_d:
+            best_d, best_i = dd, i
+    step = 1 if team == 0 else -1
+    ti = min(len(pts) - 1, max(0, best_i + step))
+    return pts[ti]
+
+
+def _tower_invulnerable(env: D2EnvState, idx: int) -> bool:
+    try:
+        n = int(env.num_towers)
+        if n < 24 or idx < 0 or idx >= min(n, D2_MAX_TOWERS):
+            return False
+        t = env.towers[idx]
+        base = int(t.team) * 12
+        tier, lane = int(t.tier), int(t.lane)
+        if tier == 2:
+            return bool(env.towers[base + lane * 3].alive)
+        if tier == 3:
+            return bool(env.towers[base + lane * 3 + 1].alive)
+        if tier == 4:
+            return any(env.towers[base + ln * 3 + 2].alive for ln in range(3))
+        if tier == 5:
+            return bool(env.towers[base + 9].alive or env.towers[base + 10].alive)
+    except Exception:
+        pass
+    return False
+
+
+def _pick_cast_5v5(me: D2Hero, hero_id: int, dist: float, ehp: float) -> int:
+    if dist > 850.0 or me.mp < 20.0:
+        return 0
+    active = HERO_ABILITY_ACTIVE.get(int(hero_id), HERO_ABILITY_ACTIVE.get(0, (True, True, True, True)))
+    if active[3] and me.level >= 6 and me.cd_r <= 0.01 and dist <= 780.0 and (
+        ehp < 0.68 or dist < 480.0 or me.hp < 0.5 * max(me.max_hp, 1.0)
+    ):
+        return 4
+    for ab, cd in ((1, me.cd_q), (2, me.cd_w), (3, me.cd_e)):
+        if not active[ab - 1] or cd > 0.01:
+            continue
+        if ab == 3 and dist > 650.0:
+            continue
+        if dist <= 820.0:
+            return ab
+    return 0
+
+
+def scripted_5v5_action(env: D2EnvState, slot: int, tick: int) -> D2Action:
+    me = env.heroes[slot]
+    if me.max_hp <= 0.0:
+        return D2Action(CMD_NOOP, 0.0, 0.0, 0)
+    team = int(me.team)
+    if me.alive == 0:
+        if env.game_time >= 420.0 and me.buyback_cd <= 0.01 and me.respawn_timer > 0.5:
+            cost = 200.0 + (me.gold + float(me.cs) * 40.0) / 13.0
+            if me.gold >= cost:
+                return D2Action(CMD_BUYBACK, 0.0, 0.0, 0)
+        return D2Action(CMD_NOOP, 0.0, 0.0, 0)
+    if me.stun_timer > 0.01 or me.cast_windup > 0.01 or me.attack_windup > 0.01:
+        return D2Action(CMD_NOOP, 0.0, 0.0, 0)
+
+    k = slot % 5
+    lane = int(me.lane) if 0 <= int(me.lane) <= 2 else SLOT_LANE_5V5[slot]
+    hp_frac = me.hp / max(me.max_hp, 1.0)
+    mp_frac = me.mp / max(me.max_mp, 1.0)
+    hero_id = int(me.hero_id) if me.hero_id > 0 else 11
+
+    # 1) Defensive consumables
+    if hp_frac < 0.40 and me.salve_timer <= 0.01 and me.items[0] > 0:
+        return D2Action(CMD_USE_ITEM, 0.0, 0.0, ITEM_SALVE)
+    if mp_frac < 0.18 and me.items[1] > 0:
+        return D2Action(CMD_USE_ITEM, 0.0, 0.0, ITEM_MANGO)
+    if hp_frac < 0.22 and me.items[2] > 0:
+        return D2Action(CMD_USE_ITEM, 0.0, 0.0, ITEM_FAERIE)
+    if me.items[5] > 0 and hp_frac < 0.55 and me.bottle_timer <= 0.01:
+        return D2Action(CMD_USE_ITEM, 0.0, 0.0, ITEM_BOTTLE)
+
+    # 2) Basic shopping
+    if tick % 16 == (slot % 8):
+        if me.gold >= 100.0 and me.items[0] < 1:
+            return D2Action(CMD_BUY_ITEM, 0.0, 0.0, 0)
+        if me.gold >= 500.0 and me.items[4] < 1:
+            return D2Action(CMD_BUY_ITEM, 0.0, 0.0, 4)
+        if me.gold >= 675.0 and me.items[5] < 1 and me.items[4] > 0:
+            return D2Action(CMD_BUY_ITEM, 0.0, 0.0, 5)
+
+    # 3) Support Observer wards every ~90 s (first placement ~1 s in)
+    if k in (3, 4) and env.game_time >= 1.0 and ((tick // D2_ACTION_REPEAT) % 675) == k * 2:
+        own_obs = 0
+        for wi in range(D2_MAX_WARDS):
+            w = env.wards[wi]
+            if w.active and int(w.team) == team and int(w.ward_type) == 0:
+                own_obs += 1
+        if own_obs < 2:
+            wx, wy = WARD_SPOTS_5V5[lane]
+            dx, dy = wx - me.x, wy - me.y
+            d = math.hypot(dx, dy)
+            if d > 460.0:
+                wx = me.x + dx / d * 460.0
+                wy = me.y + dy / d * 460.0
+            return D2Action(CMD_PLACE_WARD, wx, wy, 0)
+
+    # 4) Nearest visible enemy hero
+    enemy_slot = -1
+    edx = edy = edist = 0.0
+    ehp = 1.0
+    for j in range(D2_MAX_HEROES):
+        eh = env.heroes[j]
+        if eh.max_hp <= 0.0 or eh.alive == 0 or int(eh.team) == team:
+            continue
+        if not (int(eh.vis_mask) & (1 << team)):
+            continue
+        dx, dy = eh.x - me.x, eh.y - me.y
+        d = math.hypot(dx, dy)
+        if enemy_slot < 0 or d < edist:
+            enemy_slot = j
+            edx, edy, edist = dx, dy, d
+            ehp = eh.hp / max(eh.max_hp, 1.0)
+
+    fountain = FOUNTAIN_RADIANT if team == 0 else FOUNTAIN_DIRE
+    if enemy_slot >= 0 and edist < 1300.0:
+        if hp_frac < 0.25 and edist < 650.0:
+            ax, ay = _unit(fountain[0] - me.x, fountain[1] - me.y)
+            return D2Action(CMD_MOVE, me.x + ax * 400.0, me.y + ay * 400.0, 0)
+        ax, ay = _unit(edx, edy)
+        if hero_id == 11:
+            cast_ab = 0
+            if me.cd_r <= 0.01 and edist < 650.0 and mp_frac > 0.35 and (
+                ehp < 0.55 or (me.level >= 6 and edist < 480.0)
+            ):
+                cast_ab = 4
+            else:
+                best_k, best_err = -1, 1e9
+                if mp_frac > 0.23:
+                    for raze_k, rng in enumerate(SF_RAZE_RANGE):
+                        cd = (me.cd_q, me.cd_w, me.cd_e)[raze_k]
+                        if cd <= 0.01 and (rng * 0.2) < edist <= (rng + 80.0):
+                            err = abs(edist - rng)
+                            if err < best_err:
+                                best_err, best_k = err, raze_k
+                if best_k >= 0:
+                    cast_ab = best_k + 1
+            if cast_ab:
+                # _tick faces the caster along (tx,ty) for SF razes.
+                return D2Action(CMD_CAST_Q + cast_ab - 1, ax, ay, enemy_slot)
+        else:
+            cast_ab = _pick_cast_5v5(me, hero_id, edist, ehp)
+            if cast_ab:
+                eh = env.heroes[enemy_slot]
+                # Generic kits expect a world-space target point in (tx,ty).
+                return D2Action(CMD_CAST_Q + cast_ab - 1, eh.x, eh.y, enemy_slot)
+        if edist <= float(me.attack_range) + 45.0:
+            return D2Action(CMD_ATTACK_HERO, me.x + ax * 100.0, me.y + ay * 100.0, enemy_slot)
+        if edist < 800.0 and hp_frac > 0.38 and (ehp < 0.55 or edist < 420.0):
+            return D2Action(CMD_MOVE, me.x + ax * 400.0, me.y + ay * 400.0, 0)
+
+    # 5) Late-game Roshan contest (mid + one carry per team)
+    if env.game_time >= 420.0 and k in (1, 2) and env.roshan.alive and env.roshan.max_hp > 0.0:
+        rdx, rdy = env.roshan.x - me.x, env.roshan.y - me.y
+        rd = math.hypot(rdx, rdy)
+        ax, ay = _unit(rdx, rdy)
+        if rd <= max(float(me.attack_range) + 80.0, 220.0):
+            return D2Action(CMD_ATTACK_ROSHAN, env.roshan.x, env.roshan.y, 0)
+        return D2Action(CMD_MOVE, me.x + ax * 400.0, me.y + ay * 400.0, 0)
+
+    # 6) Lane creeps: last-hit / deny / push; pick an attackable structure
+    atk_range = float(me.attack_range)
+    best_hit, best_hit_score = -1, 1e18
+    best_deny, best_deny_score = -1, 1e18
+    best_enemy_creep, best_enemy_d = -1, 1e18
+    for ci in range(D2_MAX_CREEPS):
+        c = env.creeps[ci]
+        if c.alive == 0 or int(c.is_neutral) != 0:
+            continue
+        dx, dy = c.x - me.x, c.y - me.y
+        d = math.hypot(dx, dy)
+        if d > 1600.0:
+            continue
+        frac = c.hp / max(c.max_hp, 1.0)
+        if int(c.team) != team:
+            if d < best_enemy_d:
+                best_enemy_d, best_enemy_creep = d, ci
+            if d <= atk_range + 220.0 and frac < 0.62:
+                score = d - (1.0 - frac) * 450.0
+                if score < best_hit_score:
+                    best_hit_score, best_hit = score, ci
+        else:
+            if d <= atk_range + 180.0 and frac < 0.35:
+                score = d - (1.0 - frac) * 450.0
+                if score < best_deny_score:
+                    best_deny_score, best_deny = score, ci
+
+    tower_idx, tower_dist, tower_score = -1, 1e18, 1e18
+    for ti in range(min(int(env.num_towers), D2_MAX_TOWERS)):
+        tw = env.towers[ti]
+        if tw.alive == 0 or tw.max_hp <= 0.0 or int(tw.team) == team:
+            continue
+        if _tower_invulnerable(env, ti):
+            continue
+        d = math.hypot(tw.x - me.x, tw.y - me.y)
+        score = d
+        if int(tw.lane) == lane and int(tw.tier) <= 3:
+            score -= 6500.0
+        if score < tower_score:
+            tower_score, tower_idx, tower_dist = score, ti, d
+
+    first_hit = best_hit if best_hit >= 0 else best_deny
+    if first_hit >= 0:
+        c = env.creeps[first_hit]
+        d = math.hypot(c.x - me.x, c.y - me.y)
+        ax, ay = _unit(c.x - me.x, c.y - me.y)
+        if d <= atk_range + 40.0:
+            return D2Action(CMD_ATTACK_CREEP, c.x, c.y, first_hit)
+        if d < 700.0:
+            return D2Action(CMD_MOVE, me.x + ax * 400.0, me.y + ay * 400.0, 0)
+
+    if tower_idx >= 0 and tower_dist <= atk_range + 115.0 and hp_frac > 0.25:
+        tw = env.towers[tower_idx]
+        return D2Action(CMD_ATTACK_TOWER, tw.x, tw.y, tower_idx)
+
+    if best_enemy_creep >= 0:
+        c = env.creeps[best_enemy_creep]
+        d = math.hypot(c.x - me.x, c.y - me.y)
+        ax, ay = _unit(c.x - me.x, c.y - me.y)
+        if d <= atk_range + 40.0:
+            return D2Action(CMD_ATTACK_CREEP, c.x, c.y, best_enemy_creep)
+        if d < 950.0 and hp_frac > 0.22:
+            return D2Action(CMD_MOVE, me.x + ax * 400.0, me.y + ay * 400.0, 0)
+
+    if tower_idx >= 0 and tower_dist < 4200.0:
+        tw = env.towers[tower_idx]
+        ax, ay = _unit(tw.x - me.x, tw.y - me.y)
+        return D2Action(CMD_MOVE, me.x + ax * 400.0, me.y + ay * 400.0, 0)
+
+    wx, wy = _lane_target_5v5(me.x, me.y, lane, team)
+    ax, ay = _unit(wx - me.x, wy - me.y)
+    if math.hypot(wx - me.x, wy - me.y) > 40.0:
+        return D2Action(CMD_MOVE, me.x + ax * 400.0, me.y + ay * 400.0, 0)
+    return D2Action(CMD_NOOP, 0.0, 0.0, 0)
+
+
+# ---------------------------------------------------------------------------
 # Game session (thread-safe, 30 Hz simulation)
 # ---------------------------------------------------------------------------
 class GameSession:
     def __init__(self, lib_path: str, map_path: Optional[str], bot_mode: str = "scripted", seed: int = 42,
                  ppo_checkpoint: Optional[str] = None, spectator: bool = False,
-                 mode: Optional[str] = None):
+                 mode: Optional[str] = None, game_mode: Optional[str] = None,
+                 lineup: Optional[List[int]] = None):
         self.lock = threading.RLock()
         self.lib = ctypes.CDLL(str(lib_path))
         self._bind()
@@ -320,14 +685,15 @@ class GameSession:
             self.lib.d2_init_synthetic_mid_map(ctypes.byref(self.map))
             self.map_source = "synthetic"
         self.seed = seed
-        self.batch = self.lib.d2_create_batch(1, 0, ctypes.byref(self.map), ctypes.c_uint32(seed))
-        if not self.batch:
-            raise RuntimeError("d2_create_batch failed")
-        if hasattr(self.lib, "d2_set_auto_reset"):
-            self.lib.d2_set_auto_reset.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            self.lib.d2_set_auto_reset.restype = None
-            self.lib.d2_set_auto_reset(self.batch, 0)
-        self.lib.d2_reset_batch(self.batch, None)
+        self.batch = None
+        self.agent_count = 2
+        self.game_mode = "5v5" if str(game_mode).strip().lower() == "5v5" else "1v1"
+        self.game_mode_int = D2_MODE_5V5 if self.game_mode == "5v5" else D2_MODE_1V1_SF
+        self._custom_lineup: Optional[List[int]] = list(lineup) if lineup else None
+        if self._custom_lineup is not None:
+            self.lineup = list(self._custom_lineup)
+        else:
+            self.lineup = list(DEFAULT_5V5_LINEUP if self.game_mode_int == D2_MODE_5V5 else DEFAULT_1V1_LINEUP)
         self.bot_mode = bot_mode
         self.ppo_bot = None
         self.ppo_checkpoint = ppo_checkpoint
@@ -341,12 +707,15 @@ class GameSession:
         self.human_queued: Optional[D2Action] = None
         self.bot_action = D2Action(CMD_NOOP, 0.0, 0.0, 0)
         self.bot_action0 = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+        self.bot_actions5v5: List[D2Action] = [D2Action(CMD_NOOP, 0.0, 0.0, 0) for _ in range(D2_MAX_HEROES)]
         self.frame = 0
         self.recent_world: List[List[float]] = []  # recent raze indicators for UI interpolation
         self.match_id = 1
         self.round_over_at: Optional[float] = None
         self.running = True
         self._stop_event = threading.Event()
+        # Create the simulation batch for the selected game mode + draft
+        self._create_batch_locked()
         # Telemetry: nominal 30 Hz until sufficient tick samples are collected
         self._tick_times: List[float] = []
         self._sim_hz = D2_TICK_HZ
@@ -371,6 +740,43 @@ class GameSession:
         L.d2_get_obs_ptr.restype = ctypes.c_void_p
         L.d2_get_done_ptr.argtypes = [ctypes.c_void_p]
         L.d2_get_done_ptr.restype = ctypes.c_void_p
+        try:
+            L.d2_set_lineup.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int32)]
+            L.d2_set_lineup.restype = None
+        except AttributeError:
+            pass
+
+    def _create_batch_locked(self):
+        old = self.batch
+        self.batch = None
+        if old:
+            try:
+                self.lib.d2_destroy_batch(old)
+            except Exception:
+                pass
+        self.game_mode = "5v5" if self.game_mode_int == D2_MODE_5V5 else "1v1"
+        self.agent_count = 10 if self.game_mode_int == D2_MODE_5V5 else 2
+        self.batch = self.lib.d2_create_batch(
+            1, self.game_mode_int, ctypes.byref(self.map), ctypes.c_uint32(self.seed)
+        )
+        if not self.batch:
+            raise RuntimeError("d2_create_batch failed")
+        if hasattr(self.lib, "d2_set_auto_reset"):
+            try:
+                self.lib.d2_set_auto_reset.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                self.lib.d2_set_auto_reset.restype = None
+                self.lib.d2_set_auto_reset(self.batch, 0)
+            except Exception:
+                pass
+        self._apply_lineup_locked()
+        self.lib.d2_reset_batch(self.batch, None)
+
+    def _apply_lineup_locked(self):
+        if self.batch is None:
+            return
+        if hasattr(self.lib, "d2_set_lineup"):
+            arr = (ctypes.c_int32 * D2_MAX_HEROES)(*[int(x) for x in self.lineup[:D2_MAX_HEROES]])
+            self.lib.d2_set_lineup(self.batch, arr)
 
     def _try_load_ppo(self, ckpt_path: Optional[str]) -> bool:
         try:
@@ -430,7 +836,7 @@ class GameSession:
     def _loop(self):
         period = 1.0 / D2_TICK_HZ
         next_t = time.perf_counter()
-        actions = (D2Action * 2)()
+        actions = (D2Action * D2_MAX_HEROES)()
         while self.running and not self._stop_event.is_set():
             next_t += period
             now = time.perf_counter()
@@ -475,6 +881,42 @@ class GameSession:
                     self._reset_locked()
                 return  # freeze terminal state for display
             # Bots decide at 7.5 Hz (every D2_ACTION_REPEAT ticks)
+            if self.game_mode_int == D2_MODE_5V5:
+                if env.tick % D2_ACTION_REPEAT == 0:
+                    for s in range(D2_MAX_HEROES):
+                        if self.mode != "bot_vs_bot" and s == 0:
+                            continue  # human controls hero slot 0
+                        if self.mode != "bot_vs_bot" and self.bot_mode == "none" and s >= 5:
+                            self.bot_actions5v5[s] = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                        else:
+                            self.bot_actions5v5[s] = scripted_5v5_action(env, s, env.tick)
+                if self.mode == "bot_vs_bot":
+                    for s in range(D2_MAX_HEROES):
+                        actions[s] = self.bot_actions5v5[s]
+                else:
+                    if self.human_queued is not None:
+                        ha = self.human_queued
+                        self.human_queued = None
+                    elif env.heroes[0].cast_windup > 0.01 or env.heroes[0].stun_timer > 0.01:
+                        ha = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    else:
+                        ha = self.human_persistent
+                    actions[0] = ha
+                    for s in range(1, D2_MAX_HEROES):
+                        actions[s] = self.bot_actions5v5[s]
+                # SF Shadowraze/Requiem aim along yaw; apply cast aim direction.
+                for s in range(D2_MAX_HEROES):
+                    act = actions[s]
+                    h = env.heroes[s]
+                    if (act.cmd in (CMD_CAST_Q, CMD_CAST_W, CMD_CAST_E, CMD_CAST_R)
+                            and (act.tx * act.tx + act.ty * act.ty) > 1e-4
+                            and h.alive and h.cast_windup <= 0.01
+                            and (h.hero_id == 11 or h.hero_id <= 0)):
+                        h.yaw = math.atan2(act.ty, act.tx)
+                self.lib.d2_step_batch(self.batch, ctypes.cast(actions, ctypes.c_void_p), 1)
+                self.frame += 1
+                return
+
             if env.tick % D2_ACTION_REPEAT == 0:
                 if self.mode == "bot_vs_bot":
                     # Spectator: two live AI SF bots duel (Radiant scripted; Dire scripted or PPO)
@@ -522,11 +964,14 @@ class GameSession:
             self.frame += 1
 
     def _reset_locked(self):
+        if self.batch is None:
+            return
         self.lib.d2_reset_batch(self.batch, None)
         self.human_persistent = D2Action(CMD_NOOP, 0.0, 0.0, 0)
         self.human_queued = None
         self.bot_action = D2Action(CMD_NOOP, 0.0, 0.0, 0)
         self.bot_action0 = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+        self.bot_actions5v5 = [D2Action(CMD_NOOP, 0.0, 0.0, 0) for _ in range(D2_MAX_HEROES)]
         self.round_over_at = None
         self.match_id += 1
 
@@ -536,27 +981,53 @@ class GameSession:
             self._reset_locked()
         return {"ok": True}
 
+    def _parse_cmd(self, payload: Dict[str, Any]) -> Tuple[int, float, float, int]:
+        raw = payload.get("action", payload.get("cmd", 0))
+        aliases = {
+            "noop": CMD_NOOP, "move": CMD_MOVE, "stop": CMD_STOP,
+            "attack_hero": CMD_ATTACK_HERO, "attack_creep": CMD_ATTACK_CREEP,
+            "attack_tower": CMD_ATTACK_TOWER, "cast_q": CMD_CAST_Q, "cast_w": CMD_CAST_W,
+            "cast_e": CMD_CAST_E, "cast_r": CMD_CAST_R, "use_item": CMD_USE_ITEM,
+            "buy_item": CMD_BUY_ITEM, "buyback": CMD_BUYBACK,
+            "place_ward": CMD_PLACE_WARD, "ward": CMD_PLACE_WARD, "observer": CMD_PLACE_WARD,
+            "attack_roshan": CMD_ATTACK_ROSHAN, "roshan": CMD_ATTACK_ROSHAN,
+        }
+        if isinstance(raw, str):
+            key = raw.strip().lower().replace("-", "_").replace(" ", "_")
+            if key in aliases:
+                cmd = aliases[key]
+            else:
+                try:
+                    cmd = int(raw)
+                except ValueError:
+                    raise ValueError("unknown action name")
+        else:
+            cmd = int(raw)
+        cmd = max(0, min(CMD_ATTACK_ROSHAN, cmd))
+        tx = float(payload.get("tx", 0.0))
+        ty = float(payload.get("ty", 0.0))
+        tgt = int(payload.get("target_idx", payload.get("ward_type", 0)))
+        if cmd in (CMD_BUYBACK, CMD_ATTACK_ROSHAN):
+            tgt = 0
+        return cmd, tx, ty, tgt
+
     def set_action(self, payload: Dict[str, Any]):
         try:
-            cmd = int(payload.get("cmd", 0))
-            tx = float(payload.get("tx", 0.0))
-            ty = float(payload.get("ty", 0.0))
-            tgt = int(payload.get("target_idx", 0))
+            cmd, tx, ty, tgt = self._parse_cmd(payload)
         except Exception:
             return {"ok": False, "error": "bad action"}
-        cmd = max(0, min(11, cmd))
         a = D2Action(cmd, tx, ty, tgt)
         with self.lock:
-            if cmd in (CMD_MOVE, CMD_ATTACK_HERO, CMD_ATTACK_CREEP, CMD_ATTACK_TOWER):
+            if cmd in (CMD_MOVE, CMD_ATTACK_HERO, CMD_ATTACK_CREEP, CMD_ATTACK_TOWER, CMD_ATTACK_ROSHAN):
                 self.human_persistent = a
                 self.human_queued = None
             elif cmd == CMD_STOP:
                 self.human_persistent = D2Action(CMD_NOOP, 0.0, 0.0, 0)
                 self.human_queued = a
             else:
-                # one-shot: casts, items, buy; keep existing move/attack after
+                # one-shot: casts, items, buy, buyback, ward; keep existing move/attack after
                 self.human_queued = a
-        return {"ok": True}
+        return {"ok": True, "cmd": cmd}
 
     def set_bot(self, mode: str):
         if mode not in ("scripted", "ppo", "none"):
@@ -595,8 +1066,78 @@ class GameSession:
                 "mode": self.mode,
                 "spectator": self.spectator,
                 "bot_mode": self.bot_mode,
+                "game_mode": self.game_mode,
                 "types": ["human_vs_bot", "bot_vs_bot"],
             }
+
+    def game_mode_json(self) -> Dict[str, Any]:
+        with self.lock:
+            return {
+                "ok": True,
+                "game_mode": self.game_mode,
+                "game_mode_int": self.game_mode_int,
+                "mode": self.game_mode,
+                "lineup": list(self.lineup),
+                "types": ["1v1", "5v5"],
+            }
+
+    def set_game_mode(self, mode: Any):
+        """Live-switch between 1v1 Mid SF and full 5v5 Dota 2."""
+        if mode is None:
+            m = "5v5" if self.game_mode == "1v1" else "1v1"
+        else:
+            s = str(mode).strip().lower()
+            if s in ("1v1", "1v1_sf", "sf", "1v1sf", "mid"):
+                m = "1v1"
+            elif s in ("5v5", "dota", "dota2", "full"):
+                m = "5v5"
+            else:
+                return {"ok": False, "error": "unknown game mode (expected 1v1 or 5v5)"}
+        with self.lock:
+            self.game_mode_int = D2_MODE_5V5 if m == "5v5" else D2_MODE_1V1_SF
+            self.game_mode = m
+            if self._custom_lineup is not None:
+                self.lineup = list(self._custom_lineup)
+            else:
+                self.lineup = list(DEFAULT_5V5_LINEUP if m == "5v5" else DEFAULT_1V1_LINEUP)
+            self._create_batch_locked()
+            self.human_persistent = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+            self.human_queued = None
+            self.bot_action = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+            self.bot_action0 = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+            self.bot_actions5v5 = [D2Action(CMD_NOOP, 0.0, 0.0, 0) for _ in range(D2_MAX_HEROES)]
+            self.round_over_at = None
+            self.match_id += 1
+        return {
+            "ok": True,
+            "game_mode": self.game_mode,
+            "game_mode_int": self.game_mode_int,
+            "mode": self.game_mode,
+            "lineup": list(self.lineup),
+        }
+
+    def set_lineup(self, hero_ids: Any):
+        """Update the 10-slot hero draft live and restart the current match."""
+        if not isinstance(hero_ids, (list, tuple)) or len(hero_ids) != D2_MAX_HEROES:
+            return {"ok": False, "error": "hero_ids must be a list of 10 hero ids"}
+        try:
+            ids = [int(x) for x in hero_ids]
+        except Exception:
+            return {"ok": False, "error": "hero_ids must be integers"}
+        if any(x <= 0 or x > 999 for x in ids):
+            return {"ok": False, "error": "hero_ids must be positive hero ids"}
+        with self.lock:
+            self._custom_lineup = list(ids)
+            self.lineup = list(ids)
+            if self.batch is not None:
+                self._apply_lineup_locked()
+                self.lib.d2_reset_batch(self.batch, None)
+            self.human_persistent = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+            self.human_queued = None
+            self.bot_actions5v5 = [D2Action(CMD_NOOP, 0.0, 0.0, 0) for _ in range(D2_MAX_HEROES)]
+            self.round_over_at = None
+            self.match_id += 1
+        return {"ok": True, "lineup": ids, "game_mode": self.game_mode}
 
     def stop(self, timeout: float = 2.0):
         self.running = False
@@ -640,6 +1181,8 @@ class GameSession:
 
     def state_json(self) -> Dict[str, Any]:
         with self.lock:
+            if self.batch is None:
+                return {"ok": False, "error": "no env state"}
             ptr = self.lib.d2_get_env_ptr(self.batch, 0)
             if not ptr:
                 return {"ok": False, "error": "no env state"}
@@ -647,12 +1190,18 @@ class GameSession:
             heroes = []
             for i in range(D2_MAX_HEROES):
                 h = env.heroes[i]
-                if i not in (0, 5) and h.alive == 0 and h.max_hp <= 0:
+                if h.max_hp <= 0.0:
                     continue
+                hid = int(h.hero_id) if int(h.hero_id) > 0 else 11
                 heroes.append({
                     "slot": i, "x": h.x, "y": h.y, "z": h.z, "yaw": h.yaw,
                     "hp": h.hp, "max_hp": h.max_hp, "mp": h.mp, "max_mp": h.max_mp,
                     "alive": h.alive, "team": h.team, "vis_mask": h.vis_mask,
+                    "hero_id": hid, "name": HERO_NAMES.get(hid, f"hero_{hid}"),
+                    "lane": int(h.lane), "has_aegis": int(h.has_aegis),
+                    "stun_timer": h.stun_timer, "slow_timer": h.slow_timer, "slow_pct": h.slow_pct,
+                    "silence_timer": h.silence_timer, "bkb_timer": h.bkb_timer,
+                    "buyback_cd": h.buyback_cd,
                     "level": h.level, "souls": h.souls, "gold": h.gold, "xp": h.xp,
                     "cs": h.cs, "denies": h.denies, "kills": h.kills, "deaths": h.deaths,
                     "raze_stacks": h.raze_stacks, "raze_stack_timer": h.raze_stack_timer,
@@ -675,6 +1224,8 @@ class GameSession:
                     "idx": i, "x": c.x, "y": c.y, "hp": c.hp, "max_hp": c.max_hp,
                     "team": c.team, "alive": c.alive, "ranged": c.is_ranged,
                     "vis_mask": c.vis_mask, "aggro_hero": c.aggro_hero,
+                    "lane": int(c.lane), "is_neutral": int(c.is_neutral),
+                    "camp_id": int(c.camp_id), "wp_idx": int(c.wp_idx),
                 })
             towers = []
             for i in range(D2_MAX_TOWERS):
@@ -682,8 +1233,9 @@ class GameSession:
                 if t.max_hp <= 0:
                     continue
                 towers.append({
-                    "idx": i, "x": t.x, "y": t.y, "hp": t.hp, "max_hp": t.max_hp,
+                    "idx": i, "x": t.x, "y": t.y, "z": t.z, "hp": t.hp, "max_hp": t.max_hp,
                     "team": t.team, "alive": t.alive, "tier": t.tier,
+                    "lane": int(t.lane), "dmg": t.dmg, "armor": t.armor,
                     "attack_range": t.attack_range,
                     "target_kind": t.target_kind, "target_idx": t.target_idx,
                 })
@@ -704,6 +1256,28 @@ class GameSession:
                 if r.active == 0:
                     continue
                 runes.append({"x": r.x, "y": r.y, "type": r.rune_type})
+            wards = []
+            for i in range(D2_MAX_WARDS):
+                w = env.wards[i]
+                if not w.active:
+                    continue
+                wards.append({
+                    "idx": i, "x": w.x, "y": w.y, "team": int(w.team),
+                    "ward_type": int(w.ward_type), "timer": w.timer,
+                })
+            r = env.roshan
+            r_alive = int(r.alive) if r.max_hp > 0.0 else 0
+            r_carrier = int(r.aegis_carrier) if (r_alive and 0 <= int(r.aegis_carrier) < D2_MAX_HEROES) else -1
+            roshan = {
+                "x": r.x if r.max_hp > 0.0 else ROSHAN_PIT_5V5[0],
+                "y": r.y if r.max_hp > 0.0 else ROSHAN_PIT_5V5[1],
+                "hp": r.hp, "max_hp": r.max_hp, "alive": r_alive,
+                "respawn_timer": r.respawn_timer, "aegis_carrier": r_carrier,
+                "aegis_timer": r.aegis_timer, "death_count": int(r.death_count),
+            }
+            lineup = [int(env.lineup[k]) for k in range(D2_MAX_HEROES)]
+            if not any(x > 0 for x in lineup):
+                lineup = list(self.lineup)
             return {
                 "ok": True,
                 "tick": env.tick, "game_time": env.game_time, "winner": env.winner,
@@ -712,6 +1286,9 @@ class GameSession:
                 "mode": self.mode,
                 "spectator": self.spectator,
                 "bot_mode": self.bot_mode,
+                "game_mode": self.game_mode,
+                "game_mode_int": self.game_mode_int,
+                "lineup": lineup,
                 "map_source": self.map_source,
                 "sim_hz": round(self._sim_hz, 3),
                 "step_ms": round(self._step_ms, 3),
@@ -719,6 +1296,7 @@ class GameSession:
                 "target_hz": D2_TICK_HZ,
                 "heroes": heroes, "creeps": creeps, "towers": towers,
                 "projs": projs, "runes": runes,
+                "roshan": roshan, "wards": wards,
                 "raze_fx": [
                     {"x": env.raze_fx_x[k], "y": env.raze_fx_y[k], "t": env.raze_fx_timer[k]}
                     for k in range(2)
@@ -810,12 +1388,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(SESSION.map_json())
         if path == "/api/bot_mode":
             return self._send_json(SESSION.bot_mode_json())
+        if path == "/api/game_mode":
+            return self._send_json(SESSION.game_mode_json())
+        if path == "/api/lineup":
+            return self._send_json(SESSION.game_mode_json())
         if path == "/api/health":
             return self._send_json({
                 "ok": True,
                 "mode": SESSION.mode,
                 "spectator": SESSION.spectator,
                 "bot_mode": SESSION.bot_mode,
+                "game_mode": SESSION.game_mode,
+                "game_mode_int": SESSION.game_mode_int,
+                "lineup": list(SESSION.lineup),
                 "ppo_available": SESSION.ppo_bot is not None,
                 "map_source": SESSION.map_source,
                 "sim_hz": round(SESSION._sim_hz, 3),
@@ -848,6 +1433,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 target = None
             return self._send_json(SESSION.set_mode(target))
+        if path == "/api/game_mode":
+            return self._send_json(SESSION.set_game_mode(payload.get("mode", payload.get("game_mode"))))
+        if path == "/api/lineup":
+            ids = payload.get("hero_ids", payload.get("lineup"))
+            return self._send_json(SESSION.set_lineup(ids))
         return self._send_json({"ok": False, "error": "not found"}, 404)
 
     def do_POST(self):
@@ -876,15 +1466,28 @@ def main():
                     help="optional .d2map binary (default: auto-detect build/dota_742.d2map, else synthetic mid arena)")
     ap.add_argument("--bot", choices=["scripted", "ppo", "none"], default="scripted")
     ap.add_argument("--spectator", action="store_true", help="start in bot_vs_bot spectator mode")
+    ap.add_argument("--mode", choices=["1v1", "5v5"], default="1v1",
+                    help="game mode: 1v1 Mid Shadow Fiend or full 5v5 Dota 2")
+    ap.add_argument("--lineup", default=None,
+                    help="optional comma-separated 10 hero_ids for the 5v5 draft")
     ap.add_argument("--ppo-checkpoint", default=None)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
     if not Path(args.lib).exists():
         raise SystemExit(f"Library not found: {args.lib}. Build it with `make cpu`.")
+    lineup = None
+    if args.lineup:
+        try:
+            lineup = [int(x.strip()) for x in str(args.lineup).split(",") if x.strip() != ""]
+        except ValueError:
+            raise SystemExit("--lineup must be 10 comma-separated hero ids")
+        if len(lineup) != D2_MAX_HEROES:
+            raise SystemExit(f"--lineup needs 10 hero ids, got {len(lineup)}")
     SESSION = GameSession(
         args.lib, args.map, bot_mode=args.bot, seed=args.seed,
         ppo_checkpoint=args.ppo_checkpoint, spectator=args.spectator,
+        game_mode=args.mode, lineup=lineup,
     )
     srv = QuietThreadingHTTPServer((args.host, args.port), Handler)
     shutting_down = {"flag": False}
@@ -904,7 +1507,8 @@ def main():
 
     print(
         f"[dota2.c] playable client -> http://{args.host}:{args.port}/  "
-        f"(lib={args.lib}, bot={SESSION.bot_mode}, mode={SESSION.mode}, map={SESSION.map_source})",
+        f"(lib={args.lib}, bot={SESSION.bot_mode}, mode={SESSION.mode}, "
+        f"game={SESSION.game_mode}, lineup={SESSION.lineup}, map={SESSION.map_source})",
         flush=True,
     )
     try:

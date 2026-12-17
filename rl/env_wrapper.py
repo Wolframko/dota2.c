@@ -14,6 +14,7 @@ from __future__ import annotations
 import ctypes
 import math
 import os
+import re
 from pathlib import Path
 from typing import Optional, Sequence, Tuple, Union
 
@@ -66,6 +67,7 @@ CMD_BUYBACK = 12
 CMD_PLACE_WARD = 13
 CMD_ATTACK_ROSHAN = 14
 NUM_CMD = 12  # 1v1 SF policy head size (5v5 adds 12..14)
+NUM_CMD_5V5 = 15
 
 ITEM_SALVE = 0
 ITEM_MANGO = 1
@@ -82,6 +84,155 @@ BUY_BOTTLE = 5
 SF_RAZE_RANGE = (200.0, 450.0, 700.0)
 SF_RAZE_CD = 10.0  # Q/W/E independent 10s charges in Dota 2 (engine specific)
 SF_REQUIEM_RANGE = 1000.0
+
+# ---------------------------------------------------------------------------
+# Stage 3 hero roster helpers (parsed from include/dota2_heroes_742.h)
+# ---------------------------------------------------------------------------
+HEROES_HEADER_PATH = REPO_ROOT / "include" / "dota2_heroes_742.h"
+ABILITIES_HEADER_PATH = REPO_ROOT / "include" / "dota2_abilities_742.h"
+
+# Fallback for the 20 OpenAI-Five heroes in case the generated header is absent.
+HERO_NAMES_FALLBACK = {
+    1: "antimage",
+    2: "axe",
+    5: "crystal_maiden",
+    6: "drow_ranger",
+    7: "earthshaker",
+    8: "juggernaut",
+    11: "nevermore",
+    18: "sven",
+    19: "tiny",
+    21: "windrunner",
+    22: "zuus",
+    25: "lina",
+    26: "lion",
+    30: "witch_doctor",
+    31: "lich",
+    35: "sniper",
+    37: "warlock",
+    39: "queenofpain",
+    44: "phantom_assassin",
+    47: "viper",
+}
+
+# Compact HUD labels for the 20 OpenAI-Five heroes.
+HERO_LABELS_742 = {
+    1: "AM",
+    2: "Axe",
+    5: "CM",
+    6: "Drow",
+    7: "ES",
+    8: "Jugg",
+    11: "SF",
+    18: "Sven",
+    19: "Tiny",
+    21: "WR",
+    22: "Zeus",
+    25: "Lina",
+    26: "Lion",
+    30: "WD",
+    31: "Lich",
+    35: "Sniper",
+    37: "Warlock",
+    39: "QoP",
+    44: "PA",
+    47: "Viper",
+}
+
+DEFAULT_5V5_LINEUP = [1, 11, 7, 5, 25, 8, 39, 2, 26, 30]
+
+# Engine's 2-1-2 lane assignment per slot (mirrors d2_sim_slot_lane_5v5).
+SLOT_LANE_5V5 = (2, 1, 0, 2, 0, 0, 1, 2, 0, 2)
+
+# 3-lane world waypoints (Radiant base -> Dire base), exact 7.42 engine geometry.
+LANE_WAYPOINTS_5V5 = (
+    (
+        (-6000.0, -5200.0), (-6000.0, -4000.0), (-6000.0, -1500.0),
+        (-6000.0, 1500.0), (-6100.0, 5400.0), (-1700.0, 5800.0),
+        (1600.0, 5900.0), (4300.0, 6000.0), (5800.0, 5800.0),
+    ),
+    (
+        (-6000.0, -6000.0), (-5200.0, -5200.0), (-4000.0, -4000.0),
+        (-2400.0, -2400.0), (0.0, 0.0), (2400.0, 2400.0),
+        (4000.0, 4000.0), (5200.0, 5200.0), (6000.0, 6000.0),
+    ),
+    (
+        (-5800.0, -6000.0), (-4300.0, -6000.0), (-1600.0, -6000.0),
+        (1700.0, -6000.0), (5800.0, -5600.0), (6000.0, -1500.0),
+        (6000.0, 1500.0), (6000.0, 4000.0), (5800.0, 5800.0),
+    ),
+)
+
+WARD_SPOTS_5V5 = (
+    (-1400.0, 1300.0),   # top river / rune top
+    (-350.0, 350.0),     # mid river
+    (1300.0, -1400.0),   # bot river / rune bot
+)
+ROSHAN_PIT_5V5 = (-2400.0, 1800.0)
+FOUNTAIN_RADIANT_5V5 = (-6800.0, -6600.0)
+FOUNTAIN_DIRE_5V5 = (6900.0, 6500.0)
+
+_HERO_NAME_RE = re.compile(r'\{\s*(\d+)\s*,\s*"([^"]+)"')
+_KIT_RE = re.compile(
+    r"\n    \{ (\d+),\n"
+    r"      \{ (D2_OP_\w+),.*?\n"
+    r"      \{ (D2_OP_\w+),.*?\n"
+    r"      \{ (D2_OP_\w+),.*?\n"
+    r"      \{ (D2_OP_\w+),"
+)
+
+
+def _load_hero_names_742(path: Path = HEROES_HEADER_PATH) -> dict:
+    names = dict(HERO_NAMES_FALLBACK)
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+        for hid, name in _HERO_NAME_RE.findall(text):
+            names[int(hid)] = name
+    except OSError:
+        pass
+    return dict(sorted(names.items()))
+
+
+def _load_ability_active_742(path: Path = ABILITIES_HEADER_PATH) -> dict:
+    """hero_id -> tuple(bool active for Q, W, E, R)."""
+    active = {0: (True, True, True, True)}
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+        fallback = []
+        for hid, q, w, e, r in _KIT_RE.findall(text):
+            flags = tuple(op not in ("D2_OP_PASSIVE", "D2_OP_NONE") for op in (q, w, e, r))
+            i = int(hid)
+            if i > 0:
+                active[i] = flags
+            else:
+                fallback.append(flags)
+        if fallback:
+            active[0] = fallback[0]
+    except OSError:
+        pass
+    return active
+
+
+HERO_NAMES_742 = _load_hero_names_742()
+HERO_ABILITY_ACTIVE_742 = _load_ability_active_742()
+
+
+def hero_name(hero_id: int) -> str:
+    """Stable npc_dota_hero_* short name for a 7.42 hero id."""
+    return HERO_NAMES_742.get(int(hero_id), f"hero_{int(hero_id)}")
+
+
+def hero_label(hero_id: int) -> str:
+    """Compact HUD label (AM, SF, ES, CM, QoP, ...)."""
+    hid = int(hero_id)
+    if hid in HERO_LABELS_742:
+        return HERO_LABELS_742[hid]
+    name = hero_name(hid)
+    parts = [p for p in name.split("_") if p]
+    if len(parts) > 1:
+        return "".join(p[0].upper() for p in parts)[:4]
+    return name[:4].capitalize()
+
 
 # ---------------------------------------------------------------------------
 # ctypes structs (single ABI source: include/dota2.h)
@@ -506,6 +657,7 @@ def decode_actions_torch(
     target_idx: Optional["torch.Tensor"],
     obs: "torch.Tensor",
     move_step: float = 400.0,
+    world_target_casts: bool = False,
 ) -> "torch.Tensor":
     """Decode factored policy outputs into a packed D2Action tensor [N, A, 4] int32.
 
@@ -514,7 +666,9 @@ def decode_actions_torch(
       col 3 = target_idx (int32).
     For MOVE, aim direction is converted into a world target `self + dir * move_step`.
     For casts/attacks, (tx, ty) carries the aim direction (unit vector) which the
-    engine resolves relative to the caster / target.
+    engine resolves relative to the caster / target. With world_target_casts
+    (5v5 generic hero kits), cast tx/ty are expanded to the visible enemy world
+    target (or self + dir * 700 if none), and PLACE_WARD targets self + dir * 450.
     """
     if torch is None:
         raise RuntimeError("torch is required for decode_actions_torch")
@@ -527,7 +681,8 @@ def decode_actions_torch(
     else:
         tgt = target_idx.long()
 
-    self_xy = obs[..., 0:2].float() * D2_MAP_HALF  # self x,y are normalized by 1/8192
+    obs_f = obs.float()
+    self_xy = obs_f[..., 0:2].float() * D2_MAP_HALF  # self x,y are normalized by 1/8192
     tx = d[..., 0]
     ty = d[..., 1]
     is_move = (cmd == CMD_MOVE)
@@ -535,6 +690,20 @@ def decode_actions_torch(
     my = self_xy[..., 1] + d[..., 1] * move_step
     tx = torch.where(is_move, mx, tx)
     ty = torch.where(is_move, my, ty)
+    if world_target_casts:
+        enemy_vis = obs_f[..., ENEMY_HP_FRAC] > 1e-4
+        ex = self_xy[..., 0] + obs_f[..., ENEMY_DX] * 1800.0
+        ey = self_xy[..., 1] + obs_f[..., ENEMY_DY] * 1800.0
+        cast_x = torch.where(enemy_vis, ex, self_xy[..., 0] + d[..., 0] * 700.0)
+        cast_y = torch.where(enemy_vis, ey, self_xy[..., 1] + d[..., 1] * 700.0)
+        is_cast = (cmd >= CMD_CAST_Q) & (cmd <= CMD_CAST_R)
+        tx = torch.where(is_cast, cast_x, tx)
+        ty = torch.where(is_cast, cast_y, ty)
+        is_ward = cmd == CMD_PLACE_WARD
+        wx = self_xy[..., 0] + d[..., 0] * 450.0
+        wy = self_xy[..., 1] + d[..., 1] * 450.0
+        tx = torch.where(is_ward, wx, tx)
+        ty = torch.where(is_ward, wy, ty)
 
     cmd_i = cmd.to(torch.int32)
     tx_i = tx.contiguous().view(torch.int32)
@@ -549,6 +718,7 @@ def decode_actions_numpy(
     target_idx: Optional[np.ndarray],
     obs: np.ndarray,
     move_step: float = 400.0,
+    world_target_casts: bool = False,
 ) -> np.ndarray:
     """Numpy version of decode_actions_torch -> structured array matching D2Action."""
     cmd = np.asarray(cmd, dtype=np.int64)
@@ -562,7 +732,8 @@ def decode_actions_numpy(
         d = AIM_DIRS[idx % len(AIM_DIRS)]
     tgt = (np.zeros((N, A), dtype=np.int32) if target_idx is None
            else np.asarray(target_idx, dtype=np.int32).reshape(N, A))
-    self_xy = np.asarray(obs, dtype=np.float32)[..., 0:2] * D2_MAP_HALF
+    obs_arr = np.asarray(obs, dtype=np.float32)
+    self_xy = obs_arr[..., 0:2] * D2_MAP_HALF
     out = np.zeros((N, A), dtype=_D2_ACTION_DTYPE)
     out["cmd"] = cmd.astype(np.int32)
     out["tx"] = d[..., 0]
@@ -570,6 +741,20 @@ def decode_actions_numpy(
     move = cmd == CMD_MOVE
     out["tx"][move] = (self_xy[..., 0] + d[..., 0] * move_step)[move]
     out["ty"][move] = (self_xy[..., 1] + d[..., 1] * move_step)[move]
+    if world_target_casts:
+        enemy_vis = obs_arr[..., ENEMY_HP_FRAC] > 1e-4
+        ex = self_xy[..., 0] + obs_arr[..., ENEMY_DX] * 1800.0
+        ey = self_xy[..., 1] + obs_arr[..., ENEMY_DY] * 1800.0
+        cast_x = np.where(enemy_vis, ex, self_xy[..., 0] + d[..., 0] * 700.0)
+        cast_y = np.where(enemy_vis, ey, self_xy[..., 1] + d[..., 1] * 700.0)
+        is_cast = (cmd >= CMD_CAST_Q) & (cmd <= CMD_CAST_R)
+        out["tx"] = np.where(is_cast, cast_x, out["tx"]).astype(np.float32)
+        out["ty"] = np.where(is_cast, cast_y, out["ty"]).astype(np.float32)
+        is_ward = cmd == CMD_PLACE_WARD
+        wx = self_xy[..., 0] + d[..., 0] * 450.0
+        wy = self_xy[..., 1] + d[..., 1] * 450.0
+        out["tx"] = np.where(is_ward, wx, out["tx"]).astype(np.float32)
+        out["ty"] = np.where(is_ward, wy, out["ty"]).astype(np.float32)
     out["target_idx"] = tgt
     return out
 
@@ -690,6 +875,20 @@ class Dota2VecEnv:
             ) from exc
 
     # -- lifecycle ---------------------------------------------------------
+    def set_lineup(self, hero_ids: Sequence[int]):
+        """Configure the 10-slot hero draft (applied on the next reset)."""
+        ids = [int(x) for x in hero_ids]
+        if len(ids) != D2_MAX_HEROES:
+            raise ValueError(f"lineup must contain {D2_MAX_HEROES} hero ids, got {len(ids)}")
+        if not hasattr(self.lib, "d2_set_lineup"):
+            raise D2LibraryError("library does not export d2_set_lineup")
+        arr = (ctypes.c_int32 * D2_MAX_HEROES)(*ids)
+        self.lib.d2_set_lineup(self.batch, arr)
+        return ids
+
+    def get_lineup(self):
+        return [int(self.get_env_state(0).lineup[k]) for k in range(D2_MAX_HEROES)] if not self.is_cuda else []
+
     def reset(self, mask: Optional[np.ndarray] = None):
         if mask is None:
             self.lib.d2_reset_batch(self.batch, None)
@@ -714,12 +913,16 @@ class Dota2VecEnv:
         if isinstance(actions, tuple):
             cmd, aim, tgt = actions
             if torch is not None and isinstance(cmd, torch.Tensor):
-                packed = decode_actions_torch(cmd, aim, tgt, self.obs)
+                packed = decode_actions_torch(
+                    cmd, aim, tgt, self.obs,
+                    world_target_casts=(self.mode == D2_MODE_5V5),
+                )
                 self._step_packed(packed, action_repeat)
             else:
                 arr = decode_actions_numpy(
                     np.asarray(cmd), np.asarray(aim), None if tgt is None else np.asarray(tgt),
                     self._obs_np if self._obs_np is not None else np.asarray(self.obs),
+                    world_target_casts=(self.mode == D2_MODE_5V5),
                 )
                 self.lib.d2_step_batch(self.batch, arr.ctypes.data, int(action_repeat))
         elif torch is not None and isinstance(actions, torch.Tensor):
@@ -958,6 +1161,568 @@ def scripted_sf_policy(obs, player: int = 0):
     }
 
 
+# ---------------------------------------------------------------------------
+# Scripted 5v5 team bot (state-aware when a D2EnvState is supplied)
+# ---------------------------------------------------------------------------
+OPP_SLOT_5V5 = {0: 7, 1: 6, 2: 5, 3: 9, 4: 8, 5: 2, 6: 1, 7: 0, 8: 4, 9: 3}
+
+
+def _deref_state(state_ptr):
+    if state_ptr is None:
+        return None
+    if isinstance(state_ptr, D2EnvState):
+        return state_ptr
+    try:
+        if hasattr(state_ptr, "contents"):
+            s = state_ptr.contents
+            if isinstance(s, D2EnvState):
+                return s
+    except Exception:
+        pass
+    if hasattr(state_ptr, "heroes") and hasattr(state_ptr, "towers"):
+        return state_ptr
+    return None
+
+
+def _states_from_ptr(state_ptr, n: int):
+    if state_ptr is None:
+        return [None] * n
+    if callable(state_ptr):
+        return [_deref_state(state_ptr(i)) for i in range(n)]
+    if isinstance(state_ptr, (list, tuple)):
+        out = []
+        for i in range(n):
+            if i < len(state_ptr):
+                out.append(_deref_state(state_ptr[i]))
+            elif state_ptr:
+                out.append(_deref_state(state_ptr[-1]))
+            else:
+                out.append(None)
+        return out
+    st = _deref_state(state_ptr)
+    return [st if i == 0 else None for i in range(n)]
+
+
+def _unit_dir(dx: float, dy: float):
+    d = math.hypot(dx, dy)
+    if d < 1e-6:
+        return 1.0, 0.0
+    return dx / d, dy / d
+
+
+def _lane_target_5v5(x: float, y: float, lane: int, team: int):
+    pts = LANE_WAYPOINTS_5V5[lane if 0 <= lane <= 2 else 1]
+    best_i = 0
+    best_d = 1e18
+    for i, (px, py) in enumerate(pts):
+        dd = (px - x) * (px - x) + (py - y) * (py - y)
+        if dd < best_d:
+            best_d = dd
+            best_i = i
+    step = 1 if team == 0 else -1
+    ti = best_i + step
+    if ti < 0:
+        ti = 0
+    if ti >= len(pts):
+        ti = len(pts) - 1
+    return pts[ti]
+
+
+def _tower_invulnerable_state(st, idx: int) -> bool:
+    try:
+        n = int(st.num_towers)
+        if n < 24 or idx < 0 or idx >= min(n, D2_MAX_TOWERS):
+            return False
+        t = st.towers[idx]
+        base = int(t.team) * 12
+        tier = int(t.tier)
+        lane = int(t.lane)
+        if tier == 2:
+            return bool(st.towers[base + lane * 3].alive)
+        if tier == 3:
+            return bool(st.towers[base + lane * 3 + 1].alive)
+        if tier == 4:
+            for ln in range(3):
+                if st.towers[base + ln * 3 + 2].alive:
+                    return True
+            return False
+        if tier == 5:
+            return bool(st.towers[base + 9].alive or st.towers[base + 10].alive)
+    except Exception:
+        pass
+    return False
+
+
+def _pick_cast_generic_5v5(me, hero_id: int, dist: float, ehp: float) -> int:
+    if dist > 850.0 or me.mp < 20.0:
+        return 0
+    active = HERO_ABILITY_ACTIVE_742.get(int(hero_id), HERO_ABILITY_ACTIVE_742.get(0, (True, True, True, True)))
+    if active[3] and me.level >= 6 and me.cd_r <= 0.01 and dist <= 780.0 and (
+        ehp < 0.68 or dist < 480.0 or me.hp < 0.5 * max(me.max_hp, 1.0)
+    ):
+        return 4
+    for ab, cd in ((1, me.cd_q), (2, me.cd_w), (3, me.cd_e)):
+        if not active[ab - 1] or cd > 0.01:
+            continue
+        if ab == 3 and dist > 650.0:
+            continue
+        if dist <= 820.0:
+            return ab
+    return 0
+
+
+def _scripted_5v5_state_act(st, slot: int, tick: int):
+    """State-aware 5v5 bot action for one hero slot -> (cmd, ax, ay, target_idx)."""
+    me = st.heroes[slot]
+    if me.max_hp <= 0.0:
+        return CMD_NOOP, 0.0, 0.0, 0
+    team = int(me.team)
+    if not me.alive:
+        if st.game_time >= 420.0 and me.buyback_cd <= 0.01 and me.respawn_timer > 0.5:
+            cost = 200.0 + (me.gold + (float(me.cs) * 40.0)) / 13.0
+            if me.gold >= cost:
+                return CMD_BUYBACK, 0.0, 0.0, 0
+        return CMD_NOOP, 0.0, 0.0, 0
+    if me.stun_timer > 0.01 or me.cast_windup > 0.01 or me.attack_windup > 0.01:
+        return CMD_NOOP, 0.0, 0.0, 0
+
+    k = slot % 5
+    lane = int(me.lane) if 0 <= int(me.lane) <= 2 else SLOT_LANE_5V5[slot]
+    hp_frac = me.hp / max(me.max_hp, 1.0)
+    mp_frac = me.mp / max(me.max_mp, 1.0)
+    hero_id = int(me.hero_id) if me.hero_id > 0 else 11
+
+    # 1) Defensive consumables
+    if hp_frac < 0.40 and me.salve_timer <= 0.01 and me.items[0] > 0:
+        return CMD_USE_ITEM, 0.0, 0.0, ITEM_SALVE
+    if mp_frac < 0.18 and me.items[1] > 0:
+        return CMD_USE_ITEM, 0.0, 0.0, ITEM_MANGO
+    if hp_frac < 0.22 and me.items[2] > 0:
+        return CMD_USE_ITEM, 0.0, 0.0, ITEM_FAERIE
+    if me.items[5] > 0 and hp_frac < 0.55 and me.bottle_timer <= 0.01:
+        return CMD_USE_ITEM, 0.0, 0.0, ITEM_BOTTLE
+
+    # 2) Basic shopping
+    if tick % 16 == (slot % 8):
+        if me.gold >= 100.0 and me.items[0] < 1:
+            return CMD_BUY_ITEM, 0.0, 0.0, BUY_SALVE
+        if me.gold >= 500.0 and me.items[4] < 1:
+            return CMD_BUY_ITEM, 0.0, 0.0, BUY_BOOTS
+        if me.gold >= 675.0 and me.items[5] < 1 and me.items[4] > 0:
+            return CMD_BUY_ITEM, 0.0, 0.0, BUY_BOTTLE
+
+    # 3) Support Observer wards every ~90 s (first one ~1 s into the match)
+    if k in (3, 4) and st.game_time >= 1.0 and ((tick // D2_ACTION_REPEAT) % 675) == k * 2:
+        own_obs = 0
+        for wi in range(D2_MAX_WARDS):
+            w = st.wards[wi]
+            if w.active and int(w.team) == team and int(w.ward_type) == 0:
+                own_obs += 1
+        if own_obs < 2:
+            wx, wy = WARD_SPOTS_5V5[lane]
+            ax, ay = _unit_dir(wx - me.x, wy - me.y)
+            return CMD_PLACE_WARD, ax, ay, 0
+
+    # 4) Find nearest visible enemy hero
+    enemy_slot = -1
+    edx = edy = edist = 0.0
+    ehp = 1.0
+    for j in range(D2_MAX_HEROES):
+        eh = st.heroes[j]
+        if eh.max_hp <= 0.0 or not eh.alive or int(eh.team) == team:
+            continue
+        if not (int(eh.vis_mask) & (1 << team)):
+            continue
+        dx, dy = eh.x - me.x, eh.y - me.y
+        d = math.hypot(dx, dy)
+        if enemy_slot < 0 or d < edist:
+            enemy_slot = j
+            edx, edy, edist = dx, dy, d
+            ehp = eh.hp / max(eh.max_hp, 1.0)
+
+    fountain = FOUNTAIN_RADIANT_5V5 if team == 0 else FOUNTAIN_DIRE_5V5
+
+    if enemy_slot >= 0 and edist < 1300.0:
+        # Retreat when nearly dead
+        if hp_frac < 0.25 and edist < 650.0:
+            ax, ay = _unit_dir(fountain[0] - me.x, fountain[1] - me.y)
+            return CMD_MOVE, ax, ay, 0
+        ax, ay = _unit_dir(edx, edy)
+        cast_ab = 0
+        if hero_id == 11:
+            if me.cd_r <= 0.01 and edist < 650.0 and mp_frac > 0.35 and (
+                ehp < 0.55 or (me.level >= 6 and edist < 480.0)
+            ):
+                cast_ab = 4
+            else:
+                best_k, best_err = -1, 1e9
+                if mp_frac > 0.23:
+                    for raze_k, rng in enumerate(SF_RAZE_RANGE):
+                        cd = (me.cd_q, me.cd_w, me.cd_e)[raze_k]
+                        if cd <= 0.01 and (rng * 0.2) < edist <= (rng + 80.0):
+                            err = abs(edist - rng)
+                            if err < best_err:
+                                best_err, best_k = err, raze_k
+                if best_k >= 0:
+                    cast_ab = best_k + 1
+            if cast_ab:
+                desired = math.atan2(edy, edx)
+                yaw_err = (desired - float(me.yaw) + math.pi) % (2.0 * math.pi) - math.pi
+                if abs(yaw_err) <= 0.40:
+                    return CMD_CAST_Q + cast_ab - 1, ax, ay, enemy_slot
+                return CMD_MOVE, ax, ay, 0
+        else:
+            cast_ab = _pick_cast_generic_5v5(me, hero_id, edist, ehp)
+            if cast_ab:
+                return CMD_CAST_Q + cast_ab - 1, ax, ay, enemy_slot
+        if edist <= float(me.attack_range) + 45.0:
+            return CMD_ATTACK_HERO, ax, ay, enemy_slot
+        if edist < 800.0 and hp_frac > 0.38 and (ehp < 0.55 or edist < 420.0):
+            return CMD_MOVE, ax, ay, 0
+
+    # 5) Late-game Roshan contest (mid + one carry per team)
+    if st.game_time >= 420.0 and k in (1, 2) and st.roshan.alive and st.roshan.max_hp > 0.0:
+        rdx, rdy = st.roshan.x - me.x, st.roshan.y - me.y
+        rd = math.hypot(rdx, rdy)
+        ax, ay = _unit_dir(rdx, rdy)
+        reach = max(float(me.attack_range) + 80.0, 220.0)
+        if rd <= reach:
+            return CMD_ATTACK_ROSHAN, ax, ay, 0
+        return CMD_MOVE, ax, ay, 0
+
+    # 6) Lane creeps: last hit / deny / push
+    best_hit = -1
+    best_hit_score = 1e18
+    best_deny = -1
+    best_deny_score = 1e18
+    best_enemy_creep = -1
+    best_enemy_d = 1e18
+    atk_range = float(me.attack_range)
+    for ci in range(D2_MAX_CREEPS):
+        c = st.creeps[ci]
+        if not c.alive or int(c.is_neutral) != 0:
+            continue
+        dx, dy = c.x - me.x, c.y - me.y
+        d = math.hypot(dx, dy)
+        if d > 1600.0:
+            continue
+        frac = c.hp / max(c.max_hp, 1.0)
+        if int(c.team) != team:
+            if d < best_enemy_d:
+                best_enemy_d, best_enemy_creep = d, ci
+            if d <= atk_range + 220.0 and frac < 0.62:
+                score = d - (1.0 - frac) * 450.0
+                if score < best_hit_score:
+                    best_hit_score, best_hit = score, ci
+        else:
+            if d <= atk_range + 180.0 and frac < 0.35:
+                score = d - (1.0 - frac) * 450.0
+                if score < best_deny_score:
+                    best_deny_score, best_deny = score, ci
+
+    # Pick an attackable enemy structure (respecting tower backdoor protection)
+    tower_idx = -1
+    tower_dist = 1e18
+    tower_score = 1e18
+    n_towers = min(int(st.num_towers), D2_MAX_TOWERS)
+    for ti in range(n_towers):
+        tw = st.towers[ti]
+        if not tw.alive or tw.max_hp <= 0.0 or int(tw.team) == team:
+            continue
+        if _tower_invulnerable_state(st, ti):
+            continue
+        d = math.hypot(tw.x - me.x, tw.y - me.y)
+        score = d
+        if int(tw.lane) == lane and int(tw.tier) <= 3:
+            score -= 6500.0
+        if score < tower_score:
+            tower_score, tower_idx, tower_dist = score, ti, d
+
+    first_hit = best_hit if best_hit >= 0 else best_deny
+    if first_hit >= 0:
+        c = st.creeps[first_hit]
+        d = math.hypot(c.x - me.x, c.y - me.y)
+        ax, ay = _unit_dir(c.x - me.x, c.y - me.y)
+        if d <= atk_range + 40.0:
+            return CMD_ATTACK_CREEP, ax, ay, first_hit
+        if d < 700.0:
+            return CMD_MOVE, ax, ay, 0
+
+    if tower_idx >= 0 and tower_dist <= atk_range + 115.0 and hp_frac > 0.25:
+        tw = st.towers[tower_idx]
+        ax, ay = _unit_dir(tw.x - me.x, tw.y - me.y)
+        return CMD_ATTACK_TOWER, ax, ay, tower_idx
+
+    if best_enemy_creep >= 0:
+        c = st.creeps[best_enemy_creep]
+        d = math.hypot(c.x - me.x, c.y - me.y)
+        ax, ay = _unit_dir(c.x - me.x, c.y - me.y)
+        if d <= atk_range + 40.0:
+            return CMD_ATTACK_CREEP, ax, ay, best_enemy_creep
+        if d < 950.0 and hp_frac > 0.22:
+            return CMD_MOVE, ax, ay, 0
+
+    if tower_idx >= 0:
+        tw = st.towers[tower_idx]
+        ax, ay = _unit_dir(tw.x - me.x, tw.y - me.y)
+        if tower_dist < 4200.0:
+            return CMD_MOVE, ax, ay, 0
+
+    # 7) Walk the assigned lane waypoints
+    wx, wy = _lane_target_5v5(me.x, me.y, lane, team)
+    ax, ay = _unit_dir(wx - me.x, wy - me.y)
+    if math.hypot(wx - me.x, wy - me.y) > 40.0:
+        return CMD_MOVE, ax, ay, 0
+    return CMD_NOOP, 0.0, 0.0, 0
+
+
+def _scripted_5v5_obs_act(obs_row, slot: int, hero_id: int, tick: int):
+    """Pure-observation fallback for the 5v5 scripted bot."""
+    o = obs_row
+    sx = float(o[SELF_X]) * D2_MAP_HALF
+    sy = float(o[SELF_Y]) * D2_MAP_HALF
+    yaw = float(o[SELF_YAW]) * math.pi
+    hp = float(o[SELF_HP_FRAC])
+    mp = float(o[SELF_MP_FRAC])
+    atk_windup = float(o[SELF_ATTACK_WINDUP]) * 0.5
+    cast_windup = float(o[SELF_CAST_WINDUP]) * 2.0
+    atk_range = float(o[SELF_ATK_RANGE]) * 1000.0
+    cd_q = float(o[SELF_CD_Q]) * 10.0
+    cd_w = float(o[SELF_CD_W]) * 10.0
+    cd_e = float(o[SELF_CD_E]) * 10.0
+    cd_r = float(o[SELF_CD_R]) * 120.0
+    level = int(round(float(o[SELF_LEVEL]) * 30.0))
+    gold = float(o[SELF_GOLD]) * 1000.0
+    cs = float(o[SELF_CS]) * 100.0
+    alive = float(o[SELF_ALIVE]) > 0.5
+    edx = float(o[ENEMY_DX]) * 1800.0
+    edy = float(o[ENEMY_DY]) * 1800.0
+    edist = math.hypot(edx, edy)
+    evis = (float(o[ENEMY_HP_FRAC]) > 1e-4) and edist > 1e-3
+    ehp = float(o[ENEMY_HP_FRAC])
+    gt = float(o[GLOBAL_TIME]) * 900.0
+    team = 0 if slot < 5 else 1
+    k = slot % 5
+    lane = SLOT_LANE_5V5[slot]
+
+    if not alive:
+        if gt >= 420.0:
+            cost = 200.0 + (gold + cs * 40.0) / 13.0
+            if gold >= cost:
+                return CMD_BUYBACK, 0.0, 0.0, 0
+        return CMD_NOOP, 0.0, 0.0, 0
+    if cast_windup > 0.01 or atk_windup > 0.01:
+        return CMD_NOOP, 0.0, 0.0, 0
+
+    # Observer wards on a 90 s cadence for supports
+    if k in (3, 4) and gt >= 1.0:
+        dstep = int(round(gt * 7.5))
+        if dstep >= k * 2 and ((dstep - k * 2) % 675) == 0:
+            wx, wy = WARD_SPOTS_5V5[lane]
+            ax, ay = _unit_dir(wx - sx, wy - sy)
+            return CMD_PLACE_WARD, ax, ay, 0
+
+    fountain = FOUNTAIN_RADIANT_5V5 if team == 0 else FOUNTAIN_DIRE_5V5
+    opp_slot = OPP_SLOT_5V5[slot]
+
+    if evis and edist < 1300.0:
+        if hp < 0.25 and edist < 650.0:
+            ax, ay = _unit_dir(fountain[0] - sx, fountain[1] - sy)
+            return CMD_MOVE, ax, ay, 0
+        ax, ay = _unit_dir(edx, edy)
+        cast_ab = 0
+        if hero_id == 11:
+            if cd_r <= 0.01 and edist < 650.0 and mp > 0.35 and (
+                ehp < 0.55 or (level >= 6 and edist < 480.0)
+            ):
+                cast_ab = 4
+            else:
+                best_k, best_err = -1, 1e9
+                if mp > 0.23:
+                    for raze_k, rng in enumerate(SF_RAZE_RANGE):
+                        cd = (cd_q, cd_w, cd_e)[raze_k]
+                        if cd <= 0.01 and (rng * 0.2) < edist <= (rng + 80.0):
+                            err = abs(edist - rng)
+                            if err < best_err:
+                                best_err, best_k = err, raze_k
+                if best_k >= 0:
+                    cast_ab = best_k + 1
+            if cast_ab:
+                desired = math.atan2(edy, edx)
+                yaw_err = (desired - yaw + math.pi) % (2.0 * math.pi) - math.pi
+                if abs(yaw_err) <= 0.40:
+                    return CMD_CAST_Q + cast_ab - 1, ax, ay, opp_slot
+                return CMD_MOVE, ax, ay, 0
+        else:
+            active = HERO_ABILITY_ACTIVE_742.get(int(hero_id), HERO_ABILITY_ACTIVE_742.get(0, (True, True, True, True)))
+            if mp > 0.12 and edist <= 820.0:
+                if active[3] and level >= 6 and cd_r <= 0.01 and edist <= 780.0 and (
+                    ehp < 0.68 or edist < 480.0 or hp < 0.5
+                ):
+                    cast_ab = 4
+                else:
+                    for ab, cd in ((1, cd_q), (2, cd_w), (3, cd_e)):
+                        if active[ab - 1] and cd <= 0.01 and not (ab == 3 and edist > 650.0):
+                            cast_ab = ab
+                            break
+            if cast_ab:
+                return CMD_CAST_Q + cast_ab - 1, ax, ay, opp_slot
+        if edist <= atk_range + 45.0:
+            return CMD_ATTACK_HERO, ax, ay, opp_slot
+        if edist < 780.0 and hp > 0.38 and (ehp < 0.55 or edist < 420.0):
+            return CMD_MOVE, ax, ay, 0
+
+    # Late-game Roshan
+    if gt >= 420.0 and k in (1, 2):
+        rx, ry = ROSHAN_PIT_5V5
+        rdx, rdy = rx - sx, ry - sy
+        rd = math.hypot(rdx, rdy)
+        ax, ay = _unit_dir(rdx, rdy)
+        if rd <= 300.0:
+            return CMD_ATTACK_ROSHAN, ax, ay, 0
+        if rd < 2600.0:
+            return CMD_MOVE, ax, ay, 0
+
+    # Nearest visible enemy creep (obs has no creep slot id -> approach only)
+    nearest_creep_d = 1e18
+    nearest_creep_x = nearest_creep_y = 0.0
+    for ci in range(12):
+        base = OBS_CREEPS + ci * CREEP_STRIDE
+        if o[base + CREEP_ALIVE] < 0.5:
+            continue
+        if o[base + CREEP_IS_ENEMY] < 0.5:
+            continue
+        cx = sx + float(o[base + CREEP_REL_X]) * 1800.0
+        cy = sy + float(o[base + CREEP_REL_Y]) * 1800.0
+        cd = math.hypot(cx - sx, cy - sy)
+        if cd < nearest_creep_d:
+            nearest_creep_d = cd
+            nearest_creep_x, nearest_creep_y = cx, cy
+
+    # Enemy tower block (Stage 3: registers first enemy structure)
+    if float(o[TOWER_EN_ALIVE]) > 0.5:
+        twx = float(o[TOWER_EN_X]) * D2_MAP_HALF
+        twy = float(o[TOWER_EN_Y]) * D2_MAP_HALF
+        td = math.hypot(twx - sx, twy - sy)
+        ax, ay = _unit_dir(twx - sx, twy - sy)
+        if td <= atk_range + 100.0 and hp > 0.25:
+            tower_target = 12 if team == 0 else 0
+            return CMD_ATTACK_TOWER, ax, ay, tower_target
+        if td < 1100.0:
+            return CMD_MOVE, ax, ay, 0
+    if nearest_creep_d < 900.0:
+        ax, ay = _unit_dir(nearest_creep_x - sx, nearest_creep_y - sy)
+        if nearest_creep_d > atk_range:
+            return CMD_MOVE, ax, ay, 0
+
+    wx, wy = _lane_target_5v5(sx, sy, lane, team)
+    ax, ay = _unit_dir(wx - sx, wy - sy)
+    if math.hypot(wx - sx, wy - sy) > 40.0:
+        return CMD_MOVE, ax, ay, 0
+    return CMD_NOOP, 0.0, 0.0, 0
+
+
+def _scripted_5v5_numpy(obs: np.ndarray, states=None, slot_ids=None, lineup=None):
+    obs = np.asarray(obs, dtype=np.float32)
+    if obs.ndim == 2:
+        obs = obs[:, None, :]
+    N, A, _ = obs.shape
+    cmd = np.zeros((N, A), dtype=np.int64)
+    aim = np.zeros((N, A, 2), dtype=np.float32)
+    aim[..., 0] = 1.0
+    tgt = np.zeros((N, A), dtype=np.int32)
+    if slot_ids is None:
+        if A == 10:
+            slot_ids = list(range(10))
+        elif A == 5:
+            slot_ids = list(range(5))
+        else:
+            slot_ids = list(range(A))
+    if lineup is None:
+        lineup = DEFAULT_5V5_LINEUP
+    for i in range(N):
+        st = states[i] if states is not None else None
+        for a in range(A):
+            slot = int(slot_ids[a]) % D2_MAX_HEROES
+            if st is not None and getattr(st, "heroes", None) is not None:
+                tick = int(getattr(st, "tick", 0))
+                c, ax, ay, t = _scripted_5v5_state_act(st, slot, tick)
+            else:
+                hid = int(lineup[slot]) if slot < len(lineup) else 11
+                tick = int(round(float(obs[i, a, GLOBAL_TIME]) * 900.0 * 30.0))
+                c, ax, ay, t = _scripted_5v5_obs_act(obs[i, a], slot, hid, tick)
+            cmd[i, a] = int(c)
+            n = math.hypot(ax, ay)
+            if n > 1e-6:
+                aim[i, a, 0] = ax / n
+                aim[i, a, 1] = ay / n
+            tgt[i, a] = int(t)
+    return cmd, aim, tgt
+
+
+def scripted_5v5_policy(obs, state_ptr=None, player: int = 0, team=None, lineup=None):
+    """Rule-based 5v5 team bot (all 10 heroes, or a 5-agent team subset).
+
+    `obs` is [N, A, 160] (A=10 full match, or A=5 with `team` 0/1). When
+    `state_ptr` is supplied (D2EnvState / pointer / list), the bot uses full
+    state for lane creeps, wards, Roshan, structures and buyback; otherwise it
+    falls back to pure-observation decisions. Returns dict with `cmd` int64,
+    `aim` float32 and `target_idx` int32 matching `scripted_sf_policy`.
+    """
+    is_torch = torch is not None and isinstance(obs, torch.Tensor)
+    if is_torch:
+        orig = obs
+        if orig.ndim == 3:
+            N, A = orig.shape[0], orig.shape[1]
+            o_np = orig.detach().float().cpu().numpy()
+        elif orig.ndim == 2:
+            N, A = orig.shape[0], 1
+            o_np = orig.reshape(N, 1, orig.shape[-1]).detach().float().cpu().numpy()
+        else:
+            N, A = 1, 1
+            o_np = orig.reshape(1, 1, -1).detach().float().cpu().numpy()
+    else:
+        arr = np.asarray(obs, dtype=np.float32)
+        if arr.ndim == 3:
+            N, A = arr.shape[0], arr.shape[1]
+            o_np = arr
+        elif arr.ndim == 2:
+            N, A = arr.shape[0], 1
+            o_np = arr[:, None, :]
+        else:
+            N, A = 1, 1
+            o_np = arr.reshape(1, 1, -1)
+
+    if A == 10:
+        slot_ids = list(range(10))
+    elif A == 5:
+        base = 5 if team == 1 else 0
+        slot_ids = [base + i for i in range(5)]
+    elif A == 1:
+        slot_ids = [int(player) % D2_MAX_HEROES]
+    else:
+        base = 5 if team == 1 else 0
+        slot_ids = [(base + i) % D2_MAX_HEROES for i in range(A)]
+
+    states = _states_from_ptr(state_ptr, N)
+    # Fill hero ids from state when available
+    line = list(lineup) if lineup is not None else list(DEFAULT_5V5_LINEUP)
+    c, a, t = _scripted_5v5_numpy(o_np, states=states, slot_ids=slot_ids, lineup=line)
+
+    if is_torch:
+        dev = orig.device
+        return {
+            "cmd": torch.as_tensor(c, dtype=torch.long, device=dev).reshape(N, A),
+            "aim": torch.as_tensor(a, dtype=torch.float32, device=dev).reshape(N, A, 2),
+            "target_idx": torch.as_tensor(t, dtype=torch.int32, device=dev).reshape(N, A),
+        }
+    return {
+        "cmd": c.reshape(N, A),
+        "aim": a.reshape(N, A, 2),
+        "target_idx": t.reshape(N, A),
+    }
+
+
 __all__ = [
     "D2Action",
     "D2MapData",
@@ -967,6 +1732,8 @@ __all__ = [
     "D2Tower",
     "D2Projectile",
     "D2Rune",
+    "D2Roshan",
+    "D2Ward",
     "Dota2VecEnv",
     "load_library",
     "load_map",
@@ -974,5 +1741,18 @@ __all__ = [
     "decode_actions_torch",
     "decode_actions_numpy",
     "scripted_sf_policy",
+    "scripted_5v5_policy",
+    "HERO_NAMES_742",
+    "HERO_LABELS_742",
+    "HERO_ABILITY_ACTIVE_742",
+    "DEFAULT_5V5_LINEUP",
+    "SLOT_LANE_5V5",
+    "LANE_WAYPOINTS_5V5",
+    "hero_name",
+    "hero_label",
     "aim_to_dir",
+    "CMD_BUYBACK",
+    "CMD_PLACE_WARD",
+    "CMD_ATTACK_ROSHAN",
+    "NUM_CMD_5V5",
 ]
