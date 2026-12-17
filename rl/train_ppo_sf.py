@@ -10,6 +10,7 @@
   checkpoint is auto-uploaded to Hugging Face (`wolframko/dota-world-model`).
 
 Examples:
+  python3 rl/train_ppo_sf.py --smoke-cpu
   python3 rl/train_ppo_sf.py --device cpu --num-envs 8 --rollout-steps 16 --updates 2 --smoke
   python3 rl/train_ppo_sf.py --device cuda --num-envs 4096 --rollout-steps 64 --updates 2000
 """
@@ -200,8 +201,9 @@ def policy_outputs_to_env_tuple(actions: Dict[str, torch.Tensor], device, agent_
 # MLflow REST logger (no mlflow dependency required)
 # ---------------------------------------------------------------------------
 class MLflowLogger:
-    def __init__(self, tracking_uri: str, experiment: str, run_name: str, params: Dict):
+    def __init__(self, tracking_uri: str, experiment: str, run_name: str, params: Dict, timeout: float = 5.0):
         self.base = tracking_uri.rstrip("/")
+        self.timeout = float(timeout)
         self.enabled = True
         self.run_id: Optional[str] = None
         self._warned = False
@@ -214,21 +216,21 @@ class MLflowLogger:
             return
         print(f"[mlflow] run_id={self.run_id} experiment={experiment} uri={self.base}", flush=True)
 
-    def _post(self, path: str, payload: dict, timeout: float = 5.0) -> dict:
+    def _post(self, path: str, payload: dict, timeout: Optional[float] = None) -> dict:
         url = f"{self.base}/{path.lstrip('/')}"
         data = json.dumps(payload).encode()
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout if timeout is None else timeout) as resp:
                 body = resp.read().decode()
                 return json.loads(body) if body else {}
         except urllib.error.HTTPError as e:
             body = e.read().decode()
             raise RuntimeError(f"HTTP {e.code} {path}: {body[:300]}") from e
 
-    def _get(self, path: str, params: dict, timeout: float = 5.0) -> dict:
+    def _get(self, path: str, params: dict, timeout: Optional[float] = None) -> dict:
         url = f"{self.base}/{path.lstrip('/')}?{urllib.parse.urlencode(params)}"
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(url, timeout=self.timeout if timeout is None else timeout) as resp:
             return json.loads(resp.read().decode())
 
     def _init_experiment(self, name: str) -> str:
@@ -310,13 +312,16 @@ class HFUploader:
     def upload_best(self, path: str, repo_path: str = "checkpoints/dota2c_sf_ppo_best.pt") -> bool:
         if not self.ok or not self.repo:
             return False
+        if not Path(path).exists():
+            print(f"[hf] checkpoint not found for upload: {path}", flush=True)
+            return False
         try:
             self.api.create_repo(repo_id=self.repo, repo_type="model", exist_ok=True, private=False)
             self.api.upload_file(path_or_fileobj=path, path_in_repo=repo_path, repo_id=self.repo, repo_type="model")
             print(f"[hf] uploaded {path} -> {self.repo}/{repo_path}", flush=True)
             return True
         except Exception as exc:
-            print(f"[hf] upload failed: {exc}", flush=True)
+            print(f"[hf] upload failed (continuing with local checkpoint): {type(exc).__name__}: {exc}", flush=True)
             return False
 
 
@@ -447,7 +452,8 @@ def parse_args():
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--bf16", action="store_true", help="use bfloat16 autocast on CUDA")
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--map-path", type=str, default=None)
+    p.add_argument("--map-path", type=str, default=None,
+                   help="optional .d2map path (default: auto-detect build/dota_742.d2map, else synthetic mid arena)")
     p.add_argument("--mode", type=int, default=ew.D2_MODE_1V1_SF)
     p.add_argument("--snapshot-interval", type=int, default=10, help="updates between league opponent snapshots")
     p.add_argument("--league-frac", type=float, default=0.20)
@@ -461,6 +467,8 @@ def parse_args():
     p.add_argument("--hf-path", type=str, default="checkpoints/dota2c_sf_ppo_best.pt")
     p.add_argument("--no-hf", action="store_true")
     p.add_argument("--smoke", action="store_true", help="fast smoke test (tiny rollout, 1 eval env, 1 update)")
+    p.add_argument("--smoke-cpu", action="store_true",
+                   help="2 fast CPU PPO updates with num_envs=4, rollout_steps=16, graceful without MLflow/HF")
     return p.parse_args()
 
 
@@ -469,13 +477,23 @@ def main():
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
+    if args.smoke_cpu:
+        args.device = "cpu"
+        args.num_envs = 4
+        args.rollout_steps = 16
+        args.updates = 2
+        args.epochs = min(args.epochs, 1)
+        args.eval_envs = min(args.eval_envs, 2)
+        args.eval_max_steps = min(args.eval_max_steps, 180)
+        args.eval_interval = 1
+
     use_cuda = args.device == "cuda"
     if use_cuda and not torch.cuda.is_available():
         print("CUDA requested but not available; falling back to CPU", flush=True)
         use_cuda = False
     device = torch.device("cuda" if use_cuda else "cpu")
 
-    if args.smoke:
+    if args.smoke and not args.smoke_cpu:
         args.num_envs = args.num_envs if args.num_envs is not None else 4
         args.rollout_steps = args.rollout_steps if args.rollout_steps is not None else 8
         args.updates = min(args.updates, 2)
@@ -491,6 +509,17 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
 
+    # Auto-detect build/dota_742.d2map when --map-path is not supplied
+    if not args.map_path:
+        auto_map = REPO_ROOT / "build" / "dota_742.d2map"
+        if auto_map.exists():
+            args.map_path = str(auto_map)
+            print(f"[map] auto-detected {args.map_path}", flush=True)
+        else:
+            print("[map] build/dota_742.d2map not found; using synthetic mid arena", flush=True)
+    elif not Path(args.map_path).exists():
+        print(f"[warn] --map-path not found: {args.map_path}", flush=True)
+
     N = args.num_envs
     T = args.rollout_steps
     A = 2
@@ -499,7 +528,11 @@ def main():
     model_kwargs = {"obs_dim": ew.D2_OBS_DIM, "hidden": 512, "blocks": 2}
     model = ActorCriticSF(**model_kwargs).to(device)
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"[init] ActorCriticSF params={n_params:,} device={device} envs={N} rollout={T} updates={args.updates}", flush=True)
+    print(
+        f"[init] ActorCriticSF params={n_params:,} device={device} envs={N} rollout={T} "
+        f"updates={args.updates}{' smoke_cpu' if args.smoke_cpu else ''} map={args.map_path or 'synthetic_mid'}",
+        flush=True,
+    )
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, eps=1e-5, weight_decay=0.01)
     set_seed = args.seed
@@ -531,8 +564,13 @@ def main():
         "league_frac": args.league_frac,
         "seed": args.seed,
         "map_path": args.map_path or "synthetic_mid",
+        "smoke_cpu": bool(args.smoke_cpu),
     }
-    mlf = MLflowLogger(args.mlflow_uri, args.mlflow_experiment, f"sf-ppo-{time.strftime('%Y%m%d-%H%M%S')}", run_params)
+    mlf_timeout = 2.0 if args.smoke_cpu else 5.0
+    mlf = MLflowLogger(
+        args.mlflow_uri, args.mlflow_experiment,
+        f"sf-ppo-{time.strftime('%Y%m%d-%H%M%S')}", run_params, timeout=mlf_timeout,
+    )
     hf = HFUploader(None if args.no_hf else args.hf_repo)
 
     # Per-env league assignment: 80% self-play (both agents from latest policy), 20% league
