@@ -43,6 +43,106 @@ WEB_DIR = Path(__file__).resolve().parent
 HEROES_HEADER = REPO_ROOT / "include" / "dota2_heroes_742.h"
 ABILITIES_HEADER = REPO_ROOT / "include" / "dota2_abilities_742.h"
 ASSETS_ROOT = REPO_ROOT / "build" / "assets"
+REPLAY_DIR = REPO_ROOT / "build" / "replays"
+PREFERRED_REPLAY = REPLAY_DIR / "9145684445_laning_30hz.d2rep"
+
+try:
+    from replay_parity import ReplayParityController
+except Exception:
+    try:
+        from .replay_parity import ReplayParityController
+    except Exception:
+        ReplayParityController = None
+
+
+def _cn(v: Any, nd: int = 2) -> Any:
+    """Compact numeric wire value: finite, rounded, integral floats as ints."""
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            return 0
+        r = round(v, nd)
+        return int(r) if r == int(r) else r
+    return v
+
+
+def _compact_stream_state(s: Dict[str, Any]) -> Dict[str, Any]:
+    """Array-pack bulky entity lists for lightweight SSE frames (expanded in index.html)."""
+    out = dict(s)
+    out["_compact"] = 1
+    if isinstance(out.get("heroes"), list):
+        out["heroes"] = [
+            [
+                h["slot"], _cn(h["x"]), _cn(h["y"]), _cn(h["yaw"], 3),
+                _cn(h["hp"]), _cn(h["max_hp"]), _cn(h["mp"]), _cn(h["max_mp"]),
+                h["alive"], h["team"], h["vis_mask"], h["hero_id"], h["name"],
+                int(h["has_aegis"]), _cn(h["stun_timer"]), _cn(h["slow_timer"]),
+                _cn(h["silence_timer"]), _cn(h["bkb_timer"]), _cn(h["buyback_cd"]),
+                int(h["level"]), _cn(h["souls"]), _cn(h["gold"]), h["cs"], h["denies"],
+                h["kills"], h["deaths"], h["raze_stacks"], _cn(h["cd_q"]), _cn(h["cd_w"]),
+                _cn(h["cd_e"]), _cn(h["cd_r"]), _cn(h["attack_windup"]),
+                _cn(h["attack_range"]), _cn(h["cast_windup"]), h["cast_ability"],
+                _cn(h["respawn_timer"]), _cn(h["salve_timer"]), _cn(h["bottle_timer"]),
+                [int(x) for x in h["items"]], h["moving"], _cn(h["move_tx"]), _cn(h["move_ty"]),
+            ]
+            for h in out["heroes"]
+        ]
+    if isinstance(out.get("creeps"), list):
+        out["creeps"] = [
+            [
+                c["idx"], _cn(c["x"]), _cn(c["y"]), _cn(c["hp"]), _cn(c["max_hp"]),
+                c["team"], c["alive"], c["ranged"], c["vis_mask"], c["is_neutral"],
+            ]
+            for c in out["creeps"]
+        ]
+    if isinstance(out.get("towers"), list):
+        out["towers"] = [
+            [
+                t["idx"], _cn(t["x"]), _cn(t["y"]), _cn(t["hp"]), _cn(t["max_hp"]),
+                t["team"], t["alive"], t["tier"], t["target_kind"], t["target_idx"],
+            ]
+            for t in out["towers"]
+        ]
+    if isinstance(out.get("projs"), list):
+        out["projs"] = [
+            [_cn(p["x"]), _cn(p["y"]), p["team"], p["src_kind"], p["src_idx"]]
+            for p in out["projs"]
+        ]
+    rp = out.get("replay_parity")
+    if isinstance(rp, dict) and rp.get("enabled"):
+        rp2 = dict(rp)
+        if isinstance(rp.get("ghost_heroes"), list):
+            rp2["ghost_heroes"] = [
+                [
+                    g["slot"], g["hero_id"], g["team"], _cn(g["x"]), _cn(g["y"]),
+                    _cn(g["yaw"], 3), g["alive"], _cn(g["delta_px"]), _cn(g["delta_hp"]),
+                ]
+                for g in rp["ghost_heroes"]
+            ]
+        if isinstance(rp.get("ghost_creeps"), list):
+            rp2["ghost_creeps"] = [
+                [_cn(c["x"]), _cn(c["y"]), c["team"], c["is_ranged"]]
+                for c in rp["ghost_creeps"]
+            ]
+        out["replay_parity"] = rp2
+    return out
+
+
+def _resolve_replay_path(explicit: Optional[str] = None) -> Optional[Path]:
+    if explicit:
+        p = Path(explicit)
+        if p.is_file():
+            return p
+        print(f"[warn] replay trace not found: {p}", flush=True)
+        return None
+    if PREFERRED_REPLAY.is_file():
+        return PREFERRED_REPLAY
+    try:
+        for cand in sorted(REPLAY_DIR.glob("*.d2rep")):
+            if cand.is_file():
+                return cand
+    except OSError:
+        pass
+    return None
 
 # Engine constants (include/dota2.h)
 D2_TICK_HZ = 30.0
@@ -792,7 +892,7 @@ class GameSession:
     def __init__(self, lib_path: str, map_path: Optional[str], bot_mode: str = "scripted", seed: int = 42,
                  ppo_checkpoint: Optional[str] = None, spectator: bool = False,
                  mode: Optional[str] = None, game_mode: Optional[str] = None,
-                 lineup: Optional[List[int]] = None):
+                 lineup: Optional[List[int]] = None, replay_path: Optional[str] = None):
         self.lock = threading.RLock()
         self.lib = ctypes.CDLL(str(lib_path))
         self._bind()
@@ -857,6 +957,21 @@ class GameSession:
         self._stop_event = threading.Event()
         # Create the simulation batch for the selected game mode + draft
         self._create_batch_locked()
+        # Optional 30 Hz .dem ghost-overlay replay parity controller
+        self.replay_ctrl = None
+        self._replay_prev: Optional[Tuple[str, List[int], Optional[List[int]]]] = None
+        rp_path = _resolve_replay_path(replay_path)
+        if rp_path is not None and ReplayParityController is not None:
+            try:
+                self.replay_ctrl = ReplayParityController(rp_path)
+                print(
+                    f"[replay] loaded {rp_path.name}: match {self.replay_ctrl.loader.match_id}, "
+                    f"{self.replay_ctrl.loader.num_ticks} ticks",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"[warn] failed to load replay trace {rp_path}: {exc}", flush=True)
+                self.replay_ctrl = None
         # Telemetry: nominal 30 Hz until sufficient tick samples are collected
         self._tick_times: List[float] = []
         self._sim_hz = D2_TICK_HZ
@@ -1012,6 +1127,11 @@ class GameSession:
                 return
             env_ptr = self.lib.d2_get_env_ptr(self.batch, 0)
             env: D2EnvState = env_ptr.contents
+            if self.replay_ctrl is not None and self.replay_ctrl.enabled:
+                if self.replay_ctrl.playing:
+                    self.replay_ctrl.step_one_tick(self.lib, self.batch, env, D2Action)
+                    self.frame += 1
+                return
             done_ptr = self.lib.d2_get_done_ptr(self.batch)
             done = bool(done_ptr and ctypes.cast(done_ptr, ctypes.POINTER(ctypes.c_uint8))[0])
             winner = env.winner
@@ -1265,6 +1385,9 @@ class GameSession:
             else:
                 return {"ok": False, "error": "unknown game mode (expected 1v1 or 5v5)"}
         with self.lock:
+            if self.replay_ctrl is not None and self.replay_ctrl.enabled:
+                self.replay_ctrl.enabled = False
+                self._replay_prev = None
             self.game_mode_int = D2_MODE_5V5 if m == "5v5" else D2_MODE_1V1_SF
             self.game_mode = m
             if self._custom_lineup is not None:
@@ -1310,6 +1433,160 @@ class GameSession:
             self.match_id += 1
         return {"ok": True, "lineup": ids, "game_mode": self.game_mode}
 
+    def _env_locked(self):
+        if self.batch is None:
+            return None
+        ptr = self.lib.d2_get_env_ptr(self.batch, 0)
+        return ptr.contents if ptr else None
+
+    def _replay_public_locked(self, ctrl, env) -> Dict[str, Any]:
+        if ctrl is None:
+            return {"enabled": False, "available": False}
+        if ctrl.enabled and env is not None:
+            return ctrl.payload(env)
+        return {
+            "enabled": False,
+            "available": True,
+            "match_id": ctrl.loader.match_id,
+            "num_ticks": ctrl.loader.num_ticks,
+        }
+
+    def replay_status_json(self) -> Dict[str, Any]:
+        with self.lock:
+            ctrl = self.replay_ctrl
+            env = self._env_locked() if ctrl is not None else None
+            return {
+                "replay_available": ctrl is not None,
+                "replay_parity": self._replay_public_locked(ctrl, env),
+            }
+
+    def state_stream_json(self) -> Dict[str, Any]:
+        """Compact state frame for /api/stream SSE (<15 KB/frame)."""
+        s = self.state_json()
+        if not s.get("ok"):
+            return s
+        return _compact_stream_state(s)
+
+    def set_replay_mode(self, payload: Dict[str, Any]):
+        ctrl = self.replay_ctrl
+        if ctrl is None:
+            return {"ok": False, "error": "replay trace unavailable"}
+        with self.lock:
+            if "parity_mode" in payload:
+                pm = str(payload.get("parity_mode") or "").strip().lower()
+                if pm in ("open_loop", "teacher_forced"):
+                    ctrl.parity_mode = pm
+                elif pm:
+                    return {"ok": False, "error": "unknown parity_mode (expected open_loop or teacher_forced)"}
+            if "playing" in payload:
+                ctrl.playing = bool(payload.get("playing"))
+            if "enabled" in payload:
+                want_enabled = bool(payload.get("enabled"))
+                if want_enabled and not ctrl.enabled:
+                    self._replay_prev = (
+                        self.game_mode,
+                        list(self.lineup),
+                        list(self._custom_lineup) if self._custom_lineup is not None else None,
+                    )
+                    self.game_mode_int = D2_MODE_5V5
+                    self.game_mode = "5v5"
+                    self.lineup = [int(x) for x in ctrl.loader.lineup[:D2_MAX_HEROES]]
+                    self._create_batch_locked()
+                    self.human_persistent = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    self.human_queued = None
+                    self.bot_action = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    self.bot_action0 = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    self.bot_actions5v5 = [D2Action(CMD_NOOP, 0.0, 0.0, 0) for _ in range(D2_MAX_HEROES)]
+                    self.round_over_at = None
+                    self.match_id += 1
+                    ctrl.enabled = True
+                    ctrl.last_gt = None
+                    env = self._env_locked()
+                    if env is not None:
+                        idx = ctrl.tick_idx
+                        if "tick_idx" in payload:
+                            try:
+                                idx = int(payload.get("tick_idx"))
+                            except (TypeError, ValueError):
+                                idx = ctrl.tick_idx
+                        idx = max(0, min(ctrl.loader.num_ticks - 1, idx))
+                        ctrl.tick_idx = idx
+                        ctrl.sync_env_to_tick(env, idx)
+                elif not want_enabled and ctrl.enabled:
+                    ctrl.enabled = False
+                    prev = self._replay_prev
+                    self._replay_prev = None
+                    if prev is not None:
+                        pmode, plineup, pcustom = prev
+                        self.game_mode = pmode
+                        self.game_mode_int = D2_MODE_5V5 if pmode == "5v5" else D2_MODE_1V1_SF
+                        self._custom_lineup = pcustom
+                        self.lineup = [int(x) for x in plineup[:D2_MAX_HEROES]]
+                    self._create_batch_locked()
+                    self.human_persistent = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    self.human_queued = None
+                    self.bot_action = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    self.bot_action0 = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    self.bot_actions5v5 = [D2Action(CMD_NOOP, 0.0, 0.0, 0) for _ in range(D2_MAX_HEROES)]
+                    self.round_over_at = None
+                    self.match_id += 1
+                elif want_enabled and ctrl.enabled and "tick_idx" in payload:
+                    env = self._env_locked()
+                    if env is not None:
+                        try:
+                            idx = int(payload.get("tick_idx"))
+                        except (TypeError, ValueError):
+                            idx = ctrl.tick_idx
+                        idx = max(0, min(ctrl.loader.num_ticks - 1, idx))
+                        ctrl.tick_idx = idx
+                        ctrl.sync_env_to_tick(env, idx)
+            env = self._env_locked()
+            return {
+                "ok": True,
+                "game_mode": self.game_mode,
+                "game_mode_int": self.game_mode_int,
+                "lineup": list(self.lineup),
+                "replay_available": True,
+                "replay_parity": self._replay_public_locked(ctrl, env),
+            }
+
+    def replay_step(self, payload: Dict[str, Any]):
+        ctrl = self.replay_ctrl
+        if ctrl is None:
+            return {"ok": False, "error": "replay trace unavailable"}
+        with self.lock:
+            if not ctrl.enabled:
+                return {"ok": False, "error": "replay mode is not enabled"}
+            env = self._env_locked()
+            if env is None:
+                return {"ok": False, "error": "no env state"}
+            if "seek" in payload:
+                try:
+                    idx = int(payload.get("seek"))
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "seek must be an integer tick index"}
+                idx = max(0, min(ctrl.loader.num_ticks - 1, idx))
+                ctrl.tick_idx = idx
+                ctrl.sync_env_to_tick(env, idx)
+            elif payload.get("reanchor"):
+                ctrl.sync_env_to_tick(env, ctrl.tick_idx)
+            else:
+                try:
+                    delta = int(payload.get("delta", 1))
+                except (TypeError, ValueError):
+                    delta = 1
+                delta = max(0, min(600, delta))
+                for _ in range(delta):
+                    ctrl.step_one_tick(self.lib, self.batch, env, D2Action)
+            rp = ctrl.payload(env)
+            return {
+                "ok": True,
+                "replay_available": True,
+                "tick_idx": rp.get("tick_idx"),
+                "metrics": rp.get("metrics"),
+                "replay_parity": rp,
+            }
+
     def stop(self, timeout: float = 2.0):
         self.running = False
         self._stop_event.set()
@@ -1322,6 +1599,13 @@ class GameSession:
                 self.batch = None
                 try:
                     self.lib.d2_destroy_batch(batch)
+                except Exception:
+                    pass
+            ctrl = getattr(self, "replay_ctrl", None)
+            self.replay_ctrl = None
+            if ctrl is not None:
+                try:
+                    ctrl.close()
                 except Exception:
                     pass
 
@@ -1449,6 +1733,8 @@ class GameSession:
             lineup = [int(env.lineup[k]) for k in range(D2_MAX_HEROES)]
             if not any(x > 0 for x in lineup):
                 lineup = list(self.lineup)
+            ctrl = self.replay_ctrl
+            replay_parity = self._replay_public_locked(ctrl, env)
             return {
                 "ok": True,
                 "assets_available": _assets_available(),
@@ -1461,6 +1747,8 @@ class GameSession:
                 "game_mode": self.game_mode,
                 "game_mode_int": self.game_mode_int,
                 "lineup": lineup,
+                "replay_available": ctrl is not None,
+                "replay_parity": replay_parity,
                 "map_source": self.map_source,
                 "sim_hz": round(self._sim_hz, 3),
                 "step_ms": round(self._step_ms, 3),
@@ -1617,7 +1905,7 @@ class Handler(BaseHTTPRequestHandler):
             if self._client_gone():
                 break
             try:
-                body = json.dumps(SESSION.state_json(), separators=(",", ":")).encode()
+                body = json.dumps(SESSION.state_stream_json(), separators=(",", ":")).encode()
             except Exception:
                 body = None
             if body is not None:
@@ -1659,7 +1947,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lineup":
             return self._send_json(SESSION.game_mode_json())
         if path == "/api/health":
-            return self._send_json({
+            health = {
                 "ok": True,
                 "mode": SESSION.mode,
                 "spectator": SESSION.spectator,
@@ -1672,7 +1960,9 @@ class Handler(BaseHTTPRequestHandler):
                 "assets_available": _assets_available(),
                 "sim_hz": round(SESSION._sim_hz, 3),
                 "step_ms": round(SESSION._step_ms, 3),
-            })
+            }
+            health.update(SESSION.replay_status_json())
+            return self._send_json(health)
         return self._send_json({"ok": False, "error": "not found"}, 404)
 
     def do_GET(self):
@@ -1710,6 +2000,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(SESSION.set_lineup(ids))
         if path == "/api/dev_levelup":
             return self._send_json(SESSION.dev_levelup())
+        if path == "/api/replay_mode":
+            return self._send_json(SESSION.set_replay_mode(payload))
+        if path == "/api/replay_step":
+            return self._send_json(SESSION.replay_step(payload))
         return self._send_json({"ok": False, "error": "not found"}, 404)
 
     def do_POST(self):
@@ -1744,6 +2038,8 @@ def main():
                     help="optional comma-separated 10 hero_ids for the 5v5 draft")
     ap.add_argument("--ppo-checkpoint", default=None)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--replay", default=None,
+                    help="optional .d2rep trace for 30 Hz ghost-overlay replay parity (default: auto-detect build/replays/*.d2rep)")
     args = ap.parse_args()
 
     if not Path(args.lib).exists():
@@ -1759,7 +2055,7 @@ def main():
     SESSION = GameSession(
         args.lib, args.map, bot_mode=args.bot, seed=args.seed,
         ppo_checkpoint=args.ppo_checkpoint, spectator=args.spectator,
-        game_mode=args.mode, lineup=lineup,
+        game_mode=args.mode, lineup=lineup, replay_path=args.replay,
     )
     srv = QuietThreadingHTTPServer((args.host, args.port), Handler)
     shutting_down = {"flag": False}

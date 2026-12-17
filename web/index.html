@@ -133,6 +133,7 @@
   .aux-btns .mode-toggle{grid-column:1 / -1;display:flex;gap:3px}
   .aux-btns .mode-toggle .btn{flex:1;text-align:center}
   .btn.seg.on{border-color:var(--gold);color:var(--gold);background:rgba(231,183,90,0.13);box-shadow:0 0 10px rgba(231,183,90,0.18)}
+  .btn.seg.cyan.on{border-color:#22d3ee;color:#22d3ee;background:rgba(34,211,238,0.14);box-shadow:0 0 10px rgba(34,211,238,0.22)}
   .btn.buyback.on{border-color:#7df0a8;color:#7df0a8;background:rgba(87,217,138,0.12)}
   .btn.ward-ready.on{border-color:#ffd45a;color:#ffd45a;background:rgba(255,212,90,0.12)}
   .btn{background:rgba(255,255,255,0.06);border:1px solid var(--line);color:#d6deea;border-radius:6px;
@@ -177,6 +178,26 @@
   .respawn.show{display:block}
   .respawn .big{font-size:34px;font-weight:800;color:#ff8a7f;text-shadow:0 2px 14px #000}
   .respawn .sub{font-size:12px;color:#b8c2d0;margin-top:4px;letter-spacing:1px}
+  /* replay parity dock */
+  .replay-dock{position:fixed;top:98px;left:50%;transform:translateX(-50%);z-index:14;display:none;
+    flex-direction:column;gap:6px;padding:8px 12px;min-width:min(760px,calc(100vw - 24px));max-width:960px;
+    border-color:rgba(34,211,238,0.28);box-shadow:0 8px 28px rgba(0,0,0,0.5),0 0 18px rgba(34,211,238,0.08)}
+  body.replay-parity-on .replay-dock{display:flex}
+  .rp-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:10.5px;color:#cfe8ee;font-variant-numeric:tabular-nums}
+  .rp-title{font-weight:800;letter-spacing:1px;color:#22d3ee;white-space:nowrap;margin-right:2px}
+  .rp-chip{background:rgba(34,211,238,0.07);border:1px solid rgba(34,211,238,0.20);border-radius:6px;padding:2px 7px;
+    white-space:nowrap;color:#b9dce4}
+  .rp-chip b{color:#f2fbff;font-weight:800;margin-left:3px}
+  .rp-chip b.good{color:#4ade80}
+  .rp-chip b.warn{color:#fbbf24}
+  .rp-chip b.bad{color:#f87171}
+  .rp-ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .rp-btn{background:rgba(34,211,238,0.08);border:1px solid rgba(34,211,238,0.30);color:#c8f1f8;border-radius:6px;
+    padding:3px 8px;font-size:10px;font-weight:700;cursor:pointer;letter-spacing:.3px;white-space:nowrap}
+  .rp-btn:hover{background:rgba(34,211,238,0.18)}
+  .rp-btn.on{border-color:#22d3ee;color:#22d3ee;background:rgba(34,211,238,0.15);box-shadow:0 0 10px rgba(34,211,238,0.18)}
+  .rp-scrub{flex:1;min-width:180px;accent-color:#22d3ee;height:16px;cursor:pointer}
+  .rp-seek{font-size:9.5px;color:#82a3ad;min-width:78px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
   .toast{position:fixed;top:92px;left:50%;transform:translateX(-50%);background:var(--panel2);
     border:1px solid var(--line);border-radius:8px;padding:8px 14px;font-size:12px;opacity:0;
     transition:opacity .2s;pointer-events:none;z-index:30}
@@ -251,6 +272,7 @@
       <div class="mode-toggle">
         <button class="btn seg on" id="btnMode1v1" title="1v1 Mid Shadow Fiend">1v1 SF</button>
         <button class="btn seg" id="btnMode5v5" title="Full 5v5 Dota 2 battle">5v5 Dota</button>
+        <button class="btn seg cyan" id="btnReplayParity" title="30 Hz .dem ghost-overlay replay parity">REPLAY PARITY</button>
       </div>
       <button class="btn" id="btnLevelUp" title="Sandbox: level up your hero +1 (refills HP/MP)">+LVL</button>
       <button class="btn" id="btnFog">FOG [F]</button>
@@ -261,6 +283,28 @@
       <button class="btn ward-ready" id="btnWard" title="Place Observer Ward at cursor (V)">WARD [V]</button>
       <button class="btn danger" id="btnReset">RESET</button>
     </div>
+  </div>
+</div>
+
+<div class="panel replay-dock" id="replayDock">
+  <div class="rp-row">
+    <span class="rp-title">REPLAY PARITY</span>
+    <span class="rp-chip" id="rpMatch">MATCH — · 7.42 · 30 Hz</span>
+    <span class="rp-chip">TICK <b id="rpServerTick">#0</b></span>
+    <span class="rp-chip">CLOCK <b id="rpClock">0:00</b></span>
+    <span class="rp-chip">Med Δpx <b id="rpMed">0.00</b></span>
+    <span class="rp-chip">Mean Δpx <b id="rpMean">0.00</b></span>
+    <span class="rp-chip">Max Δpx <b id="rpMax">0.00</b></span>
+    <span class="rp-chip">ΔYaw° <b id="rpYaw">0.0</b></span>
+    <span class="rp-chip">ΔHP <b id="rpHp">0.0</b></span>
+  </div>
+  <div class="rp-ctrls">
+    <button class="rp-btn" id="rpPlay">Pause</button>
+    <button class="rp-btn" id="rpStep">+1 Tick</button>
+    <button class="rp-btn" id="rpReanchor">Re-anchor</button>
+    <button class="rp-btn" id="rpModeToggle">MODE: OPEN-LOOP</button>
+    <input class="rp-scrub" id="rpScrub" type="range" min="0" max="8101" value="900" step="1"/>
+    <span class="rp-seek" id="rpSeek">0 / 0</span>
   </div>
 </div>
 
@@ -577,6 +621,7 @@
   let lastGameModeUi = null;
   let sbRows = [];
   let sbKey = '';
+  let replayDragging = false;
 
   function is5v5(){ return !!(state && (state.game_mode === '5v5' || state.game_mode_int === 1)); }
   function findHero(s, team){
@@ -606,8 +651,50 @@
     stateRecv = now;
   }
 
+  function expandStreamState(s){
+    if(!s || !s._compact) return s;
+    if(Array.isArray(s.heroes)){
+      s.heroes = s.heroes.map(a => ({
+        slot:a[0], x:a[1], y:a[2], yaw:a[3], hp:a[4], max_hp:a[5], mp:a[6], max_mp:a[7],
+        alive:a[8], team:a[9], vis_mask:a[10], hero_id:a[11], name:a[12], has_aegis:a[13],
+        stun_timer:a[14], slow_timer:a[15], silence_timer:a[16], bkb_timer:a[17], buyback_cd:a[18],
+        level:a[19], souls:a[20], gold:a[21], cs:a[22], denies:a[23], kills:a[24], deaths:a[25],
+        raze_stacks:a[26], cd_q:a[27], cd_w:a[28], cd_e:a[29], cd_r:a[30], attack_windup:a[31],
+        attack_range:a[32], cast_windup:a[33], cast_ability:a[34], respawn_timer:a[35],
+        salve_timer:a[36], bottle_timer:a[37], items:a[38], moving:a[39], move_tx:a[40], move_ty:a[41],
+      }));
+    }
+    if(Array.isArray(s.creeps)){
+      s.creeps = s.creeps.map(a => ({
+        idx:a[0], x:a[1], y:a[2], hp:a[3], max_hp:a[4], team:a[5], alive:a[6],
+        ranged:a[7], vis_mask:a[8], is_neutral:a[9],
+      }));
+    }
+    if(Array.isArray(s.towers)){
+      s.towers = s.towers.map(a => ({
+        idx:a[0], x:a[1], y:a[2], hp:a[3], max_hp:a[4], team:a[5], alive:a[6],
+        tier:a[7], target_kind:a[8], target_idx:a[9],
+      }));
+    }
+    if(Array.isArray(s.projs)){
+      s.projs = s.projs.map(a => ({x:a[0], y:a[1], team:a[2], src_kind:a[3], src_idx:a[4]}));
+    }
+    const rp = s.replay_parity;
+    if(rp && Array.isArray(rp.ghost_heroes)){
+      rp.ghost_heroes = rp.ghost_heroes.map(a => ({
+        slot:a[0], hero_id:a[1], team:a[2], x:a[3], y:a[4], yaw:a[5],
+        alive:a[6], delta_px:a[7], delta_hp:a[8],
+      }));
+    }
+    if(rp && Array.isArray(rp.ghost_creeps)){
+      rp.ghost_creeps = rp.ghost_creeps.map(a => ({x:a[0], y:a[1], team:a[2], is_ranged:a[3]}));
+    }
+    return s;
+  }
+
   function handleStateFrame(s){
     if(!s || !s.ok) return;
+    s = expandStreamState(s);
     const now = performance.now();
     prevState = state; state = s;
     noteSnapshotRecv(now);
@@ -623,6 +710,7 @@
     updateModeUi();
     updateShop();
     updateBotButton();
+    updateReplayUi();
   }
 
   async function pollStateOnce(){
@@ -907,6 +995,29 @@
   $('btnBuyback').onclick = doBuyback;
   $('btnWard').onclick = placeObserverWard;
   $('btnLevelUp').onclick = devLevelUp;
+  $('btnReplayParity').onclick = toggleReplayParity;
+  $('rpPlay').onclick = () => { const rp = replayParity(); if(rp) postReplayMode({playing: !rp.playing}); };
+  $('rpStep').onclick = () => { postReplayStep({delta: 1}); };
+  $('rpReanchor').onclick = () => {
+    postReplayStep({reanchor: true}).then(j => { if(j && j.ok) toast('Re-anchored sim to ground truth @ tick ' + j.tick_idx); });
+  };
+  $('rpModeToggle').onclick = () => {
+    const rp = replayParity();
+    if(rp) postReplayMode({parity_mode: rp.parity_mode === 'teacher_forced' ? 'open_loop' : 'teacher_forced'});
+  };
+  const rpScrubEl = $('rpScrub');
+  rpScrubEl.addEventListener('input', () => {
+    replayDragging = true;
+    const rp = replayParity();
+    if(rp){
+      const maxTick = Math.max(0, (Number(rp.num_ticks) || 1) - 1);
+      $('rpSeek').textContent = `${rpScrubEl.value} / ${maxTick}`;
+    }
+  });
+  rpScrubEl.addEventListener('change', () => {
+    const v = parseInt(rpScrubEl.value, 10) || 0;
+    postReplayStep({seek: v}).then(() => { replayDragging = false; });
+  });
 
   async function devLevelUp(){
     try{
@@ -978,6 +1089,96 @@
     $('modeBadge').classList.toggle('spec', spec);
     $('btnMode1v1').classList.toggle('on', !m5);
     $('btnMode5v5').classList.toggle('on', m5);
+  }
+
+  // ----- 30 Hz .dem replay parity ghost-overlay UI -----
+  function replayParity(){
+    return (state && state.replay_parity && state.replay_parity.enabled) ? state.replay_parity : null;
+  }
+  function fmtReplayClock(gt){
+    const s = Math.max(0, Number(gt) || 0);
+    return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  }
+  function updateReplayUi(){
+    const rpState = state ? state.replay_parity : null;
+    const active = !!(rpState && rpState.enabled);
+    document.body.classList.toggle('replay-parity-on', active);
+    const btn = $('btnReplayParity');
+    if(btn) btn.classList.toggle('on', active);
+    if(!active) return;
+    const rp = rpState;
+    const m = rp.metrics || {};
+    $('rpMatch').textContent = `MATCH ${rp.match_id} · 7.42 · 30 Hz`;
+    $('rpServerTick').textContent = '#' + rp.server_tick;
+    $('rpClock').textContent = fmtReplayClock(rp.game_time);
+    const med = Number(m.delta_px_median) || 0;
+    const medEl = $('rpMed');
+    medEl.textContent = med.toFixed(2);
+    medEl.classList.toggle('good', med < 1.0);
+    medEl.classList.toggle('warn', med >= 1.0 && med < 3.0);
+    medEl.classList.toggle('bad', med >= 3.0);
+    $('rpMean').textContent = (Number(m.delta_px_mean) || 0).toFixed(2);
+    $('rpMax').textContent = (Number(m.delta_px_max) || 0).toFixed(2);
+    $('rpYaw').textContent = (Number(m.delta_yaw_deg_mean) || 0).toFixed(1) + '°';
+    $('rpHp').textContent = (Number(m.delta_hp_mean) || 0).toFixed(1);
+    const playBtn = $('rpPlay');
+    playBtn.textContent = rp.playing ? 'Pause' : 'Play';
+    playBtn.classList.toggle('on', !!rp.playing);
+    const modeBtn = $('rpModeToggle');
+    const tfMode = rp.parity_mode === 'teacher_forced';
+    modeBtn.textContent = 'MODE: ' + (tfMode ? '1-TICK' : 'OPEN-LOOP');
+    modeBtn.classList.toggle('on', tfMode);
+    const scrub = $('rpScrub');
+    const maxTick = Math.max(0, (Number(rp.num_ticks) || 1) - 1);
+    if(scrub.max !== String(maxTick)) scrub.max = String(maxTick);
+    const tick = Math.max(0, Math.min(maxTick, Number(rp.tick_idx) || 0));
+    if(!replayDragging) scrub.value = String(tick);
+    $('rpSeek').textContent = `${tick} / ${maxTick}`;
+  }
+  async function postReplayMode(body){
+    try{
+      const r = await fetch('/api/replay_mode', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+      const j = await r.json();
+      if(j && j.ok){
+        if(state && j.replay_parity) state.replay_parity = j.replay_parity;
+        if(state && j.game_mode){
+          state.game_mode = j.game_mode;
+          state.game_mode_int = j.game_mode_int;
+          state.lineup = j.lineup;
+          lastGameModeUi = null;
+          updateModeUi();
+        }
+        updateReplayUi();
+      } else if(j && j.error){
+        toast(j.error);
+      }
+      return j;
+    }catch(e){ toast('Replay request failed'); return null; }
+  }
+  async function postReplayStep(body){
+    try{
+      const r = await fetch('/api/replay_step', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+      const j = await r.json();
+      if(j && j.ok){
+        if(state && j.replay_parity) state.replay_parity = j.replay_parity;
+        updateReplayUi();
+      } else if(j && j.error){
+        toast(j.error);
+      }
+      return j;
+    }catch(e){ toast('Replay step failed'); return null; }
+  }
+  async function toggleReplayParity(){
+    if(!state) return;
+    const on = !!(state.replay_parity && state.replay_parity.enabled);
+    if(!on && state.replay_available === false){
+      toast('Replay trace not loaded (build/replays/*.d2rep)');
+      return;
+    }
+    const j = await postReplayMode(on ? {enabled: false} : {enabled: true, playing: true});
+    if(j && j.ok){
+      toast(on ? 'Replay parity OFF' : 'REPLAY PARITY ON · 30 Hz .dem ghost overlay');
+    }
   }
 
   function buildShop(){
@@ -1688,6 +1889,9 @@
       ctx.drawImage(fogCanvas, 0, 0, W, H);
     }
 
+    // ---- 30 Hz .dem replay parity ghost overlay ----
+    drawReplayOverlay(now);
+
     // ---- hover highlight & aim guide ----
     hoverEnemy = pickEnemyAt(mouse.x, mouse.y);
     updateTargetCard(hoverEnemy);
@@ -1726,6 +1930,91 @@
     }
 
     updateHud(now);
+  }
+
+  function drawReplayOverlay(now){
+    const rp = replayParity();
+    if(!rp) return;
+    const simBySlot = new Map();
+    for(const h of state.heroes) simBySlot.set(h.slot, h);
+    // Ground-truth .dem lane creeps as subtle cyan/teal pips
+    for(const c of (rp.ghost_creeps || [])){
+      const [gx, gy] = w2s(c.x, c.y);
+      if(gx < -20 || gy < -20 || gx > W + 20 || gy > H + 20) continue;
+      const rr = (c.is_ranged ? 3.4 : 3.0) * Math.max(0.65, Math.min(1.2, cam.zoom));
+      const col = c.team === 0 ? 'rgba(34,211,238,' : (c.team === 1 ? 'rgba(94,234,212,' : 'rgba(125,211,252,');
+      ctx.beginPath(); ctx.arc(gx, gy, rr, 0, 6.283);
+      ctx.fillStyle = col + '0.30)'; ctx.fill();
+      ctx.strokeStyle = col + '0.70)'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    for(const gh of (rp.ghost_heroes || [])){
+      if(!gh.alive) continue;
+      const [gx, gy] = w2s(gh.x, gh.y);
+      const simH = simBySlot.get(gh.slot);
+      const delta = Number(gh.delta_px) || 0;
+      const tcol = delta < 1.0 ? '#22c55e' : (delta < 3.0 ? '#f59e0b' : '#ef4444');
+      // Dashed tether from ground-truth ghost to simulated dota2.c hero
+      if(simH){
+        const [sx, sy] = w2s(simH.x, simH.y);
+        ctx.save();
+        ctx.setLineDash([5, 5]); ctx.lineWidth = 1.6; ctx.strokeStyle = hexA(tcol, 0.85);
+        ctx.beginPath(); ctx.moveTo(gx, gy); ctx.lineTo(sx, sy); ctx.stroke();
+        ctx.restore();
+        if(delta >= 0.5){
+          drawText(ctx, delta.toFixed(2) + 'px', (gx + sx) * 0.5, (gy + sy) * 0.5 - 6, 9, tcol, 'center', 800);
+        }
+      }
+      if(gx < -120 || gy < -120 || gx > W + 120 || gy > H + 120) continue;
+      const rad = (is5v5() ? 26 : 30) * Math.max(0.65, cam.zoom);
+      const hcol = heroColorOf({hero_id: gh.hero_id, slot: gh.slot});
+      // Translucent ground-truth portrait at 45% opacity
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      const assetRef = simH || {hero_id: gh.hero_id, slot: gh.slot};
+      const iconImg = getCachedImage(heroAssetUrl(assetRef, 'icons'));
+      const portraitImg = getCachedImage(heroAssetUrl(assetRef, 'portraits'));
+      const tokImg = imgReady(iconImg) ? iconImg : (imgReady(portraitImg) ? portraitImg : null);
+      if(tokImg){
+        const tr = rad * 0.82;
+        ctx.beginPath(); ctx.arc(gx, gy, tr, 0, 6.283); ctx.clip();
+        ctx.fillStyle = '#0e141c'; ctx.fillRect(gx - tr, gy - tr, tr * 2, tr * 2);
+        const iw = tokImg.naturalWidth || 1, ih = tokImg.naturalHeight || 1;
+        const side = Math.min(iw, ih);
+        ctx.drawImage(tokImg, (iw - side) / 2, (ih - side) / 2, side, side, gx - tr, gy - tr, tr * 2, tr * 2);
+      } else {
+        ctx.fillStyle = hexA(hcol, 0.7);
+        ctx.beginPath(); ctx.arc(gx, gy, rad * 0.82, 0, 6.283); ctx.fill();
+        const label = HERO_LABELS[gh.hero_id] || ('H' + (gh.slot + 1));
+        drawText(ctx, label, gx, gy + 0.5, Math.max(8, Math.min(14, rad * 0.55)), '#ffffff', 'center', 800, false);
+      }
+      ctx.restore();
+      // Crisp translucent cyan ghost ring
+      ctx.beginPath(); ctx.arc(gx, gy, rad * 1.12, 0, 6.283);
+      ctx.strokeStyle = 'rgba(34,211,238,0.95)'; ctx.lineWidth = 2.6; ctx.stroke();
+      ctx.beginPath(); ctx.arc(gx, gy, rad * 1.30, 0, 6.283);
+      ctx.strokeStyle = 'rgba(34,211,238,0.28)'; ctx.lineWidth = 1.2; ctx.stroke();
+      // Ground-truth yaw arrow
+      const yaw = Number(gh.yaw) || 0;
+      const fx = Math.cos(yaw), fy = Math.sin(yaw);
+      const ax0 = gx + fx * rad * 1.20, ay0 = gy + fy * rad * 1.20;
+      const ax1 = gx + fx * rad * 1.62, ay1 = gy + fy * rad * 1.62;
+      ctx.strokeStyle = 'rgba(34,211,238,0.95)'; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.moveTo(ax0, ay0); ctx.lineTo(ax1, ay1); ctx.stroke();
+      const pxv = -fy, pyv = fx;
+      ctx.fillStyle = 'rgba(34,211,238,0.95)';
+      ctx.beginPath();
+      ctx.moveTo(ax1 + fx * 4, ay1 + fy * 4);
+      ctx.lineTo(ax0 + pxv * 3.2, ay0 + pyv * 3.2);
+      ctx.lineTo(ax0 - pxv * 3.2, ay0 - pyv * 3.2);
+      ctx.closePath(); ctx.fill();
+      // Subtle GT badge
+      const badgeY = gy - rad * 1.95;
+      ctx.save();
+      ctx.fillStyle = 'rgba(4,12,16,0.72)'; ctx.strokeStyle = 'rgba(34,211,238,0.55)'; ctx.lineWidth = 1;
+      roundRect(ctx, gx - 10, badgeY - 6, 20, 11, 3); ctx.fill(); ctx.stroke();
+      drawText(ctx, 'GT', gx, badgeY - 0.5, 7.5, '#22d3ee', 'center', 800, false);
+      ctx.restore();
+    }
   }
 
   function drawMinimap(now){
@@ -1810,6 +2099,18 @@
         ctx.beginPath(); ctx.arc(px, py, 3.1, 0, 6.283);
         ctx.fillStyle = heroColorOf(h); ctx.fill();
         ctx.strokeStyle = h.team === 0 ? '#8af5b3' : '#ff8b80'; ctx.lineWidth = 1.1; ctx.stroke();
+      }
+    }
+    // replay parity: ground-truth cyan ghost dots
+    const rpMini = replayParity();
+    if(rpMini && rpMini.ghost_heroes){
+      for(const gh of rpMini.ghost_heroes){
+        if(!gh.alive) continue;
+        const [px, py] = toMini(gh.x, gh.y);
+        ctx.fillStyle = 'rgba(34,211,238,0.95)';
+        ctx.beginPath(); ctx.arc(px, py, 2.4, 0, 6.283); ctx.fill();
+        ctx.strokeStyle = 'rgba(224,255,255,0.75)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(px, py, 3.6, 0, 6.283); ctx.stroke();
       }
     }
     // camera viewport rectangle
