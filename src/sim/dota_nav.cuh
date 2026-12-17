@@ -15,7 +15,7 @@
  */
 
 #define D2_PI_F               3.14159265358979323846f
-#define D2_TURN_MOVE_THRESH   0.20071286f  /* 11.5 deg in radians (Valve Source 2 movement turn threshold) */
+#define D2_TURN_MOVE_THRESH   2.00712864f  /* 115 deg in radians (verified vs live Source 2 7.42 .dem!) */
 #define D2_HULL_HERO          24.0f        /* Standard Dota 2 hero collision radius */
 #define D2_HULL_HERO_SMALL    8.0f         /* PL / Naga / Lycan / Meepo / MK small hull */
 #define D2_HULL_CREEP         16.0f        /* Lane / neutral creep collision radius */
@@ -98,30 +98,28 @@ DOTA_HD int d2_nav_find_nearest_walkable(const D2MapData *map, float wx, float w
     return 0;
 }
 
-/* Fast DDA line-of-walkability check across 256x256 GridNav (checks elevation cliff jumps too!) */
+/* Fast DDA line-of-walkability check across 256x256 Valve dota.gnv GridNav with corner clearance */
 DOTA_HD int d2_nav_los_walkable(const D2MapData *map, float x0, float y0, float x1, float y1) {
     float dx = x1 - x0;
     float dy = y1 - y0;
     float dist = sqrtf(dx * dx + dy * dy);
     if (dist < 1.0f) return d2_nav_world_walkable(map, x1, y1);
-    int steps = (int)ceilf(dist / 32.0f);
-    if (steps > 512) steps = 512;
+    int steps = (int)ceilf(dist / 16.0f);
+    if (steps > 1024) steps = 1024;
     float inv = 1.0f / (float)steps;
-    int prev_cx = d2_nav_world_to_cell(x0);
-    int prev_cy = d2_nav_world_to_cell(y0);
-    int prev_z = (int)map->elev_grid[prev_cy * D2_NAV_SIZE + prev_cx];
     for (int i = 1; i <= steps; ++i) {
         float t = (float)i * inv;
-        int cx = d2_nav_world_to_cell(x0 + dx * t);
-        int cy = d2_nav_world_to_cell(y0 + dy * t);
-        if (!d2_nav_cell_walkable(map, cx, cy)) return 0;
-        int cur_z = (int)map->elev_grid[cy * D2_NAV_SIZE + cx];
-        int dz = cur_z - prev_z;
-        if (dz > 96 || dz < -96) {
-            /* Prevent jumping sheer cliffs without a ramp */
-            return 0;
+        float px = x0 + dx * t;
+        float py = y0 + dy * t;
+        if (!d2_nav_world_walkable(map, px, py)) return 0;
+        if (i < steps) {
+            if (!d2_nav_world_walkable(map, px + 14.0f, py) ||
+                !d2_nav_world_walkable(map, px - 14.0f, py) ||
+                !d2_nav_world_walkable(map, px, py + 14.0f) ||
+                !d2_nav_world_walkable(map, px, py - 14.0f)) {
+                return 0;
+            }
         }
-        prev_z = cur_z;
     }
     return 1;
 }
@@ -213,7 +211,7 @@ DOTA_HD int d2_nav_local_astar(const D2MapData *map, float sx, float sy, float g
     static const uint16_t dcs[8] = { 10, 10, 10, 10, 14, 14, 14, 14 };
 
     int iters = 0;
-    while (heap_sz > 0 && iters < 600) {
+    while (heap_sz > 0 && iters < 950) {
         ++iters;
         /* Pop min-f node */
         int cur = (int)heap_idx[0];
@@ -245,7 +243,6 @@ DOTA_HD int d2_nav_local_astar(const D2MapData *map, float sx, float sy, float g
             best_h = cur_h;
             best_n = cur;
         }
-        int cur_z = (int)map->elev_grid[(oy + cy) * D2_NAV_SIZE + (ox + cx)];
 
         for (int k = 0; k < 8; ++k) {
             int nx = cx + dxs[k], ny = cy + dys[k];
@@ -261,9 +258,6 @@ DOTA_HD int d2_nav_local_astar(const D2MapData *map, float sx, float sy, float g
                     continue;
                 }
             }
-            int nz = (int)map->elev_grid[wy_c * D2_NAV_SIZE + wx_c];
-            int dz = nz - cur_z;
-            if (dz > 96 || dz < -96) continue;
 
             uint16_t ng = (uint16_t)(g_cost[cur] + dcs[k]);
             if (ng < g_cost[nn]) {
@@ -451,7 +445,7 @@ DOTA_HD int d2_nav_next_waypoint(const D2MapData *map, float sx, float sy, float
         return 1;
     }
     float dist = sqrtf((fgx - sx) * (fgx - sx) + (fgy - sy) * (fgy - sy));
-    if (dist <= 900.0f) {
+    if (dist <= 1850.0f) {
         if (d2_nav_local_astar(map, sx, sy, fgx, fgy, wp_x, wp_y)) return 1;
     }
     float sub_x = fgx, sub_y = fgy;

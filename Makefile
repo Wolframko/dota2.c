@@ -15,8 +15,8 @@ $(OUT_DIR):
 
 cpu: $(OUT_DIR) $(OUT_DIR)/libdota2_cpu.so $(OUT_DIR)/test_sim $(OUT_DIR)/bench_cpu
 
-$(OUT_DIR)/libdota2_cpu.so: src/sim/dota_cpu.cpp src/sim/dota_sim.cuh include/dota2.h | $(OUT_DIR)
-	$(CXX) $(CXXFLAGS) -shared -o $@ src/sim/dota_cpu.cpp $(LDFLAGS)
+$(OUT_DIR)/libdota2_cpu.so: src/sim/dota_cpu.cpp src/sim/dota_scene.cpp src/sim/dota_sim.cuh include/dota2.h include/dota2_scene.h | $(OUT_DIR)
+	$(CXX) $(CXXFLAGS) -shared -o $@ src/sim/dota_cpu.cpp src/sim/dota_scene.cpp $(LDFLAGS)
 
 $(OUT_DIR)/test_sim: src/tests/test_sim.cpp src/sim/dota_cpu.cpp src/sim/dota_sim.cuh include/dota2.h | $(OUT_DIR)
 	$(CXX) $(CXXFLAGS) -o $@ src/tests/test_sim.cpp src/sim/dota_cpu.cpp $(LDFLAGS)
