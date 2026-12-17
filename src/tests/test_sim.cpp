@@ -90,8 +90,8 @@ static void place_dir_hero(D2EnvState *env, float x, float y, uint8_t team) {
     D2Hero *h = &env->heroes[5];
     h->alive = 1u;
     h->team = team;
-    h->max_hp = 560.0f;
-    h->max_mp = 320.0f;
+    h->max_hp = 580.0f;
+    h->max_mp = 267.0f;
     h->x = x;
     h->y = y;
     h->z = d2_sim_map_z(test_map(), x, y);
@@ -115,8 +115,8 @@ static void place_rad_hero(D2EnvState *env, float x, float y, float yaw) {
     D2Hero *h = &env->heroes[0];
     h->alive = 1u;
     h->team = 0u;
-    h->max_hp = 560.0f;
-    h->max_mp = 320.0f;
+    h->max_hp = 580.0f;
+    h->max_mp = 267.0f;
     h->x = x;
     h->y = y;
     h->z = d2_sim_map_z(test_map(), x, y);
@@ -395,8 +395,11 @@ static void test_uphill_miss_and_attack_mechanics(void) {
               NULL, NULL, NULL);
         ++ticks;
     }
-    CHECK(ticks >= 20 && ticks <= 40);
-    CHECK_NEAR(env.heroes[5].hp, 5000.0f - (42.0f + 2.0f * 5.0f), 0.01f);
+    CHECK(ticks >= 12 && ticks <= 40);
+    /* 7.42 roll = 16..22 + floor(AGI)=25, + 1.0/soul * 5 = 46..52 raw;
+     * lvl-1 target armor 25/6 gives exact 0.8 physical multiplier. */
+    float hp_loss = 5000.0f - env.heroes[5].hp;
+    CHECK(hp_loss >= 46.0f * 0.8f - 0.05f && hp_loss <= 52.0f * 0.8f + 0.05f);
 
     /* STOP cancels attack windup cleanly: no projectile, no damage. */
     init_env(&env, 3005u);
@@ -442,25 +445,26 @@ static void test_shadowraze_stacks_and_stop(void) {
     env.heroes[5].raze_stacks = 0;
     env.heroes[5].raze_stack_timer = 0.0f;
 
+    const float magic_mult = 1.0f - 0.27f; /* lvl-1 target SF MR = 27% */
     /* Q: endpoint 200 along yaw=0; target at (450,0) is 250u from endpoint. */
     cast_and_settle(&env, D2_CMD_CAST_Q, 30);
-    CHECK_NEAR(env.heroes[5].hp, 20000.0f - 90.0f, 0.05f);
+    CHECK_NEAR(env.heroes[5].hp, 20000.0f - 85.0f * magic_mult, 0.05f);
     CHECK_NEAR(env.heroes[0].mp, 925.0f, 0.05f);
     CHECK(env.heroes[0].cd_q > 7.5f && env.heroes[0].cd_q <= 9.0f);
     CHECK(env.heroes[5].raze_stacks == 1);
-    CHECK(env.heroes[5].raze_stack_timer > 6.0f && env.heroes[5].raze_stack_timer <= 7.0f);
+    CHECK(env.heroes[5].raze_stack_timer > 5.0f && env.heroes[5].raze_stack_timer <= 6.0f);
     CHECK_NEAR(env.raze_fx_x[0], 200.0f, 1.0f);
     CHECK_NEAR(env.raze_fx_y[0], 0.0f, 1.0f);
 
-    /* W: endpoint 450 (on target); base 90 + 50 * 1 existing stack = 140. */
+    /* W: endpoint 450 (on target); base 85 + 20 * 1 existing stack = 105. */
     cast_and_settle(&env, D2_CMD_CAST_W, 30);
-    CHECK_NEAR(env.heroes[5].hp, 20000.0f - 90.0f - 140.0f, 0.05f);
+    CHECK_NEAR(env.heroes[5].hp, 20000.0f - (85.0f + 105.0f) * magic_mult, 0.05f);
     CHECK(env.heroes[5].raze_stacks == 2);
     CHECK_NEAR(env.heroes[0].mp, 850.0f, 0.05f);
 
-    /* E: endpoint 700; target at 450 is exactly 250u away; 90 + 50*2 = 190. */
+    /* E: endpoint 700; target at 450 is exactly 250u away; 85 + 20*2 = 125. */
     cast_and_settle(&env, D2_CMD_CAST_E, 30);
-    CHECK_NEAR(env.heroes[5].hp, 20000.0f - 90.0f - 140.0f - 190.0f, 0.05f);
+    CHECK_NEAR(env.heroes[5].hp, 20000.0f - (85.0f + 105.0f + 125.0f) * magic_mult, 0.05f);
     CHECK(env.heroes[5].raze_stacks == 3);
     CHECK_NEAR(env.heroes[0].mp, 775.0f, 0.05f);
     CHECK_NEAR(env.raze_fx_x[0], 700.0f, 1.0f);
@@ -473,7 +477,7 @@ static void test_shadowraze_stacks_and_stop(void) {
     step_repeat(&env, mk_action(D2_CMD_NOOP, 0, 0, 0), mk_action(D2_CMD_NOOP, 0, 0, 0), 30);
     CHECK_NEAR(env.heroes[5].hp, hp_before, 0.01f);
 
-    /* Stack debuff expires after 7 s. */
+    /* Stack debuff expires after 6 s. */
     env.heroes[0].x = -3000.0f;
     env.heroes[0].y = -3000.0f;
     env.heroes[5].x = 3000.0f;
@@ -482,7 +486,7 @@ static void test_shadowraze_stacks_and_stop(void) {
     CHECK(env.heroes[5].raze_stacks == 0);
     CHECK(env.heroes[5].raze_stack_timer == 0.0f);
 
-    /* Level-scaled base damage: level 4 -> 300. */
+    /* Level-scaled base damage: level 4 -> raze rank 2 base 150. */
     init_env(&env, 4005u);
     clear_creeps(&env);
     clear_projectiles(&env);
@@ -494,7 +498,7 @@ static void test_shadowraze_stacks_and_stop(void) {
     env.heroes[5].max_hp = 5000.0f;
     env.heroes[5].hp = 5000.0f;
     cast_and_settle(&env, D2_CMD_CAST_Q, 30);
-    CHECK_NEAR(env.heroes[5].hp, 5000.0f - 300.0f, 0.05f);
+    CHECK_NEAR(env.heroes[5].hp, 5000.0f - 150.0f * magic_mult, 0.05f);
 
     /* STOP cancels cast windup (fake-raze): no mana, no cooldown, no damage. */
     env.heroes[0].cd_q = 0.0f;
@@ -524,6 +528,7 @@ static void test_requiem(void) {
     clear_projectiles(&env);
     place_rad_hero(&env, 0.0f, 0.0f, 0.0f);
     place_dir_hero(&env, 400.0f, 0.0f, 1u);
+    env.heroes[0].level = 6; /* Requiem rank 1 unlocks at lvl 6 */
     env.heroes[0].mp = 500.0f;
     env.heroes[0].max_mp = 500.0f;
     env.heroes[5].max_hp = 10000.0f;
@@ -531,7 +536,7 @@ static void test_requiem(void) {
     env.heroes[0].souls = 0;
     cast_and_settle(&env, D2_CMD_CAST_R, 60);
     float dmg0 = 10000.0f - env.heroes[5].hp;
-    CHECK(dmg0 > 20.0f);
+    CHECK_NEAR(dmg0, 80.0f * (1.0f - 0.27f), 0.05f); /* 1 line * 80 dmg * (1-27% MR) */
     CHECK_NEAR(env.heroes[0].mp, 350.0f, 0.05f);
     CHECK(env.heroes[0].cd_r > 100.0f);
     /* More souls -> proportionally more lines/damage. */
@@ -540,6 +545,7 @@ static void test_requiem(void) {
     clear_projectiles(&env);
     place_rad_hero(&env, 0.0f, 0.0f, 0.0f);
     place_dir_hero(&env, 400.0f, 0.0f, 1u);
+    env.heroes[0].level = 6;
     env.heroes[0].mp = 500.0f;
     env.heroes[0].max_mp = 500.0f;
     env.heroes[5].max_hp = 10000.0f;
@@ -547,6 +553,7 @@ static void test_requiem(void) {
     env.heroes[0].souls = 10;
     cast_and_settle(&env, D2_CMD_CAST_R, 60);
     float dmg10 = 10000.0f - env.heroes[5].hp;
+    CHECK_NEAR(dmg10, 11.0f * 80.0f * (1.0f - 0.27f), 0.05f);
     CHECK(dmg10 > dmg0 * 3.0f);
 }
 
@@ -671,7 +678,7 @@ static void test_creeps_cs_deny_souls(void) {
     CHECK(c->alive == 0u);
     CHECK(env.heroes[0].souls == 20);
     d2_sim_damage_hero(&env, 0, 1000.0f, 1, 5, 1, 1);
-    CHECK(env.heroes[0].souls == 10);
+    CHECK(env.heroes[0].souls == 14); /* lose 30% of 20 on death */
 
     /* 500u creep aggro for 2.3s on right-clicking an enemy hero. */
     init_env(&env, 5004u);
@@ -718,13 +725,15 @@ static void test_tower_and_win_conditions(void) {
         ++ticks;
     }
     CHECK(ticks < 120);
-    CHECK_NEAR(env.towers[1].hp, 1800.0f - 42.0f, 0.05f);
-    CHECK_NEAR(rew0, 42.0f * 0.001f, 1e-4f);
-    CHECK_NEAR(rew1, -42.0f * 0.001f, 1e-4f);
+    /* Tower armor 10 -> 0.625 physical multiplier; lvl-1 roll 41..47. */
+    float tower_dealt = 1800.0f - env.towers[1].hp;
+    CHECK(tower_dealt >= 41.0f * 0.625f - 0.05f && tower_dealt <= 47.0f * 0.625f + 0.05f);
+    CHECK_NEAR(rew0, tower_dealt * 0.001f, 1e-4f);
+    CHECK_NEAR(rew1, -tower_dealt * 0.001f, 1e-4f);
     CHECK(env.towers[1].target_kind == 1 && env.towers[1].target_idx == 0);
     /* Tower keeps shooting the diving hero. */
     step_repeat(&env, mk_action(D2_CMD_NOOP, 0, 0, 0), mk_action(D2_CMD_NOOP, 0, 0, 0), 60);
-    CHECK(env.heroes[0].hp < 560.0f);
+    CHECK(env.heroes[0].hp < 580.0f);
 
     /* Destroying enemy mid T1 ends the match with +5 / -5 reward. */
     init_env(&env, 6002u);
@@ -759,7 +768,7 @@ static void test_tower_and_win_conditions(void) {
     clear_projectiles(&env);
     place_rad_hero(&env, 0.0f, 0.0f, 0.0f);
     place_dir_hero(&env, 300.0f, 0.0f, 1u);
-    env.heroes[5].max_hp = 560.0f;
+    env.heroes[5].max_hp = 580.0f;
     env.heroes[5].hp = 10.0f;
     env.heroes[5].souls = 20;
     step1(&env, mk_action(D2_CMD_ATTACK_HERO, 0, 0, 5), mk_action(D2_CMD_NOOP, 0, 0, 0),
@@ -774,7 +783,8 @@ static void test_tower_and_win_conditions(void) {
     CHECK(env.heroes[5].alive == 0u);
     CHECK(env.heroes[0].kills == 1);
     CHECK(env.heroes[5].deaths == 1);
-    CHECK(env.heroes[5].souls == 10);
+    CHECK(env.heroes[5].souls == 14);
+    CHECK(env.heroes[0].souls == 4); /* Necromastery +4 souls per hero kill */
     CHECK(env.heroes[5].respawn_timer > 0.0f);
     CHECK(env.winner < 0);
     CHECK_NEAR(rew0, 1.5f + 10.0f * 0.0005f, 1e-4f);
@@ -860,7 +870,7 @@ static void test_items_and_runes(void) {
     CHECK_NEAR(env.heroes[0].gold, 325.0f, 0.01f);
     float obs[2 * D2_OBS_DIM];
     d2_sim_build_obs(&env, m, obs);
-    CHECK_NEAR(obs[6], (315.0f + 45.0f) / 400.0f, 1e-4f);
+    CHECK_NEAR(obs[6], (305.0f + 45.0f) / 400.0f, 1e-4f);
 
     /* Rune spawn at 2:00 at top (Water) and pickup restores HP/MP. */
     init_env(&env, 7002u);
@@ -873,8 +883,8 @@ static void test_items_and_runes(void) {
     env.next_wave_tick = 1000000;
     step1(&env, mk_action(D2_CMD_NOOP, 0, 0, 0), mk_action(D2_CMD_NOOP, 0, 0, 0),
           NULL, NULL, NULL);
-    CHECK_NEAR(env.heroes[0].hp, 100.0f + 0.5f * 560.0f, 0.1f);
-    CHECK_NEAR(env.heroes[0].mp, 10.0f + 0.5f * 320.0f, 0.1f);
+    CHECK_NEAR(env.heroes[0].hp, 100.0f + 0.5f * 580.0f, 0.1f);
+    CHECK_NEAR(env.heroes[0].mp, 10.0f + 0.5f * 267.0f, 0.1f);
     int active = 0;
     for (int i = 0; i < D2_MAX_RUNES; ++i) if (env.runes[i].active) ++active;
     CHECK(active == 0); /* picked up immediately */
@@ -1010,6 +1020,196 @@ static void test_obs_finiteness_and_fow_masking(void) {
     CHECK(nonzero == 0);
 }
 
+static void test_sf_742_live_parity(void) {
+    const D2MapData *m = test_map();
+    D2EnvState env;
+    init_env(&env, 7420u);
+    D2Hero *h = &env.heroes[0];
+    CHECK_NEAR(h->max_hp, 580.0f, 1e-4f);
+    CHECK_NEAR(h->hp, 580.0f, 1e-4f);
+    CHECK_NEAR(h->max_mp, 267.0f, 1e-4f);
+    CHECK_NEAR(h->mp, 267.0f, 1e-4f);
+    CHECK_NEAR(h->armor, 25.0f / 6.0f, 1e-4f);
+    CHECK_NEAR(h->base_dmg, 44.0f, 1e-4f);
+    CHECK_NEAR(h->move_speed, 305.0f, 1e-4f);
+    CHECK_NEAR(h->attack_range, 525.0f, 1e-4f);
+    CHECK_NEAR(d2_sim_sf_hp_regen(1), 2.15f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_mp_regen(1), 1.10f, 1e-5f);
+    CHECK_NEAR(d2_sim_hero_magic_resist(h), 0.27f, 1e-6f);
+    CHECK_NEAR(d2_sim_hero_attack_interval(h), 1.28f, 1e-5f);
+
+    /* Live 7.42 per-level stats (attribute bonus levels 15/16/17/19/20/21/22). */
+    const int lvls[5] = {1, 6, 15, 20, 30};
+    const float exp_hp[5] = {580.0f, 840.0f, 1360.0f, 1800.0f, 2420.0f};
+    const float exp_mp[5] = {267.0f, 399.0f, 651.0f, 879.0f, 1191.0f};
+    const float exp_armor[5] = {4.1666667f, 7.1666667f, 12.9f, 17.2333333f, 23.9f};
+    const float exp_mr[5] = {0.27f, 0.28375f, 0.311f, 0.33475f, 0.36725f};
+    const float exp_as[5] = {125.0f, 143.0f, 177.4f, 203.4f, 243.4f};
+    const float exp_spa[5] = {1.28f, 1.11888f, 0.901917f, 0.786627f, 0.657354f};
+    const float exp_dmg[5] = {44.0f, 61.0f, 96.0f, 122.0f, 162.0f};
+    for (int i = 0; i < 5; ++i) {
+        int l = lvls[i];
+        d2_sim_sf_apply_level(h, l);
+        CHECK(h->level == l);
+        CHECK_NEAR(h->max_hp, exp_hp[i], 0.01f);
+        CHECK_NEAR(h->hp, exp_hp[i], 0.01f);
+        CHECK_NEAR(h->max_mp, exp_mp[i], 0.01f);
+        CHECK_NEAR(h->mp, exp_mp[i], 0.01f);
+        CHECK_NEAR(h->armor, exp_armor[i], 1e-4f);
+        CHECK_NEAR(d2_sim_hero_magic_resist(h), exp_mr[i], 1e-5f);
+        CHECK_NEAR(d2_sim_sf_attack_speed(l), exp_as[i], 1e-3f);
+        CHECK_NEAR(d2_sim_sf_attack_interval(l), exp_spa[i], 1e-5f);
+        CHECK_NEAR(d2_sim_hero_attack_interval(h), exp_spa[i], 1e-5f);
+        CHECK_NEAR(h->base_dmg, exp_dmg[i], 1e-4f);
+        CHECK_NEAR(h->attack_range, 525.0f, 1e-4f);
+    }
+    CHECK_NEAR(d2_sim_sf_str(15), 58.8f, 1e-4f);
+    CHECK_NEAR(d2_sim_sf_agi(15), 77.4f, 1e-4f);
+    CHECK_NEAR(d2_sim_sf_int(15), 48.8f, 1e-4f);
+    CHECK_NEAR(d2_sim_sf_hp_regen(30), 11.38f, 1e-2f);
+    CHECK_NEAR(d2_sim_sf_mp_regen(30), 4.99f, 1e-2f);
+
+    /* Exact physical armor and magical resistance multipliers. */
+    init_env(&env, 7421u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_rad_hero(&env, 0.0f, 0.0f, 0.0f);
+    place_dir_hero(&env, 300.0f, 0.0f, 1u);
+    d2_sim_sf_apply_level(&env.heroes[0], 1);
+    d2_sim_sf_apply_level(&env.heroes[5], 1);
+    env.heroes[5].max_hp = 100000.0f;
+    env.heroes[5].hp = 100000.0f;
+    CHECK_NEAR(d2_sim_armor_multiplier(0.0f), 1.0f, 1e-6f);
+    CHECK_NEAR(d2_sim_armor_multiplier(25.0f / 6.0f), 0.8f, 1e-5f);
+    CHECK_NEAR(d2_sim_armor_multiplier(-25.0f / 6.0f), 1.0f - (-0.25f) / 1.25f, 1e-5f);
+
+    float hp_before = env.heroes[5].hp;
+    d2_sim_damage_hero_ex(&env, 5, 100.0f, 1, 0, 0, 1, D2_SIM_DMG_PHYSICAL);
+    CHECK_NEAR(hp_before - env.heroes[5].hp, 80.0f, 0.05f);
+    hp_before = env.heroes[5].hp;
+    d2_sim_damage_hero_ex(&env, 5, 100.0f, 1, 0, 0, 1, D2_SIM_DMG_MAGICAL);
+    CHECK_NEAR(hp_before - env.heroes[5].hp, 73.0f, 0.05f);
+
+    /* Presence of the Dark Lord: -3/-4/-5/-6 enemy armor aura in 1200 radius. */
+    CHECK_NEAR(d2_sim_sf_presence_armor_reduction(1), 0.0f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_presence_armor_reduction(3), 0.0f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_presence_armor_reduction(4), 3.0f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_presence_armor_reduction(10), 4.0f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_presence_armor_reduction(15), 4.0f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_presence_armor_reduction(20), 5.0f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_presence_armor_reduction(30), 6.0f, 1e-6f);
+
+    d2_sim_sf_apply_level(&env.heroes[0], 4);
+    float eff_armor = 25.0f / 6.0f - 3.0f;
+    CHECK_NEAR(d2_sim_effective_hero_armor(&env, 5), eff_armor, 1e-4f);
+    float exp_presence_mult = 1.0f - (0.06f * eff_armor) / (1.0f + 0.06f * eff_armor);
+    hp_before = env.heroes[5].hp;
+    d2_sim_damage_hero_ex(&env, 5, 100.0f, 1, 0, 0, 1, D2_SIM_DMG_PHYSICAL);
+    CHECK_NEAR(hp_before - env.heroes[5].hp, 100.0f * exp_presence_mult, 0.05f);
+
+    /* Aura radius boundary: 1199u applies, 1201u does not. */
+    env.heroes[5].x = 1199.0f;
+    env.heroes[5].y = 0.0f;
+    CHECK_NEAR(d2_sim_effective_hero_armor(&env, 5), eff_armor, 1e-4f);
+    env.heroes[5].x = 1201.0f;
+    env.heroes[5].y = 0.0f;
+    CHECK_NEAR(d2_sim_effective_hero_armor(&env, 5), 25.0f / 6.0f, 1e-4f);
+
+    /* Shadowraze scaling, soul bonus, stack bonus, and stacking slow. */
+    CHECK(d2_sim_sf_raze_level(1) == 1 && d2_sim_sf_raze_level(2) == 1);
+    CHECK(d2_sim_sf_raze_level(3) == 2 && d2_sim_sf_raze_level(4) == 2);
+    CHECK(d2_sim_sf_raze_level(5) == 3 && d2_sim_sf_raze_level(6) == 3);
+    CHECK(d2_sim_sf_raze_level(7) == 4 && d2_sim_sf_raze_level(30) == 4);
+    CHECK_NEAR(d2_sim_sf_raze_damage(1), 85.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_raze_damage(3), 150.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_raze_damage(5), 215.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_raze_damage(7), 280.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_raze_stack_damage(1), 20.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_raze_stack_damage(3), 40.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_raze_stack_damage(5), 60.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_raze_stack_damage(7), 80.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_raze_slow_pct(1), 0.12f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_raze_slow_pct(3), 0.15f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_raze_slow_pct(5), 0.18f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_raze_slow_pct(7), 0.21f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_soul_dmg_per_soul(1), 1.0f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_soul_dmg_per_soul(6), 1.8f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_soul_dmg_per_soul(12), 2.6f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_soul_dmg_per_soul(18), 3.4f, 1e-6f);
+    CHECK_NEAR(d2_sim_sf_soul_dmg_per_soul(30), 5.0f, 1e-6f);
+
+    init_env(&env, 7422u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_rad_hero(&env, 0.0f, 0.0f, 0.0f);
+    place_dir_hero(&env, 450.0f, 0.0f, 1u);
+    d2_sim_sf_apply_level(&env.heroes[0], 1);
+    d2_sim_sf_apply_level(&env.heroes[5], 1);
+    env.heroes[0].mp = 1000.0f;
+    env.heroes[0].max_mp = 1000.0f;
+    env.heroes[0].souls = 5;
+    env.heroes[5].max_hp = 20000.0f;
+    env.heroes[5].hp = 20000.0f;
+    env.heroes[5].raze_stacks = 0;
+    env.heroes[5].raze_stack_timer = 0.0f;
+    CHECK_NEAR(d2_sim_hero_mspeed(&env.heroes[5]), 305.0f, 1e-4f);
+
+    const float mr1 = 1.0f - 0.27f;
+    cast_and_settle(&env, D2_CMD_CAST_W, 30);
+    CHECK_NEAR(env.heroes[5].hp, 20000.0f - (85.0f + 2.0f * 5.0f) * mr1, 0.05f);
+    CHECK(env.heroes[5].raze_stacks == 1);
+    CHECK(env.heroes[5].raze_stack_timer > 5.0f && env.heroes[5].raze_stack_timer <= 6.0f);
+    CHECK_NEAR(d2_sim_hero_mspeed(&env.heroes[5]), 305.0f * (1.0f - 0.12f), 1e-3f);
+
+    env.heroes[0].cd_w = 0.0f;
+    cast_and_settle(&env, D2_CMD_CAST_W, 30);
+    CHECK_NEAR(env.heroes[5].hp, 20000.0f - ((85.0f + 10.0f) + (85.0f + 20.0f + 10.0f)) * mr1, 0.05f);
+    CHECK(env.heroes[5].raze_stacks == 2);
+    CHECK_NEAR(d2_sim_hero_mspeed(&env.heroes[5]), 305.0f * (1.0f - 0.24f), 1e-3f);
+
+    D2Hero tmp = env.heroes[5];
+    tmp.level = 7;
+    tmp.raze_stacks = 2;
+    tmp.raze_stack_timer = 6.0f;
+    CHECK_NEAR(d2_sim_hero_mspeed(&tmp), 305.0f * (1.0f - 0.42f), 1e-3f);
+
+    /* Raze stack cap (3) and 6s debuff expiry. */
+    env.heroes[5].raze_stacks = 3;
+    env.heroes[5].raze_stack_timer = 6.0f;
+    env.heroes[5].hp = 20000.0f;
+    env.heroes[0].cd_w = 0.0f;
+    cast_and_settle(&env, D2_CMD_CAST_W, 30);
+    CHECK_NEAR(env.heroes[5].hp, 20000.0f - (85.0f + 20.0f * 3.0f + 10.0f) * mr1, 0.05f);
+    CHECK(env.heroes[5].raze_stacks == 3);
+
+    /* Requiem rank thresholds, mana, cooldown, and lvl-6 gate. */
+    CHECK(d2_sim_sf_requiem_level(1) == 0 && d2_sim_sf_requiem_level(5) == 0);
+    CHECK(d2_sim_sf_requiem_level(6) == 1 && d2_sim_sf_requiem_level(12) == 2 &&
+          d2_sim_sf_requiem_level(18) == 3);
+    CHECK_NEAR(d2_sim_sf_requiem_damage(6), 80.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_requiem_damage(12), 120.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_requiem_damage(18), 160.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_requiem_mana(6), 150.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_requiem_mana(12), 175.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_requiem_mana(18), 200.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_requiem_cd(6), 120.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_requiem_cd(12), 110.0f, 1e-5f);
+    CHECK_NEAR(d2_sim_sf_requiem_cd(18), 100.0f, 1e-5f);
+
+    init_env(&env, 7423u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_rad_hero(&env, 0.0f, 0.0f, 0.0f);
+    env.heroes[0].mp = 300.0f;
+    env.heroes[0].max_mp = 300.0f;
+    step1(&env, mk_action(D2_CMD_CAST_R, 0, 0, 0), mk_action(D2_CMD_NOOP, 0, 0, 0),
+          NULL, NULL, NULL);
+    CHECK(env.heroes[0].cast_windup == 0.0f);
+    CHECK(env.heroes[0].cast_ability == 0);
+    CHECK_NEAR(env.heroes[0].mp, 300.0f, 1e-4f);
+    CHECK((m->magic & 0xFFFFu) == 0x3244u);
+}
+
 int main(void) {
     test_map_and_transfer();
     test_determinism();
@@ -1023,6 +1223,7 @@ int main(void) {
     test_items_and_runes();
     test_batches_and_5v5();
     test_obs_finiteness_and_fow_masking();
+    test_sf_742_live_parity();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

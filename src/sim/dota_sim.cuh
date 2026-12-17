@@ -2,6 +2,7 @@
 #define DOTA2_SIM_CUH
 
 #include "dota2.h"
+#include "dota2_vdf_gen.h"
 #include <math.h>
 #include <stdint.h>
 
@@ -76,6 +77,236 @@ DOTA_HD float d2_sim_rotate_toward(float *yaw, float target, float max_step) {
     else if (d < -max_step) d = -max_step;
     *yaw = d2_sim_wrap_pi(*yaw + d);
     return d2_sim_wrap_pi(target - *yaw);
+}
+
+/* ---------------- Shadow Fiend exact Patch 7.42 live-parity rules ---------------- */
+
+#define D2_SIM_DMG_PHYSICAL 0
+#define D2_SIM_DMG_MAGICAL  1
+#define D2_SF_PRESENCE_RADIUS 1200.0f
+
+DOTA_HD int d2_sim_sf_clamp_level(int lvl) {
+    if (lvl < 1) return 1;
+    if (lvl > 30) return 30;
+    return lvl;
+}
+
+/* Live 7.42 attribute bonus: +2 to all attributes at levels 15,16,17,19,20,21,22. */
+DOTA_HD int d2_sim_sf_attr_bonus(int lvl) {
+    int b = 0;
+    if (lvl >= 15) b += 2;
+    if (lvl >= 16) b += 2;
+    if (lvl >= 17) b += 2;
+    if (lvl >= 19) b += 2;
+    if (lvl >= 20) b += 2;
+    if (lvl >= 21) b += 2;
+    if (lvl >= 22) b += 2;
+    return b;
+}
+
+/* Live client accumulates per-level gains in fp32; keeping that exact order
+ * reproduces its floor() outcomes for derived HP/MP/damage (e.g. lvl 6 AGI
+ * lands at 42.999996, so base damage is 61 rather than 62). */
+DOTA_HD float d2_sim_sf_accum_attr(float base, float gain, int lvl) {
+    float v = base;
+    for (int l = 1; l < lvl; ++l) v += gain;
+    return v + (float)d2_sim_sf_attr_bonus(lvl);
+}
+
+DOTA_HD float d2_sim_sf_str(int lvl) {
+    return d2_sim_sf_accum_attr(D2_SF_BASE_STR, D2_SF_STR_GAIN,
+                                d2_sim_sf_clamp_level(lvl));
+}
+
+DOTA_HD float d2_sim_sf_agi(int lvl) {
+    return d2_sim_sf_accum_attr(D2_SF_BASE_AGI, D2_SF_AGI_GAIN,
+                                d2_sim_sf_clamp_level(lvl));
+}
+
+DOTA_HD float d2_sim_sf_int(int lvl) {
+    return d2_sim_sf_accum_attr(D2_SF_BASE_INT, D2_SF_INT_GAIN,
+                                d2_sim_sf_clamp_level(lvl));
+}
+
+DOTA_HD float d2_sim_sf_max_hp(int lvl) {
+    return D2_SF_BASE_HP + 20.0f * floorf(d2_sim_sf_str(lvl));
+}
+
+DOTA_HD float d2_sim_sf_hp_regen(int lvl) {
+    return D2_SF_BASE_HP_REGEN + 0.1f * d2_sim_sf_str(lvl);
+}
+
+DOTA_HD float d2_sim_sf_max_mp(int lvl) {
+    return D2_SF_BASE_MP + 12.0f * floorf(d2_sim_sf_int(lvl));
+}
+
+DOTA_HD float d2_sim_sf_mp_regen(int lvl) {
+    return D2_SF_BASE_MANA_REGEN + 0.05f * d2_sim_sf_int(lvl);
+}
+
+DOTA_HD float d2_sim_sf_armor(int lvl) {
+    return d2_sim_sf_agi(lvl) / 6.0f;
+}
+
+DOTA_HD float d2_sim_sf_magic_resist(int lvl) {
+    return 0.25f + 0.00125f * d2_sim_sf_int(lvl);
+}
+
+DOTA_HD float d2_sim_hero_magic_resist(const D2Hero *h) {
+    return d2_sim_sf_magic_resist(h->level);
+}
+
+DOTA_HD float d2_sim_sf_attack_speed(int lvl) {
+    return 100.0f + d2_sim_sf_agi(lvl);
+}
+
+DOTA_HD float d2_sim_sf_attack_interval(int lvl) {
+    return D2_SF_BAT / (d2_sim_sf_attack_speed(lvl) / 100.0f);
+}
+
+DOTA_HD float d2_sim_hero_attack_interval(const D2Hero *h) {
+    return d2_sim_sf_attack_interval(h->level);
+}
+
+DOTA_HD float d2_sim_sf_base_dmg(int lvl) {
+    return 19.0f + floorf(d2_sim_sf_agi(lvl));
+}
+
+DOTA_HD float d2_sim_sf_soul_dmg_per_soul(int lvl) {
+    int l = d2_sim_sf_clamp_level(lvl);
+    return D2_SF_NECRO_SOUL_DMG_BASE +
+           D2_SF_NECRO_SOUL_DMG_PER6 * (float)(l / 6);
+}
+
+DOTA_HD int d2_sim_sf_raze_level(int lvl) {
+    if (lvl <= 2) return 1;
+    if (lvl <= 4) return 2;
+    if (lvl <= 6) return 3;
+    return 4;
+}
+
+DOTA_HD float d2_sim_sf_raze_damage(int lvl) {
+    int r = d2_sim_sf_raze_level(lvl);
+    if (r == 1) return 85.0f;   /* D2_SF_RAZE_DAMAGE[0] */
+    if (r == 2) return 150.0f;  /* D2_SF_RAZE_DAMAGE[1] */
+    if (r == 3) return 215.0f;  /* D2_SF_RAZE_DAMAGE[2] */
+    return 280.0f;              /* D2_SF_RAZE_DAMAGE[3] */
+}
+
+DOTA_HD float d2_sim_sf_raze_stack_damage(int lvl) {
+    int r = d2_sim_sf_raze_level(lvl);
+    if (r == 1) return 20.0f;   /* D2_SF_RAZE_STACK_DAMAGE[0] */
+    if (r == 2) return 40.0f;   /* D2_SF_RAZE_STACK_DAMAGE[1] */
+    if (r == 3) return 60.0f;   /* D2_SF_RAZE_STACK_DAMAGE[2] */
+    return 80.0f;               /* D2_SF_RAZE_STACK_DAMAGE[3] */
+}
+
+DOTA_HD float d2_sim_sf_raze_slow_pct(int lvl) {
+    int r = d2_sim_sf_raze_level(lvl);
+    if (r == 1) return 0.12f;
+    if (r == 2) return 0.15f;
+    if (r == 3) return 0.18f;
+    return 0.21f;
+}
+
+DOTA_HD int d2_sim_sf_presence_level(int lvl) {
+    if (lvl < 4) return 0;
+    int r = 1 + (lvl - 4) / 6;
+    if (r > 4) r = 4;
+    return r;
+}
+
+/* Presence of the Dark Lord: -3/-4/-5/-6 enemy armor aura in 1200 radius. */
+DOTA_HD float d2_sim_sf_presence_armor_reduction(int lvl) {
+    int r = d2_sim_sf_presence_level(lvl);
+    if (r <= 0) return 0.0f;
+    if (r == 1) return 3.0f;
+    if (r == 2) return 4.0f;
+    if (r == 3) return 5.0f;
+    return 6.0f;
+}
+
+DOTA_HD int d2_sim_sf_requiem_level(int lvl) {
+    if (lvl >= 18) return 3;
+    if (lvl >= 12) return 2;
+    if (lvl >= 6) return 1;
+    return 0;
+}
+
+DOTA_HD float d2_sim_sf_requiem_damage(int lvl) {
+    int r = d2_sim_sf_requiem_level(lvl);
+    if (r == 1) return 80.0f;   /* D2_SF_REQUIEM_DAMAGE[0] */
+    if (r == 2) return 120.0f;  /* D2_SF_REQUIEM_DAMAGE[1] */
+    if (r == 3) return 160.0f;  /* D2_SF_REQUIEM_DAMAGE[2] */
+    return 0.0f;
+}
+
+DOTA_HD float d2_sim_sf_requiem_mana(int lvl) {
+    int r = d2_sim_sf_requiem_level(lvl);
+    if (r == 1) return 150.0f;  /* D2_SF_REQUIEM_MANA[0] */
+    if (r == 2) return 175.0f;  /* D2_SF_REQUIEM_MANA[1] */
+    if (r == 3) return 200.0f;  /* D2_SF_REQUIEM_MANA[2] */
+    return 150.0f;
+}
+
+DOTA_HD float d2_sim_sf_requiem_cd(int lvl) {
+    int r = d2_sim_sf_requiem_level(lvl);
+    if (r == 1) return 120.0f;  /* D2_SF_REQUIEM_CD[0] */
+    if (r == 2) return 110.0f;  /* D2_SF_REQUIEM_CD[1] */
+    if (r == 3) return 100.0f;  /* D2_SF_REQUIEM_CD[2] */
+    return 120.0f;
+}
+
+DOTA_HD float d2_sim_armor_multiplier(float armor) {
+    return 1.0f - (0.06f * armor) / (1.0f + 0.06f * d2_sim_absf(armor));
+}
+
+DOTA_HD float d2_sim_magic_multiplier(const D2Hero *h) {
+    return 1.0f - d2_sim_hero_magic_resist(h);
+}
+
+/* Synchronize stored derived stats with the hero's level and grant any
+ * max HP/MP increase to the current pools on level-up. */
+DOTA_HD void d2_sim_sf_apply_level(D2Hero *h, int lvl) {
+    float old_max_hp = h->max_hp;
+    float old_max_mp = h->max_mp;
+    int l = d2_sim_sf_clamp_level(lvl);
+    h->level = l;
+    h->max_hp = d2_sim_sf_max_hp(l);
+    h->max_mp = d2_sim_sf_max_mp(l);
+    h->armor = d2_sim_sf_armor(l);
+    h->base_dmg = d2_sim_sf_base_dmg(l);
+    h->attack_range = D2_SF_ATTACK_RANGE;
+    if (old_max_hp > 0.0f) h->hp += h->max_hp - old_max_hp;
+    else h->hp = h->max_hp;
+    if (old_max_mp > 0.0f) h->mp += h->max_mp - old_max_mp;
+    else h->mp = h->max_mp;
+    if (h->hp < 0.0f) h->hp = 0.0f;
+    if (h->hp > h->max_hp) h->hp = h->max_hp;
+    if (h->mp < 0.0f) h->mp = 0.0f;
+    if (h->mp > h->max_mp) h->mp = h->max_mp;
+}
+
+DOTA_HD float d2_sim_presence_armor_aura(const D2EnvState *env, int team,
+                                         float x, float y) {
+    if (!env) return 0.0f;
+    float best = 0.0f;
+    float r2 = D2_SF_PRESENCE_RADIUS * D2_SF_PRESENCE_RADIUS;
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        const D2Hero *eh = &env->heroes[i];
+        if (eh->max_hp <= 0.0f || !eh->alive || (int)eh->team == team) continue;
+        float red = d2_sim_sf_presence_armor_reduction(eh->level);
+        if (red <= 0.0f) continue;
+        float dx = eh->x - x;
+        float dy = eh->y - y;
+        if (dx * dx + dy * dy <= r2 && red > best) best = red;
+    }
+    return best;
+}
+
+DOTA_HD float d2_sim_effective_hero_armor(const D2EnvState *env, int target_slot) {
+    const D2Hero *t = &env->heroes[target_slot];
+    return t->armor - d2_sim_presence_armor_aura(env, (int)t->team, t->x, t->y);
 }
 
 DOTA_HD int d2_sim_agents_per_env(int mode) {
@@ -302,7 +533,13 @@ DOTA_HD void d2_sim_add_reward(D2EnvState *env, int team, float value) {
 }
 
 DOTA_HD float d2_sim_hero_mspeed(const D2Hero *h) {
-    return h->move_speed;
+    float ms = h->move_speed;
+    if (h->raze_stacks > 0 && h->raze_stack_timer > 0.0f) {
+        float slow = d2_sim_sf_raze_slow_pct(h->level) * (float)h->raze_stacks;
+        if (slow > 0.95f) slow = 0.95f;
+        ms *= (1.0f - slow);
+    }
+    return ms;
 }
 
 DOTA_HD void d2_sim_add_xp(D2Hero *h, float xp_add) {
@@ -312,14 +549,7 @@ DOTA_HD void d2_sim_add_xp(D2Hero *h, float xp_add) {
         float need = 120.0f * (float)h->level;
         if (h->xp < need) break;
         h->xp -= need;
-        h->level += 1;
-        h->max_hp += 80.0f;
-        h->hp += 80.0f;
-        if (h->hp > h->max_hp) h->hp = h->max_hp;
-        h->max_mp += 25.0f;
-        h->mp += 25.0f;
-        if (h->mp > h->max_mp) h->mp = h->max_mp;
-        h->base_dmg += 3.0f;
+        d2_sim_sf_apply_level(h, h->level + 1);
     }
 }
 
@@ -327,8 +557,10 @@ DOTA_HD void d2_sim_damage_tower(D2EnvState *env, int tower_idx, float dmg, int 
     if (tower_idx < 0 || tower_idx >= env->num_towers) return;
     D2Tower *t = &env->towers[tower_idx];
     if (!t->alive || dmg <= 0.0f) return;
-    float actual = dmg < t->hp ? dmg : t->hp;
-    t->hp -= dmg;
+    float final_dmg = dmg * d2_sim_armor_multiplier(t->armor);
+    if (final_dmg <= 0.0f) return;
+    float actual = final_dmg < t->hp ? final_dmg : t->hp;
+    t->hp -= final_dmg;
     if (t->hp < 0.0f) t->hp = 0.0f;
     d2_sim_add_reward(env, src_team, actual * 0.001f);
     if (t->hp <= 0.0f) {
@@ -338,23 +570,31 @@ DOTA_HD void d2_sim_damage_tower(D2EnvState *env, int tower_idx, float dmg, int 
     }
 }
 
-DOTA_HD void d2_sim_damage_hero(D2EnvState *env, int target_slot, float dmg,
-                                int src_kind, int src_idx, int src_team, int is_hero_dmg) {
+DOTA_HD void d2_sim_damage_hero_ex(D2EnvState *env, int target_slot, float dmg,
+                                   int src_kind, int src_idx, int src_team,
+                                   int is_hero_dmg, int dmg_type) {
     if (target_slot < 0 || target_slot >= D2_MAX_HEROES) return;
     D2Hero *t = &env->heroes[target_slot];
     if (t->max_hp <= 0.0f || !t->alive || dmg <= 0.0f) return;
-    float actual = dmg < t->hp ? dmg : t->hp;
+    float final_dmg = dmg;
+    if (dmg_type == D2_SIM_DMG_PHYSICAL) {
+        final_dmg = dmg * d2_sim_armor_multiplier(d2_sim_effective_hero_armor(env, target_slot));
+    } else if (dmg_type == D2_SIM_DMG_MAGICAL) {
+        final_dmg = dmg * d2_sim_magic_multiplier(t);
+    }
+    if (final_dmg <= 0.0f) return;
+    float actual = final_dmg < t->hp ? final_dmg : t->hp;
     if (is_hero_dmg && src_team != (int)t->team) {
         d2_sim_add_reward(env, src_team, actual * 0.0005f);
     }
-    t->hp -= dmg;
+    t->hp -= final_dmg;
     if (t->hp < 0.0f) t->hp = 0.0f;
     if (src_team != (int)t->team) t->salve_timer = 0.0f;
     if (t->hp <= 0.0f) {
         t->alive = 0u;
         t->deaths += 1;
         t->respawn_timer = 6.0f + 2.0f * (float)t->level;
-        t->souls /= 2;
+        t->souls = (t->souls * 7) / 10; /* release 30% on death */
         t->moving = 0u;
         t->attack_windup = 0.0f;
         t->attack_target_kind = 0;
@@ -371,19 +611,38 @@ DOTA_HD void d2_sim_damage_hero(D2EnvState *env, int target_slot, float dmg,
             if (killer->max_hp > 0.0f && killer->team != t->team) {
                 killer->kills += 1;
                 killer->gold += 150.0f;
+                if (killer->souls < D2_SF_NECRO_MAX_SOULS) {
+                    killer->souls += D2_SF_NECRO_HERO_KILL_SOULS;
+                    if (killer->souls > D2_SF_NECRO_MAX_SOULS) {
+                        killer->souls = D2_SF_NECRO_MAX_SOULS;
+                    }
+                }
                 d2_sim_add_xp(killer, 100.0f);
             }
         }
     }
 }
 
-DOTA_HD void d2_sim_damage_creep(D2EnvState *env, int ci, float dmg,
-                                 int src_kind, int src_idx, int src_team, int is_deny) {
+DOTA_HD void d2_sim_damage_hero(D2EnvState *env, int target_slot, float dmg,
+                                int src_kind, int src_idx, int src_team, int is_hero_dmg) {
+    d2_sim_damage_hero_ex(env, target_slot, dmg, src_kind, src_idx, src_team,
+                          is_hero_dmg, D2_SIM_DMG_PHYSICAL);
+}
+
+DOTA_HD void d2_sim_damage_creep_ex(D2EnvState *env, int ci, float dmg,
+                                    int src_kind, int src_idx, int src_team,
+                                    int is_deny, int dmg_type) {
     (void)src_team;
     if (ci < 0 || ci >= D2_MAX_CREEPS) return;
     D2Creep *c = &env->creeps[ci];
     if (!c->alive || dmg <= 0.0f) return;
-    c->hp -= dmg;
+    float final_dmg = dmg;
+    if (dmg_type == D2_SIM_DMG_PHYSICAL) {
+        float armor = c->armor - d2_sim_presence_armor_aura(env, (int)c->team, c->x, c->y);
+        final_dmg = dmg * d2_sim_armor_multiplier(armor);
+    }
+    if (final_dmg <= 0.0f) return;
+    c->hp -= final_dmg;
     if (c->hp > 0.0f) return;
     c->hp = 0.0f;
     c->alive = 0u;
@@ -400,11 +659,11 @@ DOTA_HD void d2_sim_damage_creep(D2EnvState *env, int ci, float dmg,
         if (kh->max_hp > 0.0f) {
             if (is_deny && (int)kh->team == creep_team) {
                 kh->denies += 1;
-                if (kh->souls < 20) kh->souls += 1;
+                if (kh->souls < D2_SF_NECRO_MAX_SOULS) kh->souls += D2_SF_NECRO_CREEP_SOULS;
                 d2_sim_add_reward(env, (int)kh->team, 0.06f);
             } else if (!is_deny && (int)kh->team == enemy_team) {
                 kh->cs += 1;
-                if (kh->souls < 20) kh->souls += 1;
+                if (kh->souls < D2_SF_NECRO_MAX_SOULS) kh->souls += D2_SF_NECRO_CREEP_SOULS;
                 kh->gold += c->is_ranged ? 45.0f : 40.0f;
                 d2_sim_add_reward(env, (int)kh->team, 0.08f);
             }
@@ -421,6 +680,12 @@ DOTA_HD void d2_sim_damage_creep(D2EnvState *env, int ci, float dmg,
             d2_sim_add_xp(h, add);
         }
     }
+}
+
+DOTA_HD void d2_sim_damage_creep(D2EnvState *env, int ci, float dmg,
+                                 int src_kind, int src_idx, int src_team, int is_deny) {
+    d2_sim_damage_creep_ex(env, ci, dmg, src_kind, src_idx, src_team,
+                           is_deny, D2_SIM_DMG_PHYSICAL);
 }
 
 /* ---------------- Setup / Reset ---------------- */
@@ -448,14 +713,7 @@ DOTA_HD void d2_sim_setup_hero(D2Hero *h, int slot, int mode, const D2MapData *m
     h->y = y;
     h->z = d2_sim_map_z(map, x, y);
     h->yaw = (team == 0) ? (0.25f * D2_SIM_PI) : (-0.75f * D2_SIM_PI);
-    h->max_hp = 560.0f;
-    h->hp = 560.0f;
-    h->max_mp = 320.0f;
-    h->mp = 320.0f;
-    h->move_speed = 315.0f;
-    h->base_dmg = 42.0f;
-    h->armor = 1.0f;
-    h->attack_range = 500.0f;
+    h->move_speed = D2_SF_MOVE_SPEED;
     h->attack_cd = 0.0f;
     h->attack_windup = 0.0f;
     h->attack_target_kind = 0;
@@ -470,6 +728,7 @@ DOTA_HD void d2_sim_setup_hero(D2Hero *h, int slot, int mode, const D2MapData *m
     h->raze_stacks = 0;
     h->souls = 0;
     h->level = 1;
+    d2_sim_sf_apply_level(h, 1);
     h->xp = 0.0f;
     h->gold = 600.0f;
     h->cs = 0;
@@ -496,6 +755,7 @@ DOTA_HD void d2_sim_respawn_hero(D2EnvState *env, const D2MapData *map, int slot
     h->x = fx;
     h->y = fy;
     h->z = d2_sim_map_z(map, fx, fy);
+    d2_sim_sf_apply_level(h, h->level);
     h->hp = h->max_hp;
     h->mp = h->max_mp;
     h->alive = 1u;
@@ -707,17 +967,21 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
         if (h->cast_windup > 0.0f) return;
         float cost;
         float cd;
-        if (ab == 1) { cost = 75.0f; cd = h->cd_q; }
-        else if (ab == 2) { cost = 75.0f; cd = h->cd_w; }
-        else if (ab == 3) { cost = 75.0f; cd = h->cd_e; }
-        else { cost = 150.0f; cd = h->cd_r; }
+        if (ab == 1) { cost = D2_SF_RAZE_MANA; cd = h->cd_q; }
+        else if (ab == 2) { cost = D2_SF_RAZE_MANA; cd = h->cd_w; }
+        else if (ab == 3) { cost = D2_SF_RAZE_MANA; cd = h->cd_e; }
+        else {
+            if (d2_sim_sf_requiem_level(h->level) <= 0) return;
+            cost = d2_sim_sf_requiem_mana(h->level);
+            cd = h->cd_r;
+        }
         if (cd > 0.0f || h->mp < cost) return;
         h->attack_windup = 0.0f;
         h->attack_target_kind = 0;
         h->attack_target_idx = -1;
         h->moving = 0u;
         h->cast_ability = ab;
-        h->cast_windup = (ab == 4) ? 1.67f : 0.55f;
+        h->cast_windup = (ab == 4) ? D2_SF_REQUIEM_CAST_POINT : 0.55f;
         return;
     }
 
@@ -839,17 +1103,25 @@ DOTA_HD void d2_sim_launch_hero_attack(D2EnvState *env, const D2MapData *map, in
         h->attack_target_idx = -1;
         return;
     }
-    float dmg = h->base_dmg + 2.0f * (float)h->souls;
+    /* 7.42 attack roll: 16..22 + floor(AGI) + Necromastery bonus per soul. */
+    int roll = (int)(d2_sim_rand01(&env->rng_state) * 7.0f);
+    if (roll < 0) roll = 0;
+    if (roll > 6) roll = 6;
+    float dmg = D2_SF_BASE_DMG_MIN + (float)roll +
+                floorf(d2_sim_sf_agi(h->level)) +
+                d2_sim_sf_soul_dmg_per_soul(h->level) * (float)h->souls;
     int miss = 0;
     if (h->z < tz - 0.5f) {
         if (d2_sim_rand01(&env->rng_state) < 0.25f) miss = 1;
     }
     float ox = h->x + cosf(h->yaw) * 24.0f;
     float oy = h->y + sinf(h->yaw) * 24.0f;
-    d2_sim_spawn_projectile(env, ox, oy, 1200.0f, dmg, 1, slot, kind, idx,
+    d2_sim_spawn_projectile(env, ox, oy, D2_SF_PROJECTILE_SPEED, dmg, 1, slot, kind, idx,
                             (int)h->team, is_deny, miss);
-    /* Full attack cycle = BAT 1.7 s including the 0.5 s attack point. */
-    h->attack_cd = 1.7f - 0.5f;
+    /* Full attack cycle = BAT / (AS/100), including the 0.5 s attack point. */
+    float interval = d2_sim_sf_attack_interval(h->level);
+    h->attack_cd = interval - D2_SF_ATTACK_POINT;
+    if (h->attack_cd < 0.0f) h->attack_cd = 0.0f;
 }
 
 DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot) {
@@ -858,11 +1130,11 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
     int ab = h->cast_ability;
     h->cast_ability = 0;
     if (ab >= 1 && ab <= 3) {
-        if (h->mp < 75.0f) return;
-        h->mp -= 75.0f;
-        if (ab == 1) h->cd_q = 9.0f;
-        else if (ab == 2) h->cd_w = 9.0f;
-        else h->cd_e = 9.0f;
+        if (h->mp < D2_SF_RAZE_MANA) return;
+        h->mp -= D2_SF_RAZE_MANA;
+        if (ab == 1) h->cd_q = D2_SF_RAZE_CD;
+        else if (ab == 2) h->cd_w = D2_SF_RAZE_CD;
+        else h->cd_e = D2_SF_RAZE_CD;
         float dist = (ab == 1) ? 200.0f : ((ab == 2) ? 450.0f : 700.0f);
         float ex = h->x + cosf(h->yaw) * dist;
         float ey = h->y + sinf(h->yaw) * dist;
@@ -871,20 +1143,23 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
         env->raze_fx_y[fx] = ey;
         env->raze_fx_timer[fx] = 0.5f;
 
-        int sp = d2_sim_clampi(h->level, 1, 4);
-        float base_dmg = 90.0f + 70.0f * (float)(sp - 1);      /* 90/160/230/300 */
-        float stack_bonus = 50.0f + 10.0f * (float)(sp - 1);   /* 50/60/70/80 */
+        float base_dmg = d2_sim_sf_raze_damage(h->level);
+        float stack_bonus = d2_sim_sf_raze_stack_damage(h->level);
+        float soul_bonus = D2_SF_RAZE_SOUL_DMG * (float)h->souls;
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *t = &env->heroes[i];
             if (t->max_hp <= 0.0f || !t->alive || t->team == h->team) continue;
             float dx = t->x - ex;
             float dy = t->y - ey;
             if (dx * dx + dy * dy <= 250.0f * 250.0f) {
-                float dmg = base_dmg + stack_bonus * (float)t->raze_stacks;
+                float dmg = base_dmg + stack_bonus * (float)t->raze_stacks + soul_bonus;
                 t->raze_stacks += 1;
-                if (t->raze_stacks > 16) t->raze_stacks = 16;
-                t->raze_stack_timer = 7.0f;
-                d2_sim_damage_hero(env, i, dmg, 1, slot, (int)h->team, 1);
+                if (t->raze_stacks > D2_SF_RAZE_MAX_STACKS) {
+                    t->raze_stacks = D2_SF_RAZE_MAX_STACKS;
+                }
+                t->raze_stack_timer = D2_SF_RAZE_STACK_DURATION;
+                d2_sim_damage_hero_ex(env, i, dmg, 1, slot, (int)h->team, 1,
+                                      D2_SIM_DMG_MAGICAL);
             }
         }
         for (int i = 0; i < D2_MAX_CREEPS; ++i) {
@@ -893,23 +1168,26 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
             float dx = c->x - ex;
             float dy = c->y - ey;
             if (dx * dx + dy * dy <= 250.0f * 250.0f) {
-                d2_sim_damage_creep(env, i, base_dmg, 1, slot, (int)h->team, 0);
+                d2_sim_damage_creep_ex(env, i, base_dmg + soul_bonus, 1, slot,
+                                       (int)h->team, 0, D2_SIM_DMG_MAGICAL);
             }
         }
     } else if (ab == 4) {
-        if (h->mp < 150.0f) return;
-        h->mp -= 150.0f;
-        h->cd_r = 120.0f;
-        int sp = d2_sim_clampi(h->level, 1, 3);
+        if (d2_sim_sf_requiem_level(h->level) <= 0) return;
+        float cost = d2_sim_sf_requiem_mana(h->level);
+        if (h->mp < cost) return;
+        h->mp -= cost;
+        h->cd_r = d2_sim_sf_requiem_cd(h->level);
         int lines = 1 + h->souls;
-        float total = (float)lines * (40.0f + 10.0f * (float)sp);
+        float total = (float)lines * d2_sim_sf_requiem_damage(h->level);
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *t = &env->heroes[i];
             if (t->max_hp <= 0.0f || !t->alive || t->team == h->team) continue;
             float dx = t->x - h->x;
             float dy = t->y - h->y;
             if (dx * dx + dy * dy <= 1500.0f * 1500.0f) {
-                d2_sim_damage_hero(env, i, total, 1, slot, (int)h->team, 1);
+                d2_sim_damage_hero_ex(env, i, total, 1, slot, (int)h->team, 1,
+                                      D2_SIM_DMG_MAGICAL);
             }
         }
         for (int i = 0; i < D2_MAX_CREEPS; ++i) {
@@ -918,7 +1196,8 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
             float dx = c->x - h->x;
             float dy = c->y - h->y;
             if (dx * dx + dy * dy <= 1500.0f * 1500.0f) {
-                d2_sim_damage_creep(env, i, total, 1, slot, (int)h->team, 0);
+                d2_sim_damage_creep_ex(env, i, total, 1, slot, (int)h->team, 0,
+                                       D2_SIM_DMG_MAGICAL);
             }
         }
     }
@@ -1020,7 +1299,7 @@ DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int s
         if (dist <= h->attack_range) {
             float rem = d2_sim_rotate_toward(&h->yaw, desired, max_turn);
             if (d2_sim_absf(rem) <= 0.35f && h->attack_cd <= 0.0f) {
-                h->attack_windup = 0.5f;
+                h->attack_windup = D2_SF_ATTACK_POINT;
             }
         } else {
             float rem = d2_sim_rotate_toward(&h->yaw, desired, max_turn);
@@ -1511,7 +1790,7 @@ DOTA_HD void d2_sim_build_obs(const D2EnvState *env, const D2MapData *map, float
         o[4] = (h->max_hp > 0.0f) ? (h->hp / h->max_hp) : 0.0f;
         o[5] = (h->max_mp > 0.0f) ? (h->mp / h->max_mp) : 0.0f;
         o[6] = d2_sim_hero_mspeed(h) * (1.0f / 400.0f);
-        o[7] = (h->base_dmg + 2.0f * (float)h->souls) * (1.0f / 100.0f);
+        o[7] = (h->base_dmg + d2_sim_sf_soul_dmg_per_soul(h->level) * (float)h->souls) * (1.0f / 100.0f);
         o[8] = h->armor * (1.0f / 20.0f);
         o[9] = h->attack_range * (1.0f / 1000.0f);
         o[10] = h->attack_cd * 0.5f;
@@ -1552,7 +1831,7 @@ DOTA_HD void d2_sim_build_obs(const D2EnvState *env, const D2MapData *map, float
             eo[4] = (eh->max_hp > 0.0f) ? (eh->hp / eh->max_hp) : 0.0f;
             eo[5] = (eh->max_mp > 0.0f) ? (eh->mp / eh->max_mp) : 0.0f;
             eo[6] = eh->yaw * (1.0f / D2_SIM_PI);
-            eo[7] = (eh->base_dmg + 2.0f * (float)eh->souls) * (1.0f / 100.0f);
+            eo[7] = (eh->base_dmg + d2_sim_sf_soul_dmg_per_soul(eh->level) * (float)eh->souls) * (1.0f / 100.0f);
             eo[8] = eh->armor * (1.0f / 20.0f);
             eo[9] = eh->attack_range * (1.0f / 1000.0f);
             eo[10] = eh->attack_cd * 0.5f;
