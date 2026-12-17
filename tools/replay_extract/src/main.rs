@@ -151,6 +151,13 @@ pub struct CombatLogRecord {
     pub _pad: u16,
 }
 
+#[derive(Clone, Debug)]
+struct ActiveSpeedMod {
+    name: String,
+    add_time: f32,
+    level: u8,
+}
+
 const _: () = assert!(std::mem::size_of::<HeroTick>() == 112);
 const _: () = assert!(std::mem::size_of::<BuildingState>() == 12);
 const _: () = assert!(std::mem::size_of::<RoshanState>() == 20);
@@ -565,6 +572,7 @@ struct ReplayExtract {
 
     // Time tracking
     game_start_time: f32,
+    cur_game_time: f32,
     current_tick_in_window: bool,
 
     // Captured raw replay snapshots (+ expanded-window lookahead snapshots used
@@ -592,6 +600,7 @@ struct ReplayExtract {
     combat_log_target_slot: u32,
     sample_raw_orders: Vec<RawOrderSample>,
     building_cache: HashMap<usize, Option<(u8, usize)>>,
+    active_speed_mods: [Vec<ActiveSpeedMod>; NUM_HEROES],
 }
 
 impl Default for ReplayExtract {
@@ -606,6 +615,7 @@ impl Default for ReplayExtract {
             hero_ent_to_slot: HashMap::new(),
             hero_name_to_slot: HashMap::new(),
             game_start_time: 0.0,
+            cur_game_time: 0.0,
             current_tick_in_window: false,
             snapshots: Vec::with_capacity(9000),
             ticks: Vec::new(),
@@ -628,6 +638,7 @@ impl Default for ReplayExtract {
             combat_log_target_slot: 0,
             sample_raw_orders: Vec::new(),
             building_cache: HashMap::with_capacity(32),
+            active_speed_mods: Default::default(),
         }
     }
 }
@@ -682,6 +693,307 @@ impl ReplayExtract {
                 }
             }
         }
+    }
+
+    fn is_tracked_speed_mod(name: &str) -> bool {
+        matches!(
+            name,
+            "modifier_smoke_of_deceit"
+                | "modifier_path_movespeed"
+                | "modifier_bounty_hunter_wind_walk"
+                | "modifier_windrunner_windrun"
+                | "modifier_windrunner_tailwind_counter"
+                | "modifier_queenofpain_shadow_strike"
+                | "modifier_sand_king_scorpion_strike_slow"
+                | "modifier_techies_sticky_bomb_slow"
+                | "modifier_techies_sticky_bomb_slow_secondary"
+                | "modifier_techies_sticky_bomb_secondary"
+                | "modifier_item_blood_grenade_debuff"
+                | "modifier_eimermole_miners_slam_slow"
+                | "modifier_windrunner_powershot_slow"
+                | "modifier_item_phase_boots_active"
+                | "modifier_bristleback_bristleback_active"
+        )
+    }
+
+    fn hero_ability_level_by_suffix(
+        &self,
+        ctx: &Context,
+        slot: usize,
+        suffix: &str,
+    ) -> u8 {
+        let Some(he) = self.hero_ent_idx[slot] else {
+            return 1;
+        };
+        let Ok(hero) = ctx.entities().get_by_index(he as usize) else {
+            return 1;
+        };
+        let suffix_norm: String = suffix
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let mut best_level = 0u8;
+        let mut class_fallback = 0u8;
+        for ab_i in 0..16usize {
+            let ah = eq_u32(&hero, &format!("m_vecAbilities.{:04}", ab_i))
+                .or_else(|| eq_u32(&hero, &format!("m_hAbilities.{:04}", ab_i)));
+            let Some(ah) = ah else { continue };
+            if ah == u32::MAX || ah == 16_777_215 || (ah & 0x3FFF) == 0 {
+                continue;
+            }
+            let Ok(ab_e) = ctx.entities().get_by_index((ah & 0x3FFF) as usize) else {
+                continue;
+            };
+            let lvl = eq_i32(&ab_e, "m_iLevel").unwrap_or(0).clamp(0, 4) as u8;
+            if lvl == 0 {
+                continue;
+            }
+            let nm = resolve_entity_name(ctx, &ab_e).to_ascii_lowercase();
+            if nm == suffix || nm.ends_with(suffix) {
+                best_level = best_level.max(lvl);
+                continue;
+            }
+            if class_fallback == 0 {
+                let cls_norm: String = ab_e
+                    .class()
+                    .name()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if !suffix_norm.is_empty() && cls_norm.contains(&suffix_norm) {
+                    class_fallback = lvl;
+                }
+            }
+        }
+        if best_level > 0 {
+            best_level
+        } else if class_fallback > 0 {
+            class_fallback
+        } else {
+            1
+        }
+    }
+
+    fn apply_speed_mod_event(
+        &mut self,
+        ctx: &Context,
+        cl_type: u8,
+        slot: usize,
+        inflictor_name: &str,
+    ) {
+        if cl_type == 5 {
+            self.active_speed_mods[slot].clear();
+            return;
+        }
+        if !Self::is_tracked_speed_mod(inflictor_name) {
+            // Death / respawn can also clear unknown modifiers; tracked set is enough here.
+            return;
+        }
+        if cl_type == 3 {
+            let level = match inflictor_name {
+                "modifier_bounty_hunter_wind_walk" => {
+                    self.hero_ability_level_by_suffix(ctx, slot, "bounty_hunter_wind_walk")
+                }
+                "modifier_queenofpain_shadow_strike" => {
+                    self.hero_ability_level_by_suffix(ctx, slot, "queenofpain_shadow_strike")
+                }
+                "modifier_sand_king_scorpion_strike_slow" => {
+                    self.hero_ability_level_by_suffix(ctx, slot, "sandking_scorpion_strike")
+                }
+                "modifier_techies_sticky_bomb_slow"
+                | "modifier_techies_sticky_bomb_slow_secondary"
+                | "modifier_techies_sticky_bomb_secondary" => {
+                    self.hero_ability_level_by_suffix(ctx, slot, "techies_sticky_bomb")
+                }
+                "modifier_windrunner_powershot_slow" => {
+                    self.hero_ability_level_by_suffix(ctx, slot, "windrunner_powershot")
+                }
+                _ => 1,
+            };
+            let add_time = self.cur_game_time;
+            if inflictor_name == "modifier_windrunner_tailwind_counter" {
+                self.active_speed_mods[slot].push(ActiveSpeedMod {
+                    name: inflictor_name.to_string(),
+                    add_time,
+                    level,
+                });
+            } else if let Some(m) = self.active_speed_mods[slot]
+                .iter_mut()
+                .find(|m| m.name == inflictor_name)
+            {
+                m.add_time = add_time;
+                m.level = level;
+            } else {
+                self.active_speed_mods[slot].push(ActiveSpeedMod {
+                    name: inflictor_name.to_string(),
+                    add_time,
+                    level,
+                });
+            }
+        } else if cl_type == 4 {
+            if let Some(pos) = self.active_speed_mods[slot]
+                .iter()
+                .position(|m| m.name == inflictor_name)
+            {
+                self.active_speed_mods[slot].remove(pos);
+            }
+        }
+    }
+
+    fn hero_item_speed_bonuses(
+        &self,
+        ctx: &Context,
+        hero: &Entity,
+        melee: bool,
+    ) -> (f32, f32) {
+        let mut boots_flat = 0.0f32;
+        let mut other_flat = 0.0f32;
+        let mut pct_item = 0.0f32;
+        for inv_i in 0..6usize {
+            let Some(ih) = eq_u32(hero, &format!("m_hItems.{:04}", inv_i)) else {
+                continue;
+            };
+            if ih == u32::MAX || ih == 16_777_215 || (ih & 0x3FFF) == 0 {
+                continue;
+            }
+            let Ok(item_e) = ctx.entities().get_by_index((ih & 0x3FFF) as usize) else {
+                continue;
+            };
+            let key = resolve_entity_name(ctx, &item_e).to_ascii_lowercase();
+            let boots_bonus = match key.as_str() {
+                "item_boots" => Some(45.0),
+                "item_power_treads" | "item_phase_boots" | "item_berserkers_sabatons" => {
+                    Some(if melee { 55.0 } else { 45.0 })
+                }
+                "item_arcane_boots" => Some(50.0),
+                "item_tranquil_boots" => Some(65.0),
+                "item_guardian_greaves" => Some(55.0),
+                "item_travel_boots" => Some(90.0),
+                "item_travel_boots_2" => Some(110.0),
+                "item_boots_of_bearing" => Some(65.0),
+                _ => None,
+            };
+            if let Some(v) = boots_bonus {
+                if v > boots_flat {
+                    boots_flat = v;
+                }
+            }
+            let flat_bonus = match key.as_str() {
+                "item_wind_lace" => 15.0,
+                "item_cyclone" => 20.0,
+                "item_wind_waker" => 25.0,
+                "item_swift_blink" => 40.0,
+                "item_solar_crest" => 25.0,
+                "item_ancient_janggo" => 15.0,
+                _ => 0.0,
+            };
+            if flat_bonus > other_flat {
+                other_flat = flat_bonus;
+            }
+            let pct_bonus = match key.as_str() {
+                "item_yasha" | "item_manta" => 0.06,
+                "item_sange_and_yasha" | "item_yasha_and_kaya" | "item_trident" => 0.10,
+                _ => 0.0,
+            };
+            if pct_bonus > pct_item {
+                pct_item = pct_bonus;
+            }
+        }
+        (boots_flat + other_flat, pct_item)
+    }
+
+    fn speed_modifier_pct(
+        &self,
+        slot: usize,
+        now: f32,
+        melee: bool,
+    ) -> (f32, bool, bool) {
+        let mut pct = 0.0f32;
+        let mut has_path = false;
+        let mut has_windrun = false;
+        for m in &self.active_speed_mods[slot] {
+            match m.name.as_str() {
+                "modifier_smoke_of_deceit" => pct += 0.25,
+                "modifier_path_movespeed" => has_path = true,
+                "modifier_bounty_hunter_wind_walk" => {
+                    let bonus = match m.level {
+                        1 => 0.09,
+                        2 => 0.12,
+                        3 => 0.15,
+                        _ => 0.18,
+                    };
+                    pct += bonus;
+                }
+                "modifier_windrunner_windrun" => {
+                    pct += 0.50;
+                    has_windrun = true;
+                }
+                "modifier_windrunner_tailwind_counter" => {
+                    let remaining = (m.add_time + 2.5) - now;
+                    let k = (remaining / 1.25).clamp(0.0, 1.0);
+                    pct += 0.35 * k;
+                }
+                "modifier_queenofpain_shadow_strike" => {
+                    let slow = match m.level {
+                        1 => 0.25,
+                        2 => 0.35,
+                        3 => 0.45,
+                        _ => 0.55,
+                    };
+                    let elapsed = (now - m.add_time).max(0.0);
+                    let x = (elapsed + 1e-4).floor();
+                    let f = x / 13.0;
+                    pct -= slow * (-1.28 * f * (f + 2.0)).exp();
+                }
+                "modifier_sand_king_scorpion_strike_slow" => {
+                    let slow = match m.level {
+                        1 => 0.10,
+                        2 => 0.12,
+                        3 => 0.14,
+                        _ => 0.16,
+                    };
+                    pct -= slow;
+                }
+                "modifier_techies_sticky_bomb_slow" => {
+                    let slow = match m.level {
+                        1 => 0.25,
+                        2 => 0.35,
+                        3 => 0.45,
+                        _ => 0.55,
+                    };
+                    pct -= slow;
+                }
+                "modifier_techies_sticky_bomb_slow_secondary"
+                | "modifier_techies_sticky_bomb_secondary" => {
+                    let slow = match m.level {
+                        1 => 0.15,
+                        2 => 0.25,
+                        3 => 0.35,
+                        _ => 0.45,
+                    };
+                    pct -= slow;
+                }
+                "modifier_item_blood_grenade_debuff" => pct -= 0.15,
+                "modifier_eimermole_miners_slam_slow" => pct -= 1.0,
+                "modifier_windrunner_powershot_slow" => {
+                    let slow = match m.level {
+                        1 => 0.20,
+                        2 => 0.26,
+                        3 => 0.32,
+                        _ => 0.38,
+                    };
+                    pct -= slow;
+                }
+                "modifier_item_phase_boots_active" => {
+                    pct += if melee { 0.20 } else { 0.10 };
+                }
+                "modifier_bristleback_bristleback_active" => pct -= 0.40,
+                _ => {}
+            }
+        }
+        (pct, has_path, has_windrun)
     }
 
     fn update_raw_order_sample(
@@ -752,6 +1064,15 @@ impl ReplayExtract {
             ..Default::default()
         };
 
+        if std::env::var_os("REPLAY_DEBUG").is_some() && (game_time_sec + 29.95).abs() < 0.05 {
+            let mut classes: HashMap<String, u32> = HashMap::new();
+            for e in ctx.entities().iter() {
+                *classes.entry(e.class().name().to_string()).or_insert(0) += 1;
+            }
+            let mut keys: Vec<String> = classes.keys().cloned().collect();
+            keys.sort();
+            println!("ALLCLASSES {}", keys.join(" | "));
+        }
         let pr = ctx.entities().get_by_class_name("CDOTA_PlayerResource").ok();
         let data_rad = ctx.entities().get_by_class_name("CDOTA_DataRadiant").ok();
         let data_dire = ctx.entities().get_by_class_name("CDOTA_DataDire").ok();
@@ -803,7 +1124,24 @@ impl ReplayExtract {
                     ht.mp = eq_f32(&hero, "m_flMana").unwrap_or(0.0);
                     ht.max_mp = eq_f32(&hero, "m_flMaxMana").unwrap_or(1.0).max(1.0);
                     ht.armor = eq_f32(&hero, "m_flPhysicalArmorValue").unwrap_or(0.0);
-                    ht.move_speed = eq_i32(&hero, "m_iMoveSpeed").unwrap_or(300) as f32;
+                    let base_ms =
+                        eq_i32(&hero, "m_iMoveSpeed").unwrap_or(300).max(1) as f32;
+                    let atk_caps = eq_u32(&hero, "m_iAttackCapabilities").unwrap_or(1);
+                    let melee = (atk_caps & 2) == 0;
+                    let (flat_items, pct_items) =
+                        self.hero_item_speed_bonuses(ctx, &hero, melee);
+                    let (pct_mods, has_path, has_windrun) =
+                        self.speed_modifier_pct(slot, game_time_sec, melee);
+                    let mut eff_ms =
+                        (base_ms + flat_items) * (1.0 + pct_items + pct_mods);
+                    let cap = if has_path || has_windrun { 600.0 } else { 550.0 };
+                    if has_path {
+                        let path_ms = (base_ms + flat_items) * (1.0 + pct_items) * 1.5;
+                        if path_ms.min(cap) > eff_ms {
+                            eff_ms = path_ms.min(cap);
+                        }
+                    }
+                    ht.move_speed = eff_ms.clamp(100.0, cap);
                     ht.level = eq_i32(&hero, "m_iCurrentLevel").unwrap_or(1).max(0) as u32;
                     ht.xp = eq_i32(&hero, "m_iCurrentXP").unwrap_or(0).max(0) as u32;
                     let life = eq_u8(&hero, "m_lifeState").unwrap_or(0);
@@ -1112,9 +1450,6 @@ impl ReplayExtract {
             return Ok(());
         };
         let game_state_i = eq_i32(&gr, "m_pGameRules.m_nGameState").unwrap_or(0);
-        if !(4..=5).contains(&game_state_i) {
-            return Ok(());
-        }
 
         let paused_ticks = eq_i32(&gr, "m_pGameRules.m_nTotalPausedTicks")
             .unwrap_or(0)
@@ -1132,6 +1467,10 @@ impl ReplayExtract {
         } else {
             -90.0
         };
+        self.cur_game_time = game_time_sec;
+        if !(4..=5).contains(&game_state_i) {
+            return Ok(());
+        }
 
         let in_window = game_time_sec >= self.start_sec - 1e-4
             && game_time_sec <= self.end_sec + 1e-4;
@@ -1256,9 +1595,6 @@ impl ReplayExtract {
 
     #[on_combat_log]
     fn on_combat_log(&mut self, ctx: &Context, entry: &CombatLogEntry) -> ObserverResult {
-        if !self.current_tick_in_window {
-            return Ok(());
-        }
         let tick = ctx.tick();
         let log = entry.log();
         let cl_type = match entry.r#type() {
@@ -1288,6 +1624,18 @@ impl ReplayExtract {
             .get(target_name)
             .map(|&s| s as i8)
             .unwrap_or(-1);
+        if matches!(cl_type, 3 | 4 | 5) && target_slot >= 0 {
+            if std::env::var_os("REPLAY_DEBUG").is_some() {
+                println!(
+                    "MODEV tick={} t={:.2} type={} slot={} mod={}",
+                    tick, self.cur_game_time, cl_type, target_slot, inflictor_name
+                );
+            }
+            self.apply_speed_mod_event(ctx, cl_type, target_slot as usize, inflictor_name);
+        }
+        if !self.current_tick_in_window {
+            return Ok(());
+        }
         if attacker_slot >= 0 {
             self.combat_log_attacker_slot += 1;
         }
