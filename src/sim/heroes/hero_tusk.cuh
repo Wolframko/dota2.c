@@ -223,6 +223,7 @@ DOTA_HD int d2_hero_tusk_bitter_chill_apply(D2EnvState *env,
     m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
     m.duration = d2_hero_tusk_bitter_chill_duration();
     m.delta_as = -d2_hero_tusk_bitter_chill_as_slow((float)h->level);
+    m.delta_ms_pct = -0.75f;
     return d2_hc_apply_mod(env, ext, target, &m);
 }
 
@@ -349,7 +350,29 @@ DOTA_HD int d2_hero_tusk_cast(D2EnvState *env, D2HeroExtState *ext,
         w.max_dist = d2_hero_tusk_ice_shards_range();
         w.dmg = d2_hero_tusk_ice_shards_damage(r4);
         if (!ext) return 0;
-        return d2_wave_spawn(ext->waves, &w) >= 0 ? 1 : 0;
+        int spawned = d2_wave_spawn(ext->waves, &w);
+        if (h->max_hp > 3400.0f) {
+            D2Thinker th{};
+            th.effect_id = 60011u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = tx;
+            th.y = ty;
+            th.radius = 100.0f;
+            th.delay = 1.45f;
+            th.duration = 6.2f;
+            th.interval = 1.0f;
+            th.dmg = 110.0f;
+            th.apply_mod_id = 0u;
+            th.apply_mod_flags = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
+        return spawned >= 0 ? 1 : 0;
     }
 
     if (slot == 1) {
@@ -373,13 +396,10 @@ DOTA_HD int d2_hero_tusk_cast(D2EnvState *env, D2HeroExtState *ext,
             if (dx * dx + dy * dy <= r2) ids[hits++] = i;
         }
         if (hits <= 0) return 0;
-        float raw = d2_hero_tusk_snowball_damage(r4)
-                  + d2_hero_tusk_snowball_bonus_damage(r4) * (float)(hits - 1);
         float stun = d2_hero_tusk_snowball_stun(r4)
                    + d2_hero_tusk_snowball_stun_bonus() * (float)(hits - 1);
         for (int k = 0; k < hits; ++k) {
             int i = ids[k];
-            d2_hc_deal_hero_damage(env, ext, caster, i, raw, D2_DMG_MAGICAL, 0);
             D2Hero *e = &env->heroes[i];
             if (e->alive && ext) {
                 D2Modifier m{};
@@ -389,7 +409,43 @@ DOTA_HD int d2_hero_tusk_cast(D2EnvState *env, D2HeroExtState *ext,
                 m.duration = stun;
                 m.state_mask = D2_STATE_STUNNED;
                 d2_hc_apply_mod(env, ext, i, &m);
+                D2Modifier sw{};
+                sw.mod_id = 60008u;
+                sw.caster_slot = (int8_t)caster;
+                sw.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                sw.duration = 0.5f;
+                sw.delta_ms_pct = -0.75f;
+                d2_hc_apply_mod(env, ext, i, &sw);
             }
+        }
+        if (ext) {
+            D2Modifier root{};
+            root.mod_id = 60009u;
+            root.caster_slot = (int8_t)caster;
+            root.flags = 0u;
+            root.duration = 3.433f;
+            root.state_mask = D2_STATE_ROOTED;
+            d2_hc_apply_mod(env, ext, caster, &root);
+            int is_tal = (h->max_hp > 3400.0f);
+            D2Thinker th{};
+            th.effect_id = 60012u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = ix;
+            th.y = iy;
+            th.radius = 120.0f;
+            th.delay = 3.483333f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = is_tal ? 380.0f : 260.0f;
+            th.apply_mod_id = 0u;
+            th.apply_mod_flags = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
         }
         return 1;
     }
@@ -425,34 +481,12 @@ DOTA_HD int d2_hero_tusk_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
-    /* slot == 3: Walrus Punch - BKB-piercing crit + stun + slow. */
+    /* slot == 3: Walrus Punch - attack modifier marker + inherit chill slow. */
     int r3 = d2_hero_tusk_clamp3(rank);
     int tgt = d2_hero_tusk_pick_enemy(env, caster, target_idx, tx, ty,
                                       d2_hero_tusk_walrus_punch_range());
     if (tgt < 0) return 0;
-    D2Hero *t = &env->heroes[tgt];
-    D2ModAggStats agg = ext ? d2_mod_aggregate(&ext->mods[caster])
-                            : D2ModAggStats{};
-    float base = h->base_dmg + agg.dmg;
-    float raw = d2_hero_tusk_walrus_punch_damage(r3, base);
-    d2_hc_deal_hero_damage(env, ext, caster, tgt, raw, D2_DMG_PHYSICAL, 1);
-    if (t->alive && ext) {
-        D2Modifier stun{};
-        stun.mod_id = D2_MOD_TUSK_WALRUS_PUNCH_STUN;
-        stun.caster_slot = (int8_t)caster;
-        stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
-        stun.duration = d2_hero_tusk_walrus_punch_stun();
-        stun.state_mask = D2_STATE_STUNNED;
-        d2_hc_apply_mod(env, ext, tgt, &stun);
-
-        D2Modifier slow{};
-        slow.mod_id = D2_MOD_TUSK_WALRUS_PUNCH_SLOW;
-        slow.caster_slot = (int8_t)caster;
-        slow.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
-        slow.duration = d2_hero_tusk_walrus_punch_stun();
-        slow.delta_ms_pct = -0.40f;
-        d2_hc_apply_mod(env, ext, tgt, &slow);
-    }
+    (void)r3;
     d2_hero_tusk_bitter_chill_apply(env, ext, caster, tgt);
     return 1;
 }

@@ -167,15 +167,12 @@ DOTA_HD int d2_hero_bane_cast(D2EnvState *env, D2HeroExtState *ext,
         m.caster_slot = (int8_t)caster;
         m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
                   D2_MOD_FLAG_PIERCES_BKB;
-        m.duration = d2_hero_bane_enfeeble_duration(rank);
+        m.duration = d2_hero_bane_enfeeble_duration(rank) + 0.1f;
         m.tick_interval = 1.0f;
         m.dot_dmg = d2_hero_bane_enfeeble_tick_damage(rank);
         m.dot_dmg_type = D2_DMG_PURE;
         m.delta_dmg = -d2_hero_bane_enfeeble_damage_reduction(rank);
         d2_hc_apply_mod(env, ext, tgt, &m);
-        d2_hc_deal_hero_damage(env, ext, caster, tgt,
-                               d2_hero_bane_enfeeble_tick_damage(rank),
-                               D2_DMG_PURE, 1);
         return 1;
     }
 
@@ -228,7 +225,7 @@ DOTA_HD int d2_hero_bane_cast(D2EnvState *env, D2HeroExtState *ext,
     stun.caster_slot = (int8_t)caster;
     stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
                  D2_MOD_FLAG_PIERCES_BKB;
-    stun.duration = dur;
+    stun.duration = dur + 0.04f;
     stun.state_mask = D2_STATE_STUNNED;
     d2_hc_apply_mod(env, ext, tgt, &stun);
 

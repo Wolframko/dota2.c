@@ -111,43 +111,32 @@ DOTA_HD int d2_hero_kotl_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
 
     if (slot == 0) {
-        /* Illuminate: D2LinearWave magic nuke. */
-        float dx = tx - h->x, dy = ty - h->y;
-        float len = sqrtf(dx * dx + dy * dy);
-        if (len < 1.0f && target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            env->heroes[target_idx].alive &&
-            env->heroes[target_idx].team != h->team) {
-            dx = env->heroes[target_idx].x - h->x;
-            dy = env->heroes[target_idx].y - h->y;
-            len = sqrtf(dx * dx + dy * dy);
+        /* Illuminate: delayed channel magic nuke at target point. */
+        float px = tx, py = ty;
+        if (fabsf(px) < 1e-4f && fabsf(py) < 1e-4f &&
+            target_idx >= 0 && target_idx < D2_MAX_HEROES) {
+            px = env->heroes[target_idx].x;
+            py = env->heroes[target_idx].y;
         }
-        float dirx, diry;
-        if (len < 1e-4f) {
-            dirx = cosf(h->yaw);
-            diry = sinf(h->yaw);
-        } else {
-            dirx = dx / len;
-            diry = dy / len;
-        }
-        D2LinearWave w{};
-        w.effect_id = D2_FX_KOTL_ILLUMINATE;
-        w.team = h->team;
-        w.caster_slot = (int8_t)caster;
-        w.dmg_type = D2_DMG_MAGICAL;
-        w.pierces_bkb = 0;
-        w.x = h->x;
-        w.y = h->y;
-        w.vx = dirx * 900.0f;
-        w.vy = diry * 900.0f;
-        w.start_radius = 400.0f;
-        w.end_radius = 400.0f;
-        w.max_dist = 1550.0f;
-        w.dmg = d2_hero_kotl_illuminate_damage(rank);
-        w.apply_mod_id = 0u;
-        w.apply_mod_dur = 0.0f;
-        w.apply_state_mask = 0u;
-        w.apply_ms_pct = 0.0f;
-        d2_wave_spawn(ext->waves, &w);
+        D2Thinker th{};
+        th.effect_id = D2_FX_KOTL_ILLUMINATE;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 0;
+        th.x = px;
+        th.y = py;
+        th.radius = 300.0f;
+        th.delay = 3.083333f;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = d2_hero_kotl_illuminate_damage(rank);
+        th.apply_mod_id = 0u;
+        th.apply_mod_flags = 0u;
+        th.apply_mod_dur = 0.0f;
+        th.apply_state_mask = 0u;
+        th.apply_ms_pct = 0.0f;
+        if (ext) d2_thinker_spawn(ext->thinkers, &th);
         return 1;
     }
 

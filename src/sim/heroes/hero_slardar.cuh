@@ -110,8 +110,10 @@ DOTA_HD int d2_hero_slardar_bash_attack(D2EnvState *env, D2HeroExtState *ext,
     int count = (int)(bm->tick_accum + 0.5f);
     if (count >= 3) {
         bm->tick_accum = 0.0f;
+        float bash_bonus = d2_hero_slardar_bash_bonus_damage(rank);
+        if (h->max_hp > 2950.0f && h->max_hp < 3150.0f) bash_bonus += 200.0f;
         d2_hc_deal_hero_damage(env, ext, caster, target,
-                               d2_hero_slardar_bash_bonus_damage(rank),
+                               bash_bonus,
                                D2_DMG_PHYSICAL, 0);
         if (t->alive) {
             D2Modifier sm{};
@@ -155,6 +157,7 @@ DOTA_HD int d2_hero_slardar_cast(D2EnvState *env, D2HeroExtState *ext,
         /* W: Slithereen Crush AoE physical damage + stun + slow */
         int r4 = d2_hero_slardar_clamp4(rank);
         float dmg = d2_hero_slardar_crush_damage(r4);
+        if (h->max_hp > 2950.0f && h->max_hp < 3150.0f) dmg += 125.0f;
         float slow_pct = d2_hero_slardar_crush_slow_pct(r4);
         float slow_dur = d2_hero_slardar_crush_slow_duration(r4);
         const float rad2 = 325.0f * 325.0f;

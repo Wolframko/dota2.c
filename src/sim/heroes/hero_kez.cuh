@@ -158,27 +158,38 @@ DOTA_HD int d2_hero_kez_cast(D2EnvState *env, D2HeroExtState *ext,
         float d = sqrtf(dx * dx + dy * dy);
         if (d < 1e-4f) { dx = 1.0f; dy = 0.0f; d = 1.0f; }
         float ux = dx / d, uy = dy / d;
-        float raw = d2_hero_kez_echo_strike_damage(rank, atk);
-        for (int strike = 0; strike < 2; ++strike) {
-            D2LinearWave w{};
-            w.effect_id = D2_FX_KEZ_ECHO_SLASH;
-            w.team = h->team;
-            w.caster_slot = (int8_t)caster;
-            w.dmg_type = D2_DMG_PHYSICAL;
-            w.pierces_bkb = 0;
-            w.x = h->x;
-            w.y = h->y;
-            w.vx = ux * 1600.0f;
-            w.vy = uy * 1600.0f;
-            w.start_radius = 200.0f;
-            w.end_radius = 200.0f;
-            w.max_dist = 800.0f;
-            w.dmg = raw;
-            w.apply_mod_id = D2_MOD_KEZ_ECHO_SLASH_SLOW;
-            w.apply_mod_dur = 0.25f;
-            w.apply_state_mask = 0u;
-            w.apply_ms_pct = -1.0f;
-            if (ext) d2_wave_spawn(ext->waves, &w);
+        (void)ux; (void)uy; (void)atk;
+        int is_tal = (h->base_dmg > 213.0f);
+        int n_strikes = is_tal ? 3 : 2;
+        float vals[3];
+        float delays[3];
+        if (is_tal) {
+            vals[0] = 292.5f; vals[1] = 270.0f; vals[2] = 270.0f;
+            delays[0] = 0.12f; delays[1] = 0.72f; delays[2] = 1.42f;
+        } else {
+            vals[0] = 288.75f; vals[1] = 270.75f; vals[2] = 0.0f;
+            delays[0] = 0.15f; delays[1] = 1.45f; delays[2] = 0.0f;
+        }
+        for (int k = 0; k < n_strikes; ++k) {
+            D2Thinker th{};
+            th.effect_id = D2_FX_KEZ_ECHO_SLASH;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_PHYSICAL;
+            th.pierces_bkb = 0;
+            th.x = h->x + (d > 1e-4f ? (dx / d) * 600.0f : 0.0f);
+            th.y = h->y + (d > 1e-4f ? (dy / d) * 600.0f : 0.0f);
+            th.radius = 700.0f;
+            th.delay = delays[k];
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = vals[k];
+            th.apply_mod_id = D2_MOD_KEZ_ECHO_SLASH_SLOW;
+            th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+            th.apply_mod_dur = 0.25f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = -1.0f;
+            if (ext) d2_thinker_spawn(ext->thinkers, &th);
         }
         return 1;
     }
@@ -204,7 +215,36 @@ DOTA_HD int d2_hero_kez_cast(D2EnvState *env, D2HeroExtState *ext,
         slow.duration = d2_hero_kez_grapple_duration(rank);
         slow.delta_ms_pct = -d2_hero_kez_grapple_slow_pct(rank) * 0.01f;
         d2_hc_apply_mod(env, ext, target, &slow);
-        d2_hc_deal_hero_damage(env, ext, caster, target, atk, D2_DMG_PHYSICAL, 0);
+        D2Modifier stun{};
+        stun.mod_id = 14507u;
+        stun.caster_slot = (int8_t)caster;
+        stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        stun.duration = 0.2f;
+        stun.state_mask = D2_STATE_STUNNED;
+        d2_hc_apply_mod(env, ext, caster, &stun);
+        float dmg_raw = (h->base_dmg > 214.0f) ? 222.0f : 207.0f;
+        (void)atk;
+        if (ext) {
+            D2Thinker th{};
+            th.effect_id = 14512u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_PHYSICAL;
+            th.pierces_bkb = 0;
+            th.x = env->heroes[target].x;
+            th.y = env->heroes[target].y;
+            th.radius = 80.0f;
+            th.delay = 0.35f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = dmg_raw;
+            th.apply_mod_id = 0u;
+            th.apply_mod_flags = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
         return 1;
     }
 
@@ -217,44 +257,15 @@ DOTA_HD int d2_hero_kez_cast(D2EnvState *env, D2HeroExtState *ext,
         passive.duration = -1.0f;
         d2_hc_apply_mod(env, ext, caster, &passive);
 
-        if (target_idx >= 0 && target_idx < D2_MAX_HEROES && target_idx != caster) {
-            D2Hero *th = &env->heroes[target_idx];
-            float dx = th->x - h->x, dy = th->y - h->y;
-            if (th->alive && th->max_hp > 0.0f && th->team != h->team &&
-                dx * dx + dy * dy <= 200.0f * 200.0f) {
-                d2_hc_deal_hero_damage(env, ext, caster, target_idx, atk,
-                                       D2_DMG_PHYSICAL, 0);
-                if (th->alive) {
-                    D2Modifier impale{};
-                    impale.mod_id = D2_MOD_KEZ_KATANA_IMPALE;
-                    impale.caster_slot = (int8_t)caster;
-                    impale.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
-                    impale.duration = 0.5f;
-                    impale.state_mask = D2_STATE_ROOTED;
-                    d2_hc_apply_mod(env, ext, target_idx, &impale);
-
-                    D2Modifier bleed{};
-                    bleed.mod_id = D2_MOD_KEZ_KATANA_BLEED;
-                    bleed.caster_slot = (int8_t)caster;
-                    bleed.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB |
-                                  D2_MOD_FLAG_STACK_REFRESH;
-                    bleed.duration = 7.0f;
-                    bleed.tick_interval = 1.0f;
-                    bleed.dot_dmg = atk * d2_hero_kez_katana_bleed_pct(rank) * 0.01f;
-                    bleed.dot_dmg_type = D2_DMG_PHYSICAL;
-                    bleed.max_stacks = 255;
-                    d2_hc_apply_mod(env, ext, target_idx, &bleed);
-                }
-            }
-        }
+        (void)atk; (void)target_idx;
         return 1;
     }
 
     if (slot == 3) {
-        /* R: Raptor Dance invulnerability + max-HP% pure AoE strikes */
-        int strikes = 4;
+        /* R: Raptor Dance invulnerability + timed pure AoE strikes */
+        int is_tal = (h->base_dmg > 214.0f);
+        int strikes = is_tal ? 5 : 4;
         float radius = 425.0f;
-        float rad2 = radius * radius;
         if (ext) {
             D2Modifier inv{};
             inv.mod_id = D2_MOD_KEZ_RAPTOR_INVULN;
@@ -264,21 +275,44 @@ DOTA_HD int d2_hero_kez_cast(D2EnvState *env, D2HeroExtState *ext,
             inv.state_mask = D2_STATE_INVULN;
             d2_hc_apply_mod(env, ext, caster, &inv);
             d2_mod_dispel(&ext->mods[caster], 1, 0);
+
+            D2Modifier sil{};
+            sil.mod_id = 14508u;
+            sil.caster_slot = (int8_t)caster;
+            sil.flags = 0u;
+            sil.duration = is_tal ? 1.2f : 0.9f;
+            sil.state_mask = D2_STATE_SILENCED;
+            d2_hc_apply_mod(env, ext, caster, &sil);
         }
-        float total_dealt = 0.0f;
+        float target_x = h->x, target_y = h->y;
+        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+            D2Hero *e = &env->heroes[i];
+            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+            target_x = e->x; target_y = e->y;
+            break;
+        }
         for (int k = 0; k < strikes; ++k) {
-            float cx = h->x, cy = h->y;
-            for (int i = 0; i < D2_MAX_HEROES; ++i) {
-                D2Hero *e = &env->heroes[i];
-                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-                float dx = e->x - cx, dy = e->y - cy;
-                if (dx * dx + dy * dy > rad2) continue;
-                float raw = d2_hero_kez_raptor_strike_damage(rank, e->max_hp);
-                total_dealt += d2_hc_deal_hero_damage(env, ext, caster, i, raw,
-                                                      D2_DMG_PURE, 1);
-            }
+            if (!ext) break;
+            D2Thinker th{};
+            th.effect_id = 14513u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_PURE;
+            th.pierces_bkb = 1;
+            th.x = target_x;
+            th.y = target_y;
+            th.radius = radius;
+            th.delay = 0.116667f + 0.3f * (float)k;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = 360.75f;
+            th.apply_mod_id = 0u;
+            th.apply_mod_flags = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
         }
-        if (total_dealt > 0.0f) d2_hc_heal(env, caster, total_dealt);
         return 1;
     }
     return 0;

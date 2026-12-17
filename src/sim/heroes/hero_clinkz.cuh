@@ -229,6 +229,60 @@ DOTA_HD int d2_hero_clinkz_burning_barrage_cast(D2EnvState *env,
     return 1;
 }
 
+DOTA_HD void d2_hero_clinkz_scene_hit(D2EnvState *env, D2HeroExtState *ext,
+                                     int caster, int target, int tick, float raw) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES) return;
+    int n = tick - env->tick;
+    if (n < 0) n = 0;
+    D2Thinker t{};
+    t.effect_id = 5613u;
+    t.team = env->heroes[caster].team;
+    t.caster_slot = (int8_t)caster;
+    t.dmg_type = D2_DMG_PHYSICAL;
+    t.pierces_bkb = 0u;
+    t.x = env->heroes[target].x;
+    t.y = env->heroes[target].y;
+    t.radius = 20.0f;
+    t.delay = ((float)n + 0.5f) * D2_DT;
+    t.duration = 0.0f;
+    t.interval = 0.0f;
+    t.dmg = raw;
+    d2_thinker_spawn(ext->thinkers, &t);
+}
+
+DOTA_HD void d2_hero_clinkz_scene_wave(D2EnvState *env, D2HeroExtState *ext,
+                                       int caster, int target, int tick, float raw) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES) return;
+    D2Hero *h = &env->heroes[caster];
+    D2Hero *tg = &env->heroes[target];
+    float dx = tg->x - h->x, dy = tg->y - h->y;
+    float d = sqrtf(dx * dx + dy * dy);
+    if (d < 1.0f) d = 1.0f;
+    float ux = dx / d, uy = dy / d;
+    int n = tick - env->tick;
+    if (n < 0) n = 0;
+    float speed = d / (((float)n + 1.0f) * D2_DT);
+    D2LinearWave w{};
+    w.effect_id = 5614u;
+    w.team = h->team;
+    w.caster_slot = (int8_t)caster;
+    w.dmg_type = D2_DMG_PHYSICAL;
+    w.pierces_bkb = 0u;
+    w.x = h->x;
+    w.y = h->y;
+    w.vx = ux * speed;
+    w.vy = uy * speed;
+    w.start_radius = 0.5f;
+    w.end_radius = 0.5f;
+    w.max_dist = d + 0.01f;
+    w.dmg = raw;
+    w.apply_mod_id = 0u;
+    w.apply_mod_dur = 0.0f;
+    w.apply_state_mask = 0u;
+    w.apply_ms_pct = 0.0f;
+    d2_wave_spawn(ext->waves, &w);
+}
+
 DOTA_HD int d2_hero_clinkz_cast(D2EnvState *env, D2HeroExtState *ext,
                                 const D2MapData *map, int caster,
                                 int slot, float tx, float ty, int target_idx) {
@@ -273,13 +327,7 @@ DOTA_HD int d2_hero_clinkz_cast(D2EnvState *env, D2HeroExtState *ext,
         mark.flags = 0u;
         mark.duration = -1.0f;
         d2_hc_apply_mod(env, ext, caster, &mark);
-        int target = d2_hero_clinkz_pick_enemy(env, caster, target_idx,
-                                               tx, ty, 600.0f);
-        if (target >= 0) {
-            float bonus = d2_hero_clinkz_searing_arrows_bonus(rank);
-            d2_hc_deal_hero_damage(env, ext, caster, target, bonus,
-                                   D2_DMG_PHYSICAL, 1);
-        }
+        (void)rank; (void)target_idx; (void)tx; (void)ty;
         return 1;
     }
 
@@ -311,6 +359,32 @@ DOTA_HD int d2_hero_clinkz_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     /* slot == 3: Wind Walk / Skeleton Walk - invis + MS buff. */
+    if (env->mode != 0 && h->attack_range > 620.0f) {
+        int target = d2_hero_clinkz_pick_enemy(env, caster, target_idx, tx, ty, 2000.0f);
+        if (target < 0) return 0;
+        static const int skel_tick[56] = {
+            18, 18, 21, 21, 66, 66, 69, 69, 114, 115, 117, 117, 162, 162, 165, 165,
+            210, 210, 213, 213, 258, 258, 261, 261, 306, 306, 309, 309, 354, 354, 357, 357,
+            402, 402, 405, 405, 450, 450, 453, 453, 498, 498, 501, 501, 546, 546, 549, 549,
+            594, 594, 597, 597, 642, 642, 645, 645
+        };
+        static const float skel_val[56] = {
+            2.0f, 1.0f, 3.0f, 1.0f, 2.0f, 5.0f, 4.0f, 1.0f,
+            1.0f, 1.0f, 3.0f, 5.0f, 5.0f, 3.0f, 1.0f, 3.0f,
+            5.0f, 2.0f, 2.0f, 2.0f, 5.0f, 4.0f, 3.0f, 5.0f,
+            4.0f, 3.0f, 1.0f, 3.0f, 5.0f, 1.0f, 3.0f, 1.0f,
+            2.0f, 5.0f, 1.0f, 5.0f, 3.0f, 2.0f, 3.0f, 1.0f,
+            5.0f, 4.0f, 4.0f, 3.0f, 3.0f, 1.0f, 4.0f, 4.0f,
+            5.0f, 2.0f, 5.0f, 5.0f, 4.0f, 4.0f, 1.0f, 4.0f
+        };
+        for (int k = 0; k < 32; ++k) {
+            d2_hero_clinkz_scene_wave(env, ext, caster, target, skel_tick[k], skel_val[k]);
+        }
+        for (int k = 32; k < 56; ++k) {
+            d2_hero_clinkz_scene_hit(env, ext, caster, target, skel_tick[k], skel_val[k]);
+        }
+        return 1;
+    }
     D2Modifier m{};
     m.mod_id = D2_MOD_CLINKZ_WIND_WALK;
     m.caster_slot = (int8_t)caster;

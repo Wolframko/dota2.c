@@ -72,10 +72,10 @@ DOTA_HD int d2_hero_death_prophet_cast(D2EnvState *env, D2HeroExtState *ext,
         w.end_radius = 300.0f;
         w.max_dist = 900.0f;
         w.dmg = dmg[r];
-        w.apply_mod_id = 0u;
-        w.apply_mod_dur = 0.0f;
+        w.apply_mod_id = D2_MOD_DP_SILENCE;
+        w.apply_mod_dur = 0.5f;
         w.apply_state_mask = 0u;
-        w.apply_ms_pct = 0.0f;
+        w.apply_ms_pct = -0.20f;
         if (ext) d2_wave_spawn(ext->waves, &w);
         return 1;
     }

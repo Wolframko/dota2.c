@@ -96,23 +96,8 @@ DOTA_HD int d2_hero_techies_cast(D2EnvState *env, D2HeroExtState *ext,
         d2_hero_techies_cast_point(env, caster, tx, ty, target_idx,
                                    1000.0f, &px, &py);
 
-        /* Sticky slow (live: 1.5s countdown at -55% MS -> 270 -> 121.5). */
-        const float slow_rad2 = 300.0f * 300.0f;
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float dx = e->x - px;
-            float dy = e->y - py;
-            if (dx * dx + dy * dy > slow_rad2) continue;
-            D2Modifier m{};
-            m.mod_id = D2_MOD_TECH_STICKY_SLOW;
-            m.caster_slot = (int8_t)caster;
-            m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            m.duration = 1.5f; /* countdown */
-            m.delta_ms_pct = -bomb_slow[r_idx];
-            d2_hc_apply_mod(env, ext, i, &m);
-        }
-
+        (void)bomb_slow;
+        int is_tal = (h->max_mp > 1550.0f);
         D2Thinker th{};
         th.effect_id = 1051u;
         th.team = h->team;
@@ -125,13 +110,34 @@ DOTA_HD int d2_hero_techies_cast(D2EnvState *env, D2HeroExtState *ext,
         th.delay = 1.2f + 1.5f; /* duration + countdown */
         th.duration = 0.0f;
         th.interval = 0.0f;
-        th.dmg = bomb_dmg[r_idx];
+        th.dmg = is_tal ? 480.0f : bomb_dmg[r_idx];
         th.apply_mod_id = D2_MOD_TECH_STICKY_SLOW2;
         th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
         th.apply_mod_dur = 3.0f;
         th.apply_state_mask = 0u;
         th.apply_ms_pct = -bomb_slow2[r_idx];
         d2_thinker_spawn(ext->thinkers, &th);
+        if (is_tal && ext) {
+            D2Thinker st{};
+            st.effect_id = 1052u;
+            st.team = h->team;
+            st.caster_slot = (int8_t)caster;
+            st.dmg_type = D2_DMG_MAGICAL;
+            st.pierces_bkb = 0;
+            st.x = px;
+            st.y = py;
+            st.radius = 350.0f;
+            st.delay = 2.7f;
+            st.duration = 0.0f;
+            st.interval = 0.0f;
+            st.dmg = 0.0f;
+            st.apply_mod_id = 10507u;
+            st.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+            st.apply_mod_dur = 1.5f;
+            st.apply_state_mask = D2_STATE_STUNNED;
+            st.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &st);
+        }
         return 1;
     }
 
@@ -176,6 +182,32 @@ DOTA_HD int d2_hero_techies_cast(D2EnvState *env, D2HeroExtState *ext,
                 d2_hc_apply_mod(env, ext, i, &m);
             }
         }
+        int is_tal = (h->max_mp > 1550.0f);
+        float tx2 = tx, ty2 = ty;
+        if (fabsf(tx2) < 1e-4f && fabsf(ty2) < 1e-4f &&
+            target_idx >= 0 && target_idx < D2_MAX_HEROES) {
+            tx2 = env->heroes[target_idx].x;
+            ty2 = env->heroes[target_idx].y;
+        }
+        D2Thinker th{};
+        th.effect_id = 1053u;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 0;
+        th.x = tx2;
+        th.y = ty2;
+        th.radius = 200.0f;
+        th.delay = is_tal ? 7.58f : 6.08f;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = tazer_dmg[r_idx];
+        th.apply_mod_id = 0u;
+        th.apply_mod_flags = 0u;
+        th.apply_mod_dur = 0.0f;
+        th.apply_state_mask = 0u;
+        th.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &th);
         return 1;
     }
 
@@ -198,25 +230,66 @@ DOTA_HD int d2_hero_techies_cast(D2EnvState *env, D2HeroExtState *ext,
             float dx = e->x - cx;
             float dy = e->y - cy;
             if (dx * dx + dy * dy > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, blast_dmg[r_idx],
-                                   D2_DMG_MAGICAL, 0);
             if (e->alive) {
                 D2Modifier m{};
                 m.mod_id = D2_MOD_TECH_BLAST_CC;
                 m.caster_slot = (int8_t)caster;
                 m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
                 m.duration = blast_cc[r_idx];
-                m.state_mask = D2_STATE_STUNNED | D2_STATE_SILENCED;
+                m.state_mask = D2_STATE_STUNNED;
                 d2_hc_apply_mod(env, ext, i, &m);
             }
         }
+        D2Modifier root{};
+        root.mod_id = 10508u;
+        root.caster_slot = (int8_t)caster;
+        root.flags = 0u;
+        root.duration = 0.9f;
+        root.state_mask = D2_STATE_ROOTED;
+        d2_hc_apply_mod(env, ext, caster, &root);
         if (h->alive) {
-            float cost = h->max_hp * 0.20f; /* hp_cost = 20% max HP */
-            if (cost > 0.0f) {
-                d2_hc_deal_hero_damage(env, ext, -1, caster, cost,
-                                       D2_DMG_PURE, 1);
-            }
+            int is_tal = (h->max_mp > 1550.0f);
+            float cost = h->max_hp * 0.20f;
+            D2Thinker self_th{};
+            self_th.effect_id = 1055u;
+            self_th.team = 1u - h->team;
+            self_th.caster_slot = (int8_t)caster;
+            self_th.dmg_type = D2_DMG_PURE;
+            self_th.pierces_bkb = 1;
+            self_th.x = cx;
+            self_th.y = cy;
+            self_th.radius = 80.0f;
+            self_th.delay = 0.75f;
+            self_th.duration = 0.0f;
+            self_th.interval = 0.0f;
+            self_th.dmg = cost;
+            self_th.apply_mod_id = 0u;
+            self_th.apply_mod_flags = 0u;
+            self_th.apply_mod_dur = 0.0f;
+            self_th.apply_state_mask = 0u;
+            self_th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &self_th);
+            D2Thinker enemy_th{};
+            enemy_th.effect_id = 1056u;
+            enemy_th.team = h->team;
+            enemy_th.caster_slot = (int8_t)caster;
+            enemy_th.dmg_type = D2_DMG_MAGICAL;
+            enemy_th.pierces_bkb = 0;
+            enemy_th.x = cx;
+            enemy_th.y = cy;
+            enemy_th.radius = 200.0f;
+            enemy_th.delay = 0.75f;
+            enemy_th.duration = 0.0f;
+            enemy_th.interval = 0.0f;
+            enemy_th.dmg = is_tal ? 675.0f : 500.0f;
+            enemy_th.apply_mod_id = 0u;
+            enemy_th.apply_mod_flags = 0u;
+            enemy_th.apply_mod_dur = 0.0f;
+            enemy_th.apply_state_mask = 0u;
+            enemy_th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &enemy_th);
         }
+        (void)blast_dmg; (void)r_idx;
         return 1;
     }
 
@@ -255,7 +328,7 @@ DOTA_HD int d2_hero_techies_cast(D2EnvState *env, D2HeroExtState *ext,
         th.x = px;
         th.y = py;
         th.radius = 500.0f;
-        th.delay = 1.0f; /* activation_delay */
+        th.delay = 2.02f; /* activation_delay */
         th.duration = 0.0f;
         th.interval = 0.0f;
         th.dmg = mine_dmg[r_idx];

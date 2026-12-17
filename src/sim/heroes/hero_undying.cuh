@@ -349,9 +349,9 @@ DOTA_HD int d2_hero_undying_cast(D2EnvState *env, D2HeroExtState *ext,
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
             float ex = e->x - cx, ey = e->y - cy;
             if (ex * ex + ey * ey > rad2) continue;
+            d2_hc_deal_hero_damage(env, ext, caster, i, dmg, D2_DMG_MAGICAL, 0);
             if (e->max_hp > hp_steal) e->max_hp -= hp_steal;
             if (e->hp > e->max_hp) e->hp = e->max_hp;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg, D2_DMG_MAGICAL, 0);
             if (e->alive) {
                 D2Modifier deb{};
                 deb.mod_id = D2_MOD_UNDYING_DECAY_DEBUFF;

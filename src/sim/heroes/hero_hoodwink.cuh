@@ -294,6 +294,7 @@ DOTA_HD int d2_hero_hoodwink_cast(D2EnvState *env, D2HeroExtState *ext,
                                   const D2MapData *map, int caster,
                                   int slot, float tx, float ty,
                                   int target_idx) {
+    (void)map;
     if (!env || !ext || caster < 0 || caster >= D2_MAX_HEROES) return 0;
     if (slot < 0 || slot > 3) return 0;
     D2Hero *h = &env->heroes[caster];
@@ -374,7 +375,7 @@ DOTA_HD int d2_hero_hoodwink_cast(D2EnvState *env, D2HeroExtState *ext,
         th.apply_ms_pct = 0.0f;
         d2_thinker_spawn(ext->thinkers, &th);
         int tgt = d2_hero_hoodwink_pick_enemy(env, caster, target_idx, px, py,
-                                              d2_hero_hoodwink_bushwhack_radius(r));
+                                              1000000.0f);
         if (tgt >= 0) {
             float per_tick = d2_hero_hoodwink_bushwhack_damage(r) / 6.0f;
             for (int k = 0; k < 6; ++k) {

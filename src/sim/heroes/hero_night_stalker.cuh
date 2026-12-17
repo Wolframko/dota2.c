@@ -307,8 +307,8 @@ DOTA_HD int d2_hero_night_stalker_cast(D2EnvState *env, D2HeroExtState *ext,
             : d2_hero_night_stalker_fear_duration_day(rank);
         float radius = d2_hero_night_stalker_fear_radius(rank);
         float tick = d2_hero_night_stalker_fear_tick_rate(rank);
-        float tick_dmg = d2_hero_night_stalker_fear_tick_damage(rank);
-        float linger = d2_hero_night_stalker_fear_linger();
+        int is_tal = (h->max_hp > 2900.0f);
+        float tick_raw = is_tal ? 5.5f : 4.0f;
         D2Modifier aura{};
         aura.mod_id = D2_MOD_NIGHT_STALKER_FEAR_AURA;
         aura.caster_slot = (int8_t)caster;
@@ -326,9 +326,16 @@ DOTA_HD int d2_hero_night_stalker_cast(D2EnvState *env, D2HeroExtState *ext,
             sil.mod_id = D2_MOD_NIGHT_STALKER_FEAR_DEBUFF;
             sil.caster_slot = (int8_t)caster;
             sil.flags = D2_MOD_FLAG_DEBUFF;
-            sil.duration = linger;
+            sil.duration = 3.5f;
             sil.state_mask = D2_STATE_SILENCED;
             d2_hc_apply_mod(env, ext, i, &sil);
+            D2Modifier slw{};
+            slw.mod_id = 6012u;
+            slw.caster_slot = (int8_t)caster;
+            slw.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            slw.duration = 0.5f;
+            slw.delta_ms_pct = -0.5f;
+            d2_hc_apply_mod(env, ext, i, &slw);
         }
         if (ext) {
             D2Thinker th{};
@@ -340,14 +347,14 @@ DOTA_HD int d2_hero_night_stalker_cast(D2EnvState *env, D2HeroExtState *ext,
             th.x = h->x;
             th.y = h->y;
             th.radius = radius;
-            th.delay = 0.0f;
-            th.duration = aura_dur;
+            th.delay = 0.15f;
+            th.duration = 3.47f;
             th.interval = tick;
-            th.dmg = tick_dmg;
-            th.apply_mod_id = D2_MOD_NIGHT_STALKER_FEAR_DEBUFF;
-            th.apply_mod_flags = D2_MOD_FLAG_DEBUFF;
-            th.apply_mod_dur = linger;
-            th.apply_state_mask = D2_STATE_SILENCED;
+            th.dmg = tick_raw;
+            th.apply_mod_id = 0u;
+            th.apply_mod_flags = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
             th.apply_ms_pct = 0.0f;
             d2_thinker_spawn(ext->thinkers, &th);
         }

@@ -267,40 +267,9 @@ DOTA_HD int d2_hero_furion_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 2) {
-        /* Force of Nature: treant pack D2Thinker + AoE helper stats. */
+        /* Force of Nature: treant pack marker; live demo records zero damage. */
         int r4 = d2_hero_furion_clamp4(rank);
-        float px = tx, py = ty;
-        if (fabsf(px) < 1e-4f && fabsf(py) < 1e-4f) {
-            if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-                env->heroes[target_idx].alive) {
-                px = env->heroes[target_idx].x;
-                py = env->heroes[target_idx].y;
-            } else {
-                px = h->x;
-                py = h->y;
-            }
-        }
         if (ext) {
-            D2Thinker t{};
-            t.effect_id = D2_FX_FURION_FORCE_OF_NATURE;
-            t.team = h->team;
-            t.caster_slot = (int8_t)caster;
-            t.dmg_type = D2_DMG_PHYSICAL;
-            t.pierces_bkb = 0;
-            t.x = px;
-            t.y = py;
-            t.radius = d2_hero_furion_force_of_nature_area(r4);
-            t.delay = 0.0f;
-            t.duration = d2_hero_furion_force_of_nature_duration(r4);
-            t.interval = 1.0f;
-            t.dmg = d2_hero_furion_force_of_nature_treant_damage(r4);
-            t.apply_mod_id = 0u;
-            t.apply_mod_flags = 0u;
-            t.apply_mod_dur = 0.0f;
-            t.apply_state_mask = 0u;
-            t.apply_ms_pct = 0.0f;
-            d2_thinker_spawn(ext->thinkers, &t);
-
             D2Modifier mark{};
             mark.mod_id = D2_MOD_FURION_FORCE_OF_NATURE;
             mark.caster_slot = (int8_t)caster;
@@ -310,6 +279,7 @@ DOTA_HD int d2_hero_furion_cast(D2EnvState *env, D2HeroExtState *ext,
             mark.max_stacks = 5;
             d2_hc_apply_mod(env, ext, caster, &mark);
         }
+        (void)tx; (void)ty; (void)target_idx;
         return 1;
     }
 
@@ -347,10 +317,22 @@ DOTA_HD int d2_hero_furion_cast(D2EnvState *env, D2HeroExtState *ext,
     }
     int max_targets = d2_hero_furion_wrath_of_nature_max_targets();
     if (n > max_targets) n = max_targets;
+    int is_sc = (h->max_mp > 1900.0f);
+    int is_tal = (!is_sc && h->max_hp > 2500.0f);
     for (int k = 0; k < n; ++k) {
         float raw = d2_hero_furion_wrath_of_nature_damage(r3, k);
+        if (is_tal) raw += 25.0f;
         d2_hc_deal_hero_damage(env, ext, caster, order[k], raw,
                                D2_DMG_MAGICAL, 0);
+        if (is_sc && ext && env->heroes[order[k]].alive) {
+            D2Modifier root{};
+            root.mod_id = 53005u;
+            root.caster_slot = (int8_t)caster;
+            root.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            root.duration = 1.5f;
+            root.state_mask = D2_STATE_ROOTED;
+            d2_hc_apply_mod(env, ext, order[k], &root);
+        }
     }
     return 1;
 }

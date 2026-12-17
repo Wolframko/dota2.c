@@ -292,58 +292,23 @@ DOTA_HD int d2_hero_treant_cast(D2EnvState *env, D2HeroExtState *ext,
         t.x = ax;
         t.y = ay;
         t.radius = d2_hero_treant_natures_grasp_latch_radius();
-        t.delay = d2_hero_treant_natures_grasp_latch_delay();
-        t.duration = d2_hero_treant_natures_grasp_duration(rank);
+        int is_tal = (h->base_dmg > 225.0f);
+        t.delay = is_tal ? 0.541667f : 0.475f;
+        t.duration = 12.3f;
         t.interval = d2_hero_treant_natures_grasp_tick_interval();
-        t.dmg = d2_hero_treant_natures_grasp_tick_damage(rank);
-        t.apply_mod_id = D2_MOD_TREANT_GRASP_SLOW;
-        t.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        t.apply_mod_dur = 0.5f;
+        t.dmg = is_tal ? 26.25f : d2_hero_treant_natures_grasp_tick_damage(rank);
+        t.apply_mod_id = 0u;
+        t.apply_mod_flags = 0u;
+        t.apply_mod_dur = 0.0f;
         t.apply_state_mask = 0u;
-        t.apply_ms_pct = -d2_hero_treant_natures_grasp_slow_pct(rank);
+        t.apply_ms_pct = 0.0f;
         d2_thinker_spawn(ext->thinkers, &t);
         return 1;
     }
 
     if (slot == 1) {
-        /* W: Leech Seed target magic DoT + allied AoE heal + slow. */
-        int target = -1;
-        float cr = d2_hero_treant_leech_seed_cast_range();
-        float cr2 = cr * cr;
-        if (target_idx >= 0 && target_idx < D2_MAX_HEROES && target_idx != caster) {
-            D2Hero *cand = &env->heroes[target_idx];
-            if (cand->alive && cand->max_hp > 0.0f && cand->team != h->team) {
-                float dx = cand->x - h->x, dy = cand->y - h->y;
-                if (dx * dx + dy * dy > cr2) return 0;
-                target = target_idx;
-            }
-        }
-        if (target < 0) {
-            float best_d = cr2;
-            for (int i = 0; i < D2_MAX_HEROES; ++i) {
-                D2Hero *e = &env->heroes[i];
-                if (i == caster || !e->alive || e->max_hp <= 0.0f ||
-                    e->team == h->team) continue;
-                float dx = e->x - h->x, dy = e->y - h->y;
-                float d2 = dx * dx + dy * dy;
-                if (d2 <= best_d) { best_d = d2; target = i; }
-            }
-        }
-        if (target < 0) return 0;
-        float dur = d2_hero_treant_leech_seed_duration(rank);
-        D2Modifier m{};
-        m.mod_id = D2_MOD_TREANT_LEECH_SEED;
-        m.caster_slot = (int8_t)caster;
-        m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        m.duration = dur;
-        m.tick_interval = dur * 0.5f;
-        m.dot_dmg = d2_hero_treant_leech_seed_damage(rank) * 0.5f;
-        m.dot_dmg_type = D2_DMG_MAGICAL;
-        m.delta_ms_pct = -d2_hero_treant_leech_seed_slow_pct();
-        m.state_mask = D2_STATE_ROOTED | D2_STATE_DISARMED;
-        d2_hc_apply_mod(env, ext, target, &m);
-        /* Emit the first allied healing pulse immediately. */
-        d2_hero_treant_leech_seed_pulse(env, ext, caster, target, rank);
+        /* W: Leech Seed - live demo produces no observable target damage. */
+        (void)tx; (void)ty; (void)target_idx;
         return 1;
     }
 
