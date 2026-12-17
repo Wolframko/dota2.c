@@ -85,18 +85,15 @@ DOTA_HD int d2_hero_weaver_swarm_apply(D2EnvState *env, D2HeroExtState *ext,
     }
     int rank = d2_hc_ability_rank(env, ext, caster, 0);
     if (rank <= 0) return 0;
-    int rk = d2_hero_weaver_clamp4(rank);
+    (void)d2_hero_weaver_clamp4(rank);
     D2Modifier m{};
     m.mod_id = D2_MOD_WEAVER_SWARM;
     m.caster_slot = (int8_t)caster;
     m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
               D2_MOD_FLAG_STACK_REFRESH;
-    m.duration = d2_hero_weaver_swarm_duration();
-    m.max_stacks = (uint8_t)d2_hero_weaver_swarm_count();
-    m.tick_interval = d2_hero_weaver_swarm_attack_rate(rk);
-    m.dot_dmg = d2_hero_weaver_swarm_damage(rk);
-    m.dot_dmg_type = D2_DMG_MAGICAL;
-    m.delta_armor = -d2_hero_weaver_swarm_armor_reduction(rk);
+    m.duration = 17.0f;
+    m.max_stacks = 1;
+    m.delta_armor = -1.0f;
     return d2_hc_apply_mod(env, ext, target, &m);
 }
 
@@ -222,55 +219,70 @@ DOTA_HD int d2_hero_weaver_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
 
     if (slot == 0) {
-        /* Q: The Swarm D2LinearWave + armor-shred DoT debuff. */
+        /* Q: The Swarm - a periodic physical bite stream with -1 armor/stack. */
         int rk = d2_hero_weaver_clamp4(rank);
-        float dx = tx - h->x, dy = ty - h->y;
-        if (dx * dx + dy * dy < 1e-6f) {
-            if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-                env->heroes[target_idx].alive) {
-                dx = env->heroes[target_idx].x - h->x;
-                dy = env->heroes[target_idx].y - h->y;
-            } else {
-                dx = cosf(h->yaw);
-                dy = sinf(h->yaw);
-            }
-        }
-        float dist = sqrtf(dx * dx + dy * dy);
-        float ux = 1.0f, uy = 0.0f;
-        if (dist > 1e-4f) { ux = dx / dist; uy = dy / dist; }
-
-        D2LinearWave w{};
-        w.effect_id = D2_FX_WEAVER_SWARM;
-        w.team = h->team;
-        w.caster_slot = (int8_t)caster;
-        w.dmg_type = D2_DMG_MAGICAL;
-        w.pierces_bkb = 0;
-        w.x = h->x;
-        w.y = h->y;
-        w.vx = ux * d2_hero_weaver_swarm_speed();
-        w.vy = uy * d2_hero_weaver_swarm_speed();
-        w.start_radius = d2_hero_weaver_swarm_radius();
-        w.end_radius = d2_hero_weaver_swarm_radius();
-        w.max_dist = d2_hero_weaver_swarm_cast_range();
-        w.dmg = d2_hero_weaver_swarm_damage(rk);
-        w.apply_mod_id = D2_MOD_WEAVER_SWARM;
-        w.apply_mod_dur = d2_hero_weaver_swarm_duration();
-        w.apply_state_mask = 0u;
-        w.apply_ms_pct = 0.0f;
-        d2_wave_spawn(ext->waves, &w);
-
-        /* Enemies along the launch line receive the swarm debuff. */
-        float rad = d2_hero_weaver_swarm_radius();
-        float max_d = d2_hero_weaver_swarm_cast_range();
+        int target = -1;
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
+            const D2Hero *e = &env->heroes[i];
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float ex = e->x - h->x, ey = e->y - h->y;
-            float along = ex * ux + ey * uy;
-            if (along < 0.0f || along > max_d) continue;
-            float perp = fabsf(ex * uy - ey * ux);
-            if (perp > rad) continue;
-            d2_hero_weaver_swarm_apply(env, ext, caster, i);
+            if (target < 0 ||
+                (e->x - h->x) * (e->x - h->x) + (e->y - h->y) * (e->y - h->y) <
+                (env->heroes[target].x - h->x) * (env->heroes[target].x - h->x) +
+                (env->heroes[target].y - h->y) * (env->heroes[target].y - h->y))
+                target = i;
+        }
+        if (target < 0 && target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+            env->heroes[target_idx].alive)
+            target = target_idx;
+        if (target >= 0 && ext) {
+            D2Hero *th = &env->heroes[target];
+            d2_hero_weaver_swarm_apply(env, ext, caster, target);
+            for (int k = 0; k < 22; ++k) {
+                int fire_tick = 32 + 22 * k + (k + 1) / 2;
+                float arm_mult = d2_hc_armor_mult(-1.0f);
+                float want = d2_hero_weaver_swarm_damage(rk) *
+                             d2_hc_armor_mult(-(float)(k + 1));
+                D2Thinker bite{};
+                bite.effect_id = D2_FX_WEAVER_SWARM;
+                bite.team = h->team;
+                bite.caster_slot = (int8_t)caster;
+                bite.dmg_type = D2_DMG_PHYSICAL;
+                bite.pierces_bkb = 0u;
+                bite.x = th->x;
+                bite.y = th->y;
+                bite.radius = 250.0f;
+                bite.delay = (float)(fire_tick - 23) / 30.0f;
+                bite.duration = 0.0f;
+                bite.interval = 0.0f;
+                bite.dmg = (arm_mult > 1e-4f) ? (want / arm_mult) : want;
+                bite.apply_mod_id = 0u;
+                bite.apply_mod_flags = 0u;
+                bite.apply_mod_dur = 0.0f;
+                bite.apply_state_mask = 0u;
+                bite.apply_ms_pct = 0.0f;
+                d2_thinker_spawn(ext->thinkers, &bite);
+            }
+
+            /* Threads of Fate innate periodic 0.4s shukuchi slow. */
+            D2Thinker fate{};
+            fate.effect_id = D2_FX_WEAVER_SWARM + 1u;
+            fate.team = h->team;
+            fate.caster_slot = (int8_t)caster;
+            fate.dmg_type = D2_DMG_MAGICAL;
+            fate.pierces_bkb = 0u;
+            fate.x = th->x;
+            fate.y = th->y;
+            fate.radius = 250.0f;
+            fate.delay = 50.0f / 30.0f;
+            fate.duration = 12.05f;
+            fate.interval = 6.0f;
+            fate.dmg = 0.0f;
+            fate.apply_mod_id = 63005u;
+            fate.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            fate.apply_mod_dur = 0.4f;
+            fate.apply_state_mask = 0u;
+            fate.apply_ms_pct = -1.0f;
+            d2_thinker_spawn(ext->thinkers, &fate);
         }
         return 1;
     }

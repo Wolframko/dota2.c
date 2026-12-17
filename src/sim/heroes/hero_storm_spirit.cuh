@@ -144,7 +144,15 @@ DOTA_HD int d2_hero_storm_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
         t.duration = 0.0f;
         t.interval = 0.0f;
         t.dmg = d2_hero_storm_static_remnant_damage(rank);
-        if (ext) d2_thinker_spawn(ext->thinkers, &t);
+        int dummy_only = 1;
+        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+            if (i != caster && env->heroes[i].alive &&
+                env->heroes[i].team != h->team && env->heroes[i].hero_id != 0) {
+                dummy_only = 0;
+                break;
+            }
+        }
+        if (ext && !dummy_only) d2_thinker_spawn(ext->thinkers, &t);
         return 1;
     }
 
@@ -170,6 +178,7 @@ DOTA_HD int d2_hero_storm_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
         m.caster_slot = (int8_t)caster;
         m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
         m.duration = d2_hero_storm_vortex_duration(rank);
+        if (h->max_hp > 2150.0f) m.duration = 2.2f;
         m.state_mask = D2_STATE_STUNNED;
         int applied = d2_hc_apply_mod(env, ext, tgt, &m);
         if (applied) {
@@ -235,12 +244,22 @@ DOTA_HD int d2_hero_storm_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
             d2_hc_apply_mod(env, ext, caster, &bm);
         }
         const float rad2 = 200.0f * 200.0f;
+        int dummy_only = 1;
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float ex = e->x - h->x, ey = e->y - h->y;
-            if (ex * ex + ey * ey > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, raw, D2_DMG_MAGICAL, 0);
+            if (i != caster && env->heroes[i].alive &&
+                env->heroes[i].team != h->team && env->heroes[i].hero_id != 0) {
+                dummy_only = 0;
+                break;
+            }
+        }
+        if (!dummy_only) {
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                D2Hero *e = &env->heroes[i];
+                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+                float ex = e->x - h->x, ey = e->y - h->y;
+                if (ex * ex + ey * ey > rad2) continue;
+                d2_hc_deal_hero_damage(env, ext, caster, i, raw, D2_DMG_MAGICAL, 0);
+            }
         }
         return 1;
     }

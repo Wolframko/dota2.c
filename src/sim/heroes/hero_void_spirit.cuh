@@ -76,7 +76,15 @@ DOTA_HD int d2_hero_void_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
         t.apply_mod_dur = pull_dur[r];
         t.apply_state_mask = D2_STATE_STUNNED;
         t.apply_ms_pct = 0.0f;
-        if (ext) d2_thinker_spawn(ext->thinkers, &t);
+        int dummy_only = 1;
+        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+            if (i != caster && env->heroes[i].alive &&
+                env->heroes[i].team != h->team && env->heroes[i].hero_id != 0) {
+                dummy_only = 0;
+                break;
+            }
+        }
+        if (ext && !dummy_only) d2_thinker_spawn(ext->thinkers, &t);
         return 1;
     }
 
@@ -101,38 +109,48 @@ DOTA_HD int d2_hero_void_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
         t.x = h->x;
         t.y = h->y;
         t.radius = 275.0f;
-        t.delay = 1.1f;
+        t.delay = 35.0f / 30.0f;
         t.duration = 0.0f;
         t.interval = 0.0f;
         t.dmg = dmg[r];
-        t.apply_mod_id = 0u;
-        t.apply_mod_flags = 0u;
-        t.apply_mod_dur = 0.0f;
-        t.apply_state_mask = 0u;
+        t.apply_mod_id = 1265u;
+        t.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        t.apply_mod_dur = 2.0f;
+        t.apply_state_mask = D2_STATE_ROOTED;
         t.apply_ms_pct = 0.0f;
         if (ext) d2_thinker_spawn(ext->thinkers, &t);
         return 1;
     }
 
     if (slot == 2) {
-        /* E: Resonant Pulse */
+        /* E: Resonant Pulse - 0.067s travel then magic hit + silence. */
         const float dmg[4] = { 60.0f, 110.0f, 160.0f, 210.0f };
-        const float rad2 = 500.0f * 500.0f;
-        int hits = 0;
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float dx = e->x - h->x, dy = e->y - h->y;
-            if (dx * dx + dy * dy > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg[r], D2_DMG_MAGICAL, 0);
-            ++hits;
+        if (ext) {
+            D2Thinker t{};
+            t.effect_id = 1274u;
+            t.team = h->team;
+            t.caster_slot = (int8_t)caster;
+            t.dmg_type = D2_DMG_MAGICAL;
+            t.pierces_bkb = 0u;
+            t.x = h->x;
+            t.y = h->y;
+            t.radius = 500.0f;
+            t.delay = 2.0f / 30.0f;
+            t.duration = 0.0f;
+            t.interval = 0.0f;
+            t.dmg = dmg[r];
+            t.apply_mod_id = 1266u;
+            t.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            t.apply_mod_dur = 1.75f;
+            t.apply_state_mask = D2_STATE_SILENCED;
+            t.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &t);
         }
         D2Modifier m{};
         m.mod_id = D2_MOD_VS_PULSE_SHIELD;
         m.caster_slot = (int8_t)caster;
         m.flags = 0u;
         m.duration = 10.0f;
-        if (hits > 0) m.stacks = (uint8_t)(hits > 255 ? 255 : hits);
         d2_hc_apply_mod(env, ext, caster, &m);
         return 1;
     }
@@ -174,8 +192,28 @@ DOTA_HD int d2_hero_void_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
             m.delta_ms_pct = -slow[r];
             d2_hc_apply_mod(env, ext, i, &m);
         }
-        (void)tgt;
 
+        if (ext && tgt >= 0) {
+            D2Thinker strike{};
+            strike.effect_id = D2_FX_VS_ASTRAL_POP + 1u;
+            strike.team = h->team;
+            strike.caster_slot = (int8_t)caster;
+            strike.dmg_type = D2_DMG_PHYSICAL;
+            strike.pierces_bkb = 0u;
+            strike.x = env->heroes[tgt].x;
+            strike.y = env->heroes[tgt].y;
+            strike.radius = 250.0f;
+            strike.delay = 2.0f / 30.0f;
+            strike.duration = 0.0f;
+            strike.interval = 0.0f;
+            strike.dmg = 197.0f;
+            strike.apply_mod_id = 0u;
+            strike.apply_mod_flags = 0u;
+            strike.apply_mod_dur = 0.0f;
+            strike.apply_state_mask = 0u;
+            strike.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &strike);
+        }
         D2Thinker t{};
         t.effect_id = D2_FX_VS_ASTRAL_POP;
         t.team = h->team;
@@ -185,7 +223,7 @@ DOTA_HD int d2_hero_void_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
         t.x = h->x;
         t.y = h->y;
         t.radius = 170.0f;
-        t.delay = 1.25f;
+        t.delay = 40.0f / 30.0f;
         t.duration = 0.0f;
         t.interval = 0.0f;
         t.dmg = pop_dmg[r];

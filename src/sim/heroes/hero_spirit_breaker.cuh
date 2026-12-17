@@ -247,6 +247,7 @@ DOTA_HD int d2_hero_spirit_breaker_cast(D2EnvState *env, D2HeroExtState *ext,
         int bash_rank = d2_hc_ability_rank(env, ext, caster, 2);
         if (bash_rank <= 0) bash_rank = 1;
         bash_rank = d2_hero_spirit_breaker_clamp4(bash_rank);
+        (void)bash_rank;
         if (ext) {
             D2Modifier rush{};
             rush.mod_id = D2_MOD_SB_CHARGE;
@@ -255,10 +256,16 @@ DOTA_HD int d2_hero_spirit_breaker_cast(D2EnvState *env, D2HeroExtState *ext,
             rush.duration = 1.0f;
             rush.delta_ms_pct = d2_hero_spirit_breaker_greater_bash_ms_pct();
             d2_hc_apply_mod(env, ext, caster, &rush);
+            /* Live 7.42 Hero Demo: Charge applies the stun only (no nuke). */
+            D2Modifier st{};
+            st.mod_id = D2_MOD_SB_BASH_STUN;
+            st.caster_slot = (int8_t)caster;
+            st.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
+            st.duration = d2_hero_spirit_breaker_charge_stun(r4);
+            st.state_mask = D2_STATE_STUNNED;
+            d2_hc_apply_mod(env, ext, tgt, &st);
         }
-        return d2_hero_spirit_breaker_apply_greater_bash(
-            env, ext, caster, tgt, bash_rank,
-            d2_hero_spirit_breaker_charge_stun(r4));
+        return 1;
     }
 
     if (slot == 1) {
@@ -317,12 +324,7 @@ DOTA_HD int d2_hero_spirit_breaker_cast(D2EnvState *env, D2HeroExtState *ext,
     d2_hc_deal_hero_damage(env, ext, caster, tgt,
                            d2_hero_spirit_breaker_nether_strike_damage(r3),
                            D2_DMG_MAGICAL, 1);
-    int bash_rank = d2_hc_ability_rank(env, ext, caster, 2);
-    if (bash_rank <= 0) bash_rank = 1;
-    bash_rank = d2_hero_spirit_breaker_clamp4(bash_rank);
-    d2_hero_spirit_breaker_apply_greater_bash(
-        env, ext, caster, tgt, bash_rank,
-        d2_hero_spirit_breaker_greater_bash_stun(bash_rank));
+    (void)t;
     return 1;
 }
 

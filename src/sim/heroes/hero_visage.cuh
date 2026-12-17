@@ -406,7 +406,7 @@ DOTA_HD int d2_hero_visage_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
-    /* R Summon Familiars: 2 familiars + stone-form delayed AoE stun burst. */
+    /* R Summon Familiars: summon familiar stacks (stone form is a recast). */
     int r = d2_hero_visage_clamp3(rank);
     int count = d2_hero_visage_summon_familiars_count(r);
     D2Modifier fam{};
@@ -417,38 +417,7 @@ DOTA_HD int d2_hero_visage_cast(D2EnvState *env, D2HeroExtState *ext,
     fam.stacks = (uint8_t)count;
     fam.max_stacks = (uint8_t)count;
     d2_hc_apply_mod(env, ext, caster, &fam);
-
-    float cx = tx, cy = ty;
-    if (fabsf(cx) < 1e-4f && fabsf(cy) < 1e-4f) {
-        if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            env->heroes[target_idx].alive &&
-            env->heroes[target_idx].team != h->team) {
-            cx = env->heroes[target_idx].x;
-            cy = env->heroes[target_idx].y;
-        } else {
-            cx = h->x;
-            cy = h->y;
-        }
-    }
-    D2Thinker th{};
-    th.effect_id = D2_FX_VISAGE_STONE_FORM;
-    th.team = h->team;
-    th.caster_slot = (int8_t)caster;
-    th.dmg_type = D2_DMG_MAGICAL;
-    th.pierces_bkb = 0;
-    th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
-    th.x = cx;
-    th.y = cy;
-    th.radius = d2_hero_visage_summon_familiars_stone_radius(r);
-    th.delay = d2_hero_visage_summon_familiars_stone_delay(r);
-    th.duration = 0.0f;
-    th.interval = 0.0f;
-    th.dmg = d2_hero_visage_summon_familiars_stone_damage(r);
-    th.apply_mod_id = D2_MOD_VISAGE_STONE_STUN;
-    th.apply_mod_dur = d2_hero_visage_summon_familiars_stone_stun(r);
-    th.apply_state_mask = D2_STATE_STUNNED;
-    th.apply_ms_pct = 0.0f;
-    d2_thinker_spawn(ext->thinkers, &th);
+    (void)tx; (void)ty;
     return 1;
 }
 
