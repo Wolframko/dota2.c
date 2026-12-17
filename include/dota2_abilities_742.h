@@ -64,13 +64,18 @@ typedef struct D2HeroAbilityKit {
 /* Default balanced 5v5 OpenAI-Five style draft:
  * Radiant: Anti-Mage (1), Shadow Fiend (11), Earthshaker (7), Crystal Maiden (5), Lina (25)
  * Dire:    Juggernaut (8), Queen of Pain (39), Axe (2), Lion (26), Witch Doctor (30) */
-static const int32_t D2_DEFAULT_5V5_LINEUP[D2_MAX_HEROES] = {
+D2_DEFINE_CONST_TABLE(int32_t, D2_DEFAULT_5V5_LINEUP, [D2_MAX_HEROES], {
     1, 11, 7, 5, 25,
     8, 39, 2, 26, 30
-};
+})
+#ifdef __CUDA_ARCH__
+#define D2_DEFAULT_5V5_LINEUP D2_DEFAULT_5V5_LINEUP_DEV
+#else
+#define D2_DEFAULT_5V5_LINEUP D2_DEFAULT_5V5_LINEUP_HOST
+#endif
 
 #define D2_KIT_COUNT 20
-static const D2HeroAbilityKit D2_HERO_KITS_742[D2_KIT_COUNT] = {
+D2_DEFINE_CONST_TABLE(D2HeroAbilityKit, D2_HERO_KITS_742, [D2_KIT_COUNT], {
     /* 1: Anti-Mage (Q Mana Break passive, W Blink, E Counterspell buff, R Mana Void AoE) */
     { 1,
       { D2_OP_PASSIVE, D2_DMG_PHYSICAL, 0, 0, {0,0,0,0}, {0,0,0,0}, {28,40,52,64}, {0,0,0,0}, 0.0f, 0.0f, 0.0f, 0.0f },
@@ -210,11 +215,16 @@ static const D2HeroAbilityKit D2_HERO_KITS_742[D2_KIT_COUNT] = {
       { D2_OP_SLOW_AOE, D2_DMG_MAGICAL, 0, 0, {70,70,70,70}, {14,14,14,14}, {110,160,210,260}, {4,4,4,4}, 0.20f, 900.0f, 380.0f, 0.2f },
       { D2_OP_PASSIVE, D2_DMG_MAGICAL, 0, 0, {0,0,0,0}, {0,0,0,0}, {0,0,0,0}, {0,0,0,0}, 0.0f, 0.0f, 0.0f, 0.0f },
       { D2_OP_DOT_UNIT, D2_DMG_MAGICAL, 1, 1, {125,175,250,250}, {50,40,30,30}, {320,480,640,640}, {5,5,5,5}, 0.50f, 500.0f, 0.0f, 0.3f } },
-};
+})
+#ifdef __CUDA_ARCH__
+#define D2_HERO_KITS_742 D2_HERO_KITS_742_DEV
+#else
+#define D2_HERO_KITS_742 D2_HERO_KITS_742_HOST
+#endif
 
 /* Role-derived fallback kits for the remaining 107 heroes in D2_ALL_HEROES_742
  * indexed by primary_attr: 0=STR brawler, 1=AGI carry, 2=INT nuker, 3=Universal utility. */
-static const D2HeroAbilityKit D2_FALLBACK_KITS[4] = {
+D2_DEFINE_CONST_TABLE(D2HeroAbilityKit, D2_FALLBACK_KITS, [4], {
     /* 0 = STR brawler: Q AoE stun, W AoE slow, E self-buff, R heavy AoE stun */
     { 0,
       { D2_OP_STUN_AOE, D2_DMG_MAGICAL, 0, 0, {100,110,120,130}, {15,14,13,12}, {90,150,210,270}, {1.2f,1.4f,1.6f,1.8f}, 0.0f, 500.0f, 260.0f, 0.35f },
@@ -239,7 +249,12 @@ static const D2HeroAbilityKit D2_FALLBACK_KITS[4] = {
       { D2_OP_HEAL_AOE, D2_DMG_MAGICAL, 0, 0, {100,115,130,145}, {15,14,13,12}, {120,185,250,315}, {0,0,0,0}, 0.0f, 550.0f, 350.0f, 0.3f },
       { D2_OP_STUN_UNIT, D2_DMG_MAGICAL, 0, 0, {95,105,115,125}, {15,14,13,12}, {75,125,175,225}, {1.3f,1.6f,1.9f,2.2f}, 0.0f, 650.0f, 0.0f, 0.3f },
       { D2_OP_STUN_AOE, D2_DMG_MAGICAL, 1, 0, {175,250,325,325}, {105,90,75,75}, {250,375,500,500}, {1.5f,1.75f,2.0f,2.0f}, 0.0f, 650.0f, 420.0f, 0.35f } },
-};
+})
+#ifdef __CUDA_ARCH__
+#define D2_FALLBACK_KITS D2_FALLBACK_KITS_DEV
+#else
+#define D2_FALLBACK_KITS D2_FALLBACK_KITS_HOST
+#endif
 
 DOTA_HD int d2_find_hero_742_index(int32_t hero_id) {
     /* Binary search over hero_id-sorted D2_ALL_HEROES_742[127] */

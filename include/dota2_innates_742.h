@@ -82,7 +82,18 @@ typedef struct D2HeroInnate742 {
     float attr_dmg_pct_bonus;
 } D2HeroInnate742;
 
-static const D2HeroInnate742 D2_INNATES_742[D2_INNATES_742_COUNT] = {
+#ifndef D2_DEFINE_CONST_TABLE
+#if defined(__CUDACC__)
+#define D2_DEFINE_CONST_TABLE(type, name, dims, ...) \
+    static const type name##_HOST dims = __VA_ARGS__; \
+    __device__ static const type name##_DEV dims = __VA_ARGS__;
+#else
+#define D2_DEFINE_CONST_TABLE(type, name, dims, ...) \
+    static const type name##_HOST dims = __VA_ARGS__;
+#endif
+#endif
+
+D2_DEFINE_CONST_TABLE(D2HeroInnate742, D2_INNATES_742, [D2_INNATES_742_COUNT], {
     { 6, 0u, 0u, {0u, 0u, 0u}, 0.48216667f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* hero_id */
     { 10, 0u, 0u, {0u, 0u, 0u}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.15f, 0.0f, 0.0f, 0.0f, 0.0f, 0.25f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* hero_id */
     { 15, 0u, 0u, {0u, 0u, 0u}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.01f, 0.01f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* hero_id */
@@ -105,7 +116,13 @@ static const D2HeroInnate742 D2_INNATES_742[D2_INNATES_742_COUNT] = {
     { 126, 0u, 0u, {0u, 0u, 0u}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.15f }, /* hero_id */
     { 135, 0u, 0u, {0u, 0u, 0u}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.08982f, 0.00998f, 0.0f, 0.0f, 0.0f, 0.0f }, /* hero_id */
     { 145, 0u, 0u, {0u, 0u, 0u}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.12f, 0.12f, 0.0f }, /* hero_id */
-};
+})
+
+#ifdef __CUDA_ARCH__
+#define D2_INNATES_742 D2_INNATES_742_DEV
+#else
+#define D2_INNATES_742 D2_INNATES_742_HOST
+#endif
 
 DOTA_HD const D2HeroInnate742 *d2_find_innate_742(int32_t hero_id) {
     int lo = 0;

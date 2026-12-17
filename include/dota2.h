@@ -10,6 +10,17 @@
 #define DOTA_HD static inline
 #endif
 
+#ifndef D2_DEFINE_CONST_TABLE
+#if defined(__CUDACC__)
+#define D2_DEFINE_CONST_TABLE(type, name, dims, ...) \
+    static const type name##_HOST dims = __VA_ARGS__; \
+    __device__ static const type name##_DEV dims = __VA_ARGS__;
+#else
+#define D2_DEFINE_CONST_TABLE(type, name, dims, ...) \
+    static const type name##_HOST dims = __VA_ARGS__;
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

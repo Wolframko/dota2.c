@@ -46,7 +46,18 @@ typedef struct D2AbilitySpec742 {
     float    channel_time;
 } D2AbilitySpec742;
 
-static const D2AbilitySpec742 D2_ABILITY_SPECS_742[D2_ABILITY_SPECS_742_HERO_COUNT][D2_ABILITY_SPECS_742_SLOT_COUNT] = {
+#ifndef D2_DEFINE_CONST_TABLE
+#if defined(__CUDACC__)
+#define D2_DEFINE_CONST_TABLE(type, name, dims, ...) \
+    static const type name##_HOST dims = __VA_ARGS__; \
+    __device__ static const type name##_DEV dims = __VA_ARGS__;
+#else
+#define D2_DEFINE_CONST_TABLE(type, name, dims, ...) \
+    static const type name##_HOST dims = __VA_ARGS__;
+#endif
+#endif
+
+D2_DEFINE_CONST_TABLE(D2AbilitySpec742, D2_ABILITY_SPECS_742, [D2_ABILITY_SPECS_742_HERO_COUNT][D2_ABILITY_SPECS_742_SLOT_COUNT], {
     { /* hero_id 1 */
       { 1, 0, 4, 0, 1, 0, 0, 0.0f, {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f },
       { 1, 1, 4, 2, 0, 0, 0, 0.4f, {875.0f, 950.0f, 1025.0f, 1100.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {60.0f, 55.0f, 50.0f, 45.0f}, {10.5f, 9.0f, 7.5f, 6.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f },
@@ -809,7 +820,13 @@ static const D2AbilitySpec742 D2_ABILITY_SPECS_742[D2_ABILITY_SPECS_742_HERO_COU
       { 155, 2, 4, 3, 2, 0, 0, 0.2f, {800.0f, 800.0f, 800.0f, 800.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {40.0f, 40.0f, 40.0f, 40.0f}, {25.0f, 25.0f, 25.0f, 25.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {15.0f, 20.0f, 25.0f, 30.0f}, 0.0f, 0.0f },
       { 155, 3, 3, 4, 2, 0, 0, 0.0f, {0.0f, 0.0f, 0.0f, 0.0f}, {800.0f, 800.0f, 800.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {1.5f, 1.5f, 1.5f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {5.0f, 5.0f, 5.0f, 0.0f}, 0.0f, 0.0f },
     },
-};
+})
+
+#ifdef __CUDA_ARCH__
+#define D2_ABILITY_SPECS_742 D2_ABILITY_SPECS_742_DEV
+#else
+#define D2_ABILITY_SPECS_742 D2_ABILITY_SPECS_742_HOST
+#endif
 
 DOTA_HD const D2AbilitySpec742 *d2_get_ability_spec_742(int32_t hero_id, int32_t slot) {
     int lo = 0;

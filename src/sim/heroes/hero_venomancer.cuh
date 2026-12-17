@@ -398,7 +398,7 @@ DOTA_HD int d2_hero_venomancer_cast(D2EnvState *env, D2HeroExtState *ext,
         int r4 = d2_hero_venomancer_clamp4(rank);
         int tgt = d2_hero_venomancer_pick_enemy(env, caster, target_idx, tx, ty,
                                                  range_tab[r4 - 1]);
-        if (tgt < 0) return 0;
+        if (tgt < 0 || tgt >= D2_MAX_HEROES) return 0;
         d2_hc_deal_hero_damage(env, ext, caster, tgt,
                                d2_hero_venomancer_snakebite_base_damage(r4),
                                D2_DMG_MAGICAL, 0);
@@ -467,7 +467,7 @@ DOTA_HD int d2_hero_venomancer_cast(D2EnvState *env, D2HeroExtState *ext,
     /* slot == 3: Noxious Plague - impact magic + spreading max-HP DoT/slow. */
     int r3 = d2_hero_venomancer_clamp3(rank);
     int tgt = d2_hero_venomancer_pick_enemy(env, caster, target_idx, tx, ty, 900.0f);
-    if (tgt < 0) return 0;
+    if (tgt < 0 || tgt >= D2_MAX_HEROES) return 0;
     d2_hc_deal_hero_damage(env, ext, caster, tgt,
                            d2_hero_venomancer_noxious_plague_impact_damage(r3),
                            D2_DMG_MAGICAL, 0);

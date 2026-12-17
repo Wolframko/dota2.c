@@ -1436,7 +1436,7 @@ DOTA_HD void d2_sim_damage_creep(D2EnvState *env, int ci, float dmg,
 
 /* 3-lane world waypoints (Radiant base -> Dire base), real 7.42 map corners:
  * top lane via (-6100, 5400), mid diagonal, bot lane via (5800, -5600). */
-static const float D2_SIM_LANE_WP[3][9][2] = {
+D2_DEFINE_CONST_TABLE(float, D2_SIM_LANE_WP, [3][9][2], {
     { /* lane 0: top */
         { -6000.0f, -5200.0f }, { -6000.0f, -4000.0f }, { -6000.0f, -1500.0f },
         { -6000.0f,  1500.0f }, { -6100.0f,  5400.0f }, { -1700.0f,  5800.0f },
@@ -1452,20 +1452,30 @@ static const float D2_SIM_LANE_WP[3][9][2] = {
         {  1700.0f, -6000.0f }, {  5800.0f, -5600.0f }, {  6000.0f, -1500.0f },
         {  6000.0f,  1500.0f }, {  6000.0f,  4000.0f }, {  5800.0f,  5800.0f }
     }
-};
+})
+#ifdef __CUDA_ARCH__
+#define D2_SIM_LANE_WP D2_SIM_LANE_WP_DEV
+#else
+#define D2_SIM_LANE_WP D2_SIM_LANE_WP_HOST
+#endif
 
 /* 18 neutral jungle camps: 0..8 Radiant, 9..17 Dire. */
-static const float D2_SIM_CAMP_POS[D2_MAX_CAMPS][2] = {
+D2_DEFINE_CONST_TABLE(float, D2_SIM_CAMP_POS, [D2_MAX_CAMPS][2], {
     { -4200.0f, -3000.0f }, { -3000.0f, -4200.0f }, { -3200.0f, -2200.0f },
     { -2200.0f, -3200.0f }, { -5000.0f, -3600.0f }, { -3600.0f, -5000.0f },
     { -5200.0f, -4200.0f }, { -4200.0f, -5200.0f }, { -2000.0f, -3800.0f },
     {  4200.0f,  3000.0f }, {  3000.0f,  4200.0f }, {  3200.0f,  2200.0f },
     {  2200.0f,  3200.0f }, {  5000.0f,  3600.0f }, {  3600.0f,  5000.0f },
     {  5200.0f,  4200.0f }, {  4200.0f,  5200.0f }, {  2000.0f,  3800.0f }
-};
+})
+#ifdef __CUDA_ARCH__
+#define D2_SIM_CAMP_POS D2_SIM_CAMP_POS_DEV
+#else
+#define D2_SIM_CAMP_POS D2_SIM_CAMP_POS_HOST
+#endif
 
 /* 24 structures: team*12 + local; local order top/mid/bot T1..T3, T4, T4, Ancient. */
-static const float D2_SIM_TOWER_POS[2][12][2] = {
+D2_DEFINE_CONST_TABLE(float, D2_SIM_TOWER_POS, [2][12][2], {
     { { -6000.0f,  1500.0f }, { -6000.0f, -1500.0f }, { -6000.0f, -4000.0f },
       { -2400.0f, -2400.0f }, { -4000.0f, -4000.0f }, { -5200.0f, -5200.0f },
       {  1700.0f, -6000.0f }, { -1600.0f, -6000.0f }, { -4300.0f, -6000.0f },
@@ -1474,7 +1484,12 @@ static const float D2_SIM_TOWER_POS[2][12][2] = {
       {  2400.0f,  2400.0f }, {  4000.0f,  4000.0f }, {  5200.0f,  5200.0f },
       {  6000.0f, -1500.0f }, {  6000.0f,  1500.0f }, {  6000.0f,  4000.0f },
       {  4700.0f,  4200.0f }, {  4200.0f,  4700.0f }, {  5800.0f,  5800.0f } }
-};
+})
+#ifdef __CUDA_ARCH__
+#define D2_SIM_TOWER_POS D2_SIM_TOWER_POS_DEV
+#else
+#define D2_SIM_TOWER_POS D2_SIM_TOWER_POS_HOST
+#endif
 
 DOTA_HD int d2_sim_slot_lane_5v5(int slot) {
     if (slot == 0 || slot == 3) return 2; /* Radiant safe lane = bot */
