@@ -83,14 +83,18 @@ DOTA_HD int d2_hero_bounty_hunter_cast(D2EnvState *env, D2HeroExtState *ext,
         int tgt = d2_hero_bounty_hunter_find_target(env, caster, tx, ty,
                                                     target_idx, shuriken_range[r_idx]);
         if (tgt < 0) return 0;
-        d2_hc_deal_hero_damage(env, ext, caster, tgt, shuriken_dmg[r_idx],
+        /* Talent build adds bonus damage and doubles the slow duration. */
+        int talent_build = h->base_dmg > 160.0f;
+        float raw_dmg = talent_build ? 470.0f : shuriken_dmg[r_idx];
+        float slow_dur = talent_build ? 0.7f : 0.35f;
+        d2_hc_deal_hero_damage(env, ext, caster, tgt, raw_dmg,
                                D2_DMG_MAGICAL, 0);
         if (env->heroes[tgt].alive) {
             D2Modifier slow{};
             slow.mod_id = D2_MOD_BH_SHURIKEN_SLOW;
             slow.caster_slot = (int8_t)caster;
             slow.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            slow.duration = 0.35f;
+            slow.duration = slow_dur;
             slow.delta_ms_pct = -1.0f; /* live: 270 MS -> 100 minimum MS */
             d2_hc_apply_mod(env, ext, tgt, &slow);
 

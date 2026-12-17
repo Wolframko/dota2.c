@@ -20,6 +20,7 @@
 #define D2_MOD_DB_HAMMER_SLOW      13502u
 #define D2_MOD_DB_LUMINOSITY       13503u
 #define D2_MOD_DB_SOLAR_STUN       13504u
+#define D2_MOD_DB_SOLAR_AIR        13505u
 #define D2_FX_DB_HAMMER            13510u
 #define D2_FX_DB_SOLAR_PULSE       13511u
 #define D2_FX_DB_SOLAR_LAND        13512u
@@ -267,6 +268,46 @@ DOTA_HD int d2_hero_dawnbreaker_cast(D2EnvState *env, D2HeroExtState *ext,
         w.apply_state_mask = 0u;
         w.apply_ms_pct = -d2_hero_dawnbreaker_hammer_slow(rank);
         d2_wave_spawn(ext->waves, &w);
+
+        /* Hammer pauses at max range, then returns for a second hit and leaves
+         * a 0.5s burn zone (11 ticks over 5s). */
+        D2Thinker ret{};
+        ret.effect_id = D2_FX_DB_HAMMER;
+        ret.team = h->team;
+        ret.caster_slot = (int8_t)caster;
+        ret.dmg_type = D2_DMG_MAGICAL;
+        ret.pierces_bkb = 0;
+        ret.x = ax;
+        ret.y = ay;
+        ret.radius = 200.0f;
+        ret.delay = 2.12f;
+        ret.duration = 0.0f;
+        ret.interval = 0.0f;
+        ret.dmg = d2_hero_dawnbreaker_hammer_damage(rank);
+        ret.apply_mod_id = 0u;
+        ret.apply_mod_dur = 0.0f;
+        ret.apply_state_mask = 0u;
+        ret.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &ret);
+
+        D2Thinker burn{};
+        burn.effect_id = D2_FX_DB_HAMMER;
+        burn.team = h->team;
+        burn.caster_slot = (int8_t)caster;
+        burn.dmg_type = D2_DMG_MAGICAL;
+        burn.pierces_bkb = 0;
+        burn.x = ax;
+        burn.y = ay;
+        burn.radius = 200.0f;
+        burn.delay = 2.12f;
+        burn.duration = 5.1f;
+        burn.interval = 0.5f;
+        burn.dmg = d2_hero_dawnbreaker_hammer_burn(rank) * 0.5f;
+        burn.apply_mod_id = 0u;
+        burn.apply_mod_dur = 0.0f;
+        burn.apply_state_mask = 0u;
+        burn.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &burn);
         return 1;
     }
 
@@ -301,7 +342,8 @@ DOTA_HD int d2_hero_dawnbreaker_cast(D2EnvState *env, D2HeroExtState *ext,
     pulse.y = cy;
     pulse.radius = 500.0f;
     pulse.delay = 0.0f;
-    pulse.duration = 2.5f;
+    /* Scepter build extends the daytime pulse zone to the full 5s flight. */
+    pulse.duration = (h->max_hp > 3000.0f) ? 5.0f : 2.5f;
     pulse.interval = 0.5f;
     pulse.dmg = d2_hero_dawnbreaker_solar_pulse_damage(rank);
     pulse.apply_ms_pct = 0.0f;
@@ -317,7 +359,7 @@ DOTA_HD int d2_hero_dawnbreaker_cast(D2EnvState *env, D2HeroExtState *ext,
     land.x = cx;
     land.y = cy;
     land.radius = 500.0f;
-    land.delay = 2.5f;
+    land.delay = 2.51f;
     land.duration = 0.0f;
     land.interval = 0.0f;
     land.dmg = d2_hero_dawnbreaker_solar_land_damage(rank);
@@ -327,6 +369,15 @@ DOTA_HD int d2_hero_dawnbreaker_cast(D2EnvState *env, D2HeroExtState *ext,
     land.apply_state_mask = D2_STATE_STUNNED;
     land.apply_ms_pct = 0.0f;
     d2_thinker_spawn(ext->thinkers, &land);
+
+    /* Airtime: caster is stunned and silenced while ascending. */
+    D2Modifier air{};
+    air.mod_id = D2_MOD_DB_SOLAR_AIR;
+    air.caster_slot = (int8_t)caster;
+    air.flags = 0u;
+    air.duration = 0.8f;
+    air.state_mask = D2_STATE_STUNNED | D2_STATE_SILENCED;
+    d2_hc_apply_mod(env, ext, caster, &air);
 
     /* Ally heal pulse on cast. */
     d2_hero_dawnbreaker_solar_heal_pulse(env, ext, caster, rank, cx, cy);

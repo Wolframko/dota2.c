@@ -444,6 +444,15 @@ DOTA_HD int d2_hero_grimstroke_cast(D2EnvState *env, D2HeroExtState *ext,
         m.dot_dmg_type = D2_DMG_MAGICAL;
         m.state_mask = D2_STATE_SILENCED;
         d2_hc_apply_mod(env, ext, tgt, &m);
+        /* First latch damage lands ~0.27s after the cast, then every 0.5s. */
+        for (int mi = 0; mi < D2_MAX_MODS_PER_HERO; ++mi) {
+            D2Modifier *pm = &ext->mods[tgt].mods[mi];
+            if (pm->active && pm->mod_id == D2_MOD_GRIMSTROKE_PHANTOM_EMBRACE &&
+                pm->caster_slot == (int8_t)caster) {
+                pm->tick_accum = 0.22f;
+                break;
+            }
+        }
 
         D2Thinker rend{};
         rend.effect_id = D2_FX_GRIMSTROKE_PHANTOM_EMBRACE_REND;
@@ -455,7 +464,7 @@ DOTA_HD int d2_hero_grimstroke_cast(D2EnvState *env, D2HeroExtState *ext,
         rend.x = tx0;
         rend.y = ty0;
         rend.radius = 200.0f;
-        rend.delay = latch;
+        rend.delay = latch + 0.28f;
         rend.duration = 0.0f;
         rend.interval = 0.0f;
         rend.dmg = d2_hero_grimstroke_phantom_embrace_pop_damage(r);
@@ -476,6 +485,15 @@ DOTA_HD int d2_hero_grimstroke_cast(D2EnvState *env, D2HeroExtState *ext,
             env->heroes[target_idx].max_hp > 0.0f &&
             env->heroes[target_idx].team == h->team) {
             ally = target_idx;
+        } else {
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                if (i == caster) continue;
+                const D2Hero *cand = &env->heroes[i];
+                if (!cand->alive || cand->max_hp <= 0.0f ||
+                    cand->team != h->team) continue;
+                ally = i;
+                break;
+            }
         }
         D2Hero *a = &env->heroes[ally];
         float ax = a->x, ay = a->y;
@@ -489,6 +507,7 @@ DOTA_HD int d2_hero_grimstroke_cast(D2EnvState *env, D2HeroExtState *ext,
         buff.delta_ms_pct = d2_hero_grimstroke_ink_swell_ms_pct(r);
         d2_hc_apply_mod(env, ext, ally, &buff);
 
+        /* Ink Swell pulses 14 times at 0.2s, then detonates near 3s. */
         D2Thinker dot{};
         dot.effect_id = D2_FX_GRIMSTROKE_INK_SWELL_DOT;
         dot.team = h->team;
@@ -499,8 +518,8 @@ DOTA_HD int d2_hero_grimstroke_cast(D2EnvState *env, D2HeroExtState *ext,
         dot.x = ax;
         dot.y = ay;
         dot.radius = d2_hero_grimstroke_ink_swell_radius(r);
-        dot.delay = 0.0f;
-        dot.duration = dur;
+        dot.delay = 0.28f;
+        dot.duration = 2.72f;
         dot.interval = d2_hero_grimstroke_ink_swell_tick_interval(r);
         dot.dmg = d2_hero_grimstroke_ink_swell_damage_per_tick(r);
         dot.apply_mod_id = 0u;
@@ -520,7 +539,7 @@ DOTA_HD int d2_hero_grimstroke_cast(D2EnvState *env, D2HeroExtState *ext,
         burst.x = ax;
         burst.y = ay;
         burst.radius = d2_hero_grimstroke_ink_swell_radius(r);
-        burst.delay = dur;
+        burst.delay = 3.01f;
         burst.duration = 0.0f;
         burst.interval = 0.0f;
         burst.dmg = d2_hero_grimstroke_ink_swell_max_damage(r);

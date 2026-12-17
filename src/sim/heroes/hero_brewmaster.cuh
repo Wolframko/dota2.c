@@ -265,24 +265,39 @@ DOTA_HD int d2_hero_brewmaster_cast(D2EnvState *env, D2HeroExtState *ext,
         float r2 = rad * rad;
         float slow = d2_hero_brewmaster_cinder_brew_slow_pct(r4);
         float impact = d2_hero_brewmaster_cinder_brew_impact_damage(r4);
-        float tick = d2_hero_brewmaster_cinder_brew_ignite_tick(r4);
         float dur = d2_hero_brewmaster_cinder_brew_duration();
+        /* Cinder Brew arms first, then detonates ~0.45s after the cast. */
+        if (ext) {
+            D2Thinker burst{};
+            burst.effect_id = 57611u;
+            burst.team = h->team;
+            burst.caster_slot = (int8_t)caster;
+            burst.dmg_type = D2_DMG_PHYSICAL;
+            burst.pierces_bkb = 0;
+            burst.x = cx;
+            burst.y = cy;
+            burst.radius = rad;
+            burst.delay = 0.45f;
+            burst.duration = 0.0f;
+            burst.interval = 0.0f;
+            burst.dmg = impact;
+            burst.apply_mod_id = 0u;
+            burst.apply_mod_dur = 0.0f;
+            burst.apply_state_mask = 0u;
+            burst.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &burst);
+        }
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
             float ex = e->x - cx, ey = e->y - cy;
             if (ex * ex + ey * ey > r2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, impact,
-                                   D2_DMG_PHYSICAL, 0);
-            if (!e->alive || !ext) continue;
+            if (!ext) continue;
             D2Modifier m{};
             m.mod_id = D2_MOD_BRM_CINDER_BREW;
             m.caster_slot = (int8_t)caster;
             m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
             m.duration = dur;
-            m.tick_interval = 1.0f;
-            m.dot_dmg = tick;
-            m.dot_dmg_type = D2_DMG_PHYSICAL;
             m.delta_ms_pct = -slow * 0.01f;
             d2_hc_apply_mod(env, ext, i, &m);
         }

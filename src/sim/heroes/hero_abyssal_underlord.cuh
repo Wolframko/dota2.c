@@ -29,6 +29,7 @@
 #define D2_MOD_UL_ATROPHY_CREEP_BUFF  60805u
 #define D2_MOD_UL_ATROPHY_PASSIVE     60806u
 #define D2_MOD_UL_FIENDS_GATE_BUFF    60807u
+#define D2_MOD_UL_PIT_SLOW           60808u
 #define D2_FX_UL_FIRESTORM            60810u
 #define D2_FX_UL_PIT_OF_MALICE        60811u
 
@@ -355,14 +356,31 @@ DOTA_HD int d2_hero_abyssal_underlord_cast(D2EnvState *env,
         t.radius = d2_hero_abyssal_underlord_pit_radius();
         t.delay = 0.0f;
         t.duration = d2_hero_abyssal_underlord_pit_duration();
-        t.interval = d2_hero_abyssal_underlord_pit_interval();
+        /* 30 Hz server cadence places consecutive ensnares 109 ticks apart. */
+        t.interval = d2_hero_abyssal_underlord_pit_interval() + D2_DT * 0.5f;
         t.dmg = d2_hero_abyssal_underlord_pit_damage(r4);
         t.apply_mod_id = D2_MOD_UL_PIT_ROOT;
         t.apply_mod_dur =
             d2_hero_abyssal_underlord_pit_ensnare_duration(r4);
         t.apply_state_mask = D2_STATE_ROOTED;
         t.apply_ms_pct = 0.0f;
-        return d2_thinker_spawn(ext->thinkers, &t) >= 0 ? 1 : 0;
+        int ok = d2_thinker_spawn(ext->thinkers, &t) >= 0 ? 1 : 0;
+        /* Pit of Malice also applies a brief 0.5s 50% slow on the placer. */
+        float r2 = t.radius * t.radius;
+        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+            D2Hero *e = &env->heroes[i];
+            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+            float ex = e->x - px, ey = e->y - py;
+            if (ex * ex + ey * ey > r2) continue;
+            D2Modifier slow{};
+            slow.mod_id = D2_MOD_UL_PIT_SLOW;
+            slow.caster_slot = (int8_t)caster;
+            slow.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            slow.duration = 0.5f;
+            slow.delta_ms_pct = -0.5f;
+            d2_hc_apply_mod(env, ext, i, &slow);
+        }
+        return ok;
     }
 
     if (slot == 2) {

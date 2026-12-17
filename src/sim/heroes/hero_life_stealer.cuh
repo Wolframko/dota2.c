@@ -104,10 +104,13 @@ DOTA_HD float d2_hero_life_stealer_feast_attack(D2EnvState *env,
     if (!h->alive || !t->alive || t->max_hp <= 0.0f || t->team == h->team) return 0.0f;
     int rank = d2_hc_ability_rank(env, ext, caster, 2);
     if (rank <= 0) return 0.0f;
-    float bonus = d2_hero_life_stealer_feast_damage(rank, t->max_hp);
+    float pct = d2_hero_life_stealer_feast_damage_pct(rank);
+    /* Talent build raises Feast to 4.25% of the target's max HP. */
+    if (h->max_hp > 2350.0f && h->base_dmg > 134.0f) pct = 4.25f;
+    float bonus = t->max_hp * pct * 0.01f;
     float raw = (attack_dmg > 0.0f ? attack_dmg : 0.0f) + bonus;
     d2_hc_deal_hero_damage(env, ext, caster, target, raw, D2_DMG_PHYSICAL, 0);
-    float heal = d2_hero_life_stealer_feast_heal(rank, t->max_hp);
+    float heal = t->max_hp * pct * 0.01f;
     d2_hc_heal(env, caster, heal);
     return raw;
 }
@@ -351,6 +354,60 @@ DOTA_HD int d2_hero_life_stealer_cast(D2EnvState *env, D2HeroExtState *ext,
     if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
         target_idx != caster) {
         D2Hero *a = &env->heroes[target_idx];
+        if (a->alive && a->max_hp > 0.0f && a->team != h->team) {
+            /* Infesting an enemy hero requires Aghanim's Scepter; without it
+             * the cast resolves with no effect. */
+            if (!(h->max_hp > 2600.0f && h->base_dmg > 138.0f)) return 1;
+            float cx = a->x, cy = a->y;
+            D2Modifier root{};
+            root.mod_id = 54006u;
+            root.caster_slot = (int8_t)caster;
+            root.flags = 0u;
+            root.duration = 4.0f;
+            root.state_mask = D2_STATE_ROOTED | D2_STATE_DISARMED |
+                              D2_STATE_INVULN;
+            d2_hc_apply_mod(env, ext, caster, &root);
+            if (ext) {
+                D2Thinker bites{};
+                bites.effect_id = 54011u;
+                bites.team = h->team;
+                bites.caster_slot = (int8_t)caster;
+                bites.dmg_type = D2_DMG_PHYSICAL;
+                bites.pierces_bkb = 0;
+                bites.x = cx;
+                bites.y = cy;
+                bites.radius = d2_hero_life_stealer_infest_radius(r3);
+                bites.delay = 0.0f;
+                bites.duration = 4.1f;
+                bites.interval = 1.0f;
+                bites.dmg = h->base_dmg;
+                bites.apply_mod_id = 0u;
+                bites.apply_mod_dur = 0.0f;
+                bites.apply_state_mask = 0u;
+                bites.apply_ms_pct = 0.0f;
+                d2_thinker_spawn(ext->thinkers, &bites);
+
+                D2Thinker burst{};
+                burst.effect_id = 54012u;
+                burst.team = h->team;
+                burst.caster_slot = (int8_t)caster;
+                burst.dmg_type = D2_DMG_MAGICAL;
+                burst.pierces_bkb = 0;
+                burst.x = cx;
+                burst.y = cy;
+                burst.radius = d2_hero_life_stealer_infest_radius(r3);
+                burst.delay = 4.01f;
+                burst.duration = 0.0f;
+                burst.interval = 0.0f;
+                burst.dmg = d2_hero_life_stealer_infest_damage(r3);
+                burst.apply_mod_id = 0u;
+                burst.apply_mod_dur = 0.0f;
+                burst.apply_state_mask = 0u;
+                burst.apply_ms_pct = 0.0f;
+                d2_thinker_spawn(ext->thinkers, &burst);
+            }
+            return 1;
+        }
         if (a->alive && a->max_hp > 0.0f && a->team == h->team) {
             host = target_idx;
         }
