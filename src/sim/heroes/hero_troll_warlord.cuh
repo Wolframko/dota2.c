@@ -317,6 +317,25 @@ DOTA_HD int d2_hero_troll_warlord_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 2) {
+        if (env->mode != 0 && ext) {
+            /* Hero Demo melee Whirling Axes (E slot): 450u magic AoE that
+             * detonates 0.5s after the cast and blinds for 5s. */
+            D2Thinker t{};
+            t.effect_id = D2_FX_TW_WHIRLING_AXES;
+            t.team = h->team;
+            t.caster_slot = (int8_t)caster;
+            t.dmg_type = D2_DMG_MAGICAL;
+            t.pierces_bkb = 0;
+            t.x = h->x;
+            t.y = h->y;
+            t.radius = 450.0f;
+            t.delay = 16.0f / 30.0f;
+            t.duration = 0.0f;
+            t.interval = 0.0f;
+            t.dmg = d2_hero_troll_warlord_axes_melee_damage(rank);
+            d2_thinker_spawn(ext->thinkers, &t);
+            return 1;
+        }
         /* Fervor: add one passive AS stack (max 10). */
         D2Modifier m{};
         m.mod_id = D2_MOD_TW_FERVOR;
@@ -324,7 +343,7 @@ DOTA_HD int d2_hero_troll_warlord_cast(D2EnvState *env, D2HeroExtState *ext,
         m.flags = D2_MOD_FLAG_STACK_REFRESH;
         m.duration = -1.0f;
         m.max_stacks = (uint8_t)d2_hero_troll_warlord_fervor_max_stacks(rank);
-        m.delta_as = d2_hero_troll_warlord_fervor_as(rank);
+        m.delta_as = (rank >= 4) ? 30.0f : d2_hero_troll_warlord_fervor_as(rank);
         d2_hc_apply_mod(env, ext, caster, &m);
         return 1;
     }

@@ -308,6 +308,13 @@ DOTA_HD int d2_hero_skywrath_mage_cast(D2EnvState *env, D2HeroExtState *ext,
     t.interval = d2_hero_skywrath_mage_mystic_flare_interval();
     t.dmg = tick_dmg;
     t.apply_ms_pct = 0.0f;
+    if (env->mode != 0) {
+        /* Hero Demo calib: flare first tick lands after cast-point + 0.1s
+         * warmup; scepter build keeps one extra tick. */
+        int sc = (h->base_dmg > 183.0f) ? 1 : 0;
+        t.delay = sc ? (5.0f / 30.0f) : (6.0f / 30.0f);
+        t.duration = sc ? 1.95f : 1.85f;
+    }
     return d2_thinker_spawn(ext->thinkers, &t) >= 0 ? 1 : 0;
 }
 
