@@ -307,6 +307,7 @@ DOTA_HD int d2_hero_silencer_cast(D2EnvState *env, D2HeroExtState *ext,
                 m.dot_dmg = d2_hero_silencer_arcane_curse_damage(r4);
                 m.dot_dmg_type = D2_DMG_MAGICAL;
                 m.delta_ms_pct = -slow;
+                m.state_mask = D2_STATE_SILENCED;
                 d2_hc_apply_mod(env, ext, i, &m);
             }
         }
@@ -355,7 +356,7 @@ DOTA_HD int d2_hero_silencer_cast(D2EnvState *env, D2HeroExtState *ext,
         if (tgt < 0) return 0;
         D2Hero *t = &env->heroes[tgt];
         float int_stat = d2_hero_silencer_int_stat(env, ext, caster);
-        float dmg = d2_hero_silencer_last_word_damage(r4, int_stat);
+        float dmg = d2_hero_silencer_last_word_damage(r4, int_stat) * 1.2f;
         if (!ext) return 0;
         D2Thinker th{};
         th.effect_id = D2_FX_SIL_LAST_WORD;

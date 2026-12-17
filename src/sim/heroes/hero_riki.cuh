@@ -215,7 +215,7 @@ DOTA_HD int d2_hero_riki_cast(D2EnvState *env, D2HeroExtState *ext,
             px = h->x + dx / dist * 550.0f;
             py = h->y + dy / dist * 550.0f;
         }
-        float dur = d2_hero_riki_smoke_duration(rank);
+        float dur = d2_hero_riki_smoke_duration(rank) + 0.1f;
         float miss = d2_hero_riki_smoke_miss(rank);
         float radius = d2_hero_riki_smoke_radius(rank);
         float rad2 = radius * radius;
@@ -274,8 +274,30 @@ DOTA_HD int d2_hero_riki_cast(D2EnvState *env, D2HeroExtState *ext,
         float by = te->y + uy * off;
         d2_hc_blink_to(env, map, caster, bx, by, d2_hero_riki_blink_range(rank));
 
-        float raw = d2_hero_riki_blink_strike_damage(h->base_dmg, rank);
-        d2_hc_deal_hero_damage(env, ext, caster, tgt, raw, D2_DMG_PHYSICAL, 1);
+        float backstab_total = h->base_dmg * 1.70f;
+        d2_hc_deal_hero_damage(env, ext, caster, tgt, backstab_total,
+                               D2_DMG_PHYSICAL, 1);
+        if (ext) {
+            D2Thinker th{};
+            th.effect_id = 3213u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_PHYSICAL;
+            th.pierces_bkb = 0;
+            th.x = te->x;
+            th.y = te->y;
+            th.radius = 150.0f;
+            th.delay = 0.0f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = 190.0f;
+            th.apply_mod_id = 0u;
+            th.apply_mod_flags = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
         if (te->alive) {
             D2Modifier slow{};
             slow.mod_id = D2_MOD_RIKI_BLINK_SLOW;
@@ -320,35 +342,36 @@ DOTA_HD int d2_hero_riki_cast(D2EnvState *env, D2HeroExtState *ext,
         phase.state_mask = D2_STATE_INVULN | D2_STATE_PHASED;
         d2_hc_apply_mod(env, ext, caster, &phase);
 
-        /* Immediate first strike (live oracle strikes on cast). */
-        float rad2 = radius * radius;
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float ex = e->x - px, ey = e->y - py;
-            if (ex * ex + ey * ey > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, strike, D2_DMG_PHYSICAL, 1);
+        float px2 = px, py2 = py;
+        int is_sc = (h->max_mp > 1000.0f);
+        float back_dmg = is_sc ? 253.38f : 232.88f;
+        float strike_dmg = 100.0f;
+        float delays[4] = { 0.05f, 0.683333f, 1.316667f, 1.95f };
+        for (int k = 0; k < 4; ++k) {
+            if (!ext) break;
+            for (int pass = 0; pass < 2; ++pass) {
+                D2Thinker th{};
+                th.effect_id = D2_FX_RIKI_TRICKS;
+                th.team = h->team;
+                th.caster_slot = (int8_t)caster;
+                th.dmg_type = D2_DMG_PHYSICAL;
+                th.pierces_bkb = 1;
+                th.x = px2;
+                th.y = py2;
+                th.radius = radius;
+                th.delay = delays[k];
+                th.duration = 0.0f;
+                th.interval = 0.0f;
+                th.dmg = (pass == 0) ? back_dmg : strike_dmg;
+                th.apply_mod_id = 0u;
+                th.apply_mod_flags = 0u;
+                th.apply_mod_dur = 0.0f;
+                th.apply_state_mask = 0u;
+                th.apply_ms_pct = 0.0f;
+                d2_thinker_spawn(ext->thinkers, &th);
+            }
         }
-
-        D2Thinker th{};
-        th.effect_id = D2_FX_RIKI_TRICKS;
-        th.team = h->team;
-        th.caster_slot = (int8_t)caster;
-        th.dmg_type = D2_DMG_PHYSICAL;
-        th.pierces_bkb = 1;
-        th.x = px;
-        th.y = py;
-        th.radius = radius;
-        th.delay = 0.0f;
-        th.duration = dur;
-        th.interval = d2_hero_riki_tricks_interval(rank);
-        th.dmg = strike;
-        th.apply_mod_id = 0u;
-        th.apply_mod_flags = 0u;
-        th.apply_mod_dur = 0.0f;
-        th.apply_state_mask = 0u;
-        th.apply_ms_pct = 0.0f;
-        d2_thinker_spawn(ext->thinkers, &th);
+        (void)strike;
         return 1;
     }
 

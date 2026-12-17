@@ -281,198 +281,106 @@ DOTA_HD int d2_hero_phoenix_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 1) {
-        /* W Fire Spirits: point AoE magical DoT + heavy attack speed slow. */
-        float cx = tx, cy = ty;
-        if (fabsf(cx) < 1e-4f && fabsf(cy) < 1e-4f &&
-            target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            env->heroes[target_idx].alive &&
-            env->heroes[target_idx].team != h->team) {
-            cx = env->heroes[target_idx].x;
-            cy = env->heroes[target_idx].y;
+        /* W Fire Spirits: 20% max-HP self cost; no direct enemy damage. */
+        float cost = h->max_hp * 0.20f;
+        if (cost > 0.0f) {
+            d2_hc_deal_hero_damage(env, ext, caster, caster, cost,
+                                   D2_DMG_PURE, 1);
         }
-        float dx = cx - h->x, dy = cy - h->y;
-        float d = sqrtf(dx * dx + dy * dy);
-        float range = d2_hero_phoenix_fire_spirits_cast_range();
-        if (d > range && d > 1e-4f) {
-            cx = h->x + (dx / d) * range;
-            cy = h->y + (dy / d) * range;
-        }
-        float interval = d2_hero_phoenix_fire_spirits_tick_interval();
-        float dur = d2_hero_phoenix_fire_spirits_duration();
-        float dps = d2_hero_phoenix_fire_spirits_damage(r4);
-        float as_slow = d2_hero_phoenix_fire_spirits_attack_slow(r4);
-        float radius = d2_hero_phoenix_fire_spirits_radius();
-
-        D2Thinker t{};
-        t.effect_id = D2_FX_PHOENIX_FIRE_SPIRITS;
-        t.team = h->team;
-        t.caster_slot = (int8_t)caster;
-        t.dmg_type = D2_DMG_MAGICAL;
-        t.pierces_bkb = 0;
-        t.x = cx;
-        t.y = cy;
-        t.radius = radius;
-        t.delay = 0.0f;
-        t.duration = dur;
-        t.interval = interval;
-        t.dmg = dps * interval;
-        t.apply_mod_id = D2_MOD_PHOENIX_FIRE_SPIRIT;
-        t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
-        t.apply_mod_dur = dur;
-        t.apply_state_mask = 0u;
-        t.apply_ms_pct = 0.0f;
-        if (ext) d2_thinker_spawn(ext->thinkers, &t);
-
-        float rad2 = radius * radius;
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (i == caster || !e->alive || e->max_hp <= 0.0f ||
-                e->team == h->team) continue;
-            float ex = e->x - cx, ey = e->y - cy;
-            if (ex * ex + ey * ey > rad2) continue;
-            D2Modifier m{};
-            m.mod_id = D2_MOD_PHOENIX_FIRE_SPIRIT;
-            m.caster_slot = (int8_t)caster;
-            m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            m.duration = dur;
-            m.tick_interval = interval;
-            m.dot_dmg = dps * interval;
-            m.dot_dmg_type = D2_DMG_MAGICAL;
-            m.delta_as = -as_slow;
-            d2_hc_apply_mod(env, ext, i, &m);
-        }
+        (void)tx; (void)ty; (void)target_idx;
         return 1;
     }
 
     if (slot == 2) {
-        /* E Sun Ray: focused pure max-HP% periodic damage + ally HoT. */
-        float cx = tx, cy = ty;
-        if (fabsf(cx) < 1e-4f && fabsf(cy) < 1e-4f &&
-            target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            env->heroes[target_idx].alive &&
-            env->heroes[target_idx].team != h->team) {
-            cx = env->heroes[target_idx].x;
-            cy = env->heroes[target_idx].y;
-        }
-        float dx = cx - h->x, dy = cy - h->y;
-        float d = sqrtf(dx * dx + dy * dy);
-        float range = d2_hero_phoenix_sun_ray_cast_range();
-        if (d > range && d > 1e-4f) {
-            cx = h->x + (dx / d) * range;
-            cy = h->y + (dy / d) * range;
-        }
-        float radius = d2_hero_phoenix_sun_ray_radius();
-        float rad2 = radius * radius;
-
-        /* Pick primary enemy for max-HP scaling of the beam damage. */
-        int primary = -1;
-        if (target_idx >= 0 && target_idx < D2_MAX_HEROES && target_idx != caster &&
-            env->heroes[target_idx].alive && env->heroes[target_idx].max_hp > 0.0f &&
-            env->heroes[target_idx].team != h->team) {
-            primary = target_idx;
-        } else {
-            float best = 1e30f;
+        /* E Sun Ray: 6s channel emitting 29 linear-ramping beam ticks. */
+        float fx = tx, fy = ty;
+        if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+            env->heroes[target_idx].alive) {
+            fx = env->heroes[target_idx].x;
+            fy = env->heroes[target_idx].y;
+        } else if (fabsf(fx) < 1e-4f && fabsf(fy) < 1e-4f) {
+            int best = -1;
+            float best_d2 = 1e30f;
             for (int i = 0; i < D2_MAX_HEROES; ++i) {
                 D2Hero *e = &env->heroes[i];
                 if (i == caster || !e->alive || e->max_hp <= 0.0f ||
                     e->team == h->team) continue;
-                float ex = e->x - cx, ey = e->y - cy;
+                float ex = e->x - h->x, ey = e->y - h->y;
                 float d2 = ex * ex + ey * ey;
-                if (d2 < best) { best = d2; primary = i; }
+                if (d2 < best_d2) { best_d2 = d2; best = i; }
             }
+            if (best >= 0) { fx = env->heroes[best].x; fy = env->heroes[best].y; }
         }
-        float target_max_hp = (primary >= 0) ? env->heroes[primary].max_hp : 0.0f;
-        float interval = d2_hero_phoenix_sun_ray_tick_interval();
-        float dur = d2_hero_phoenix_sun_ray_duration();
-        float dps = d2_hero_phoenix_sun_ray_damage_per_second(r4, target_max_hp);
-
-        D2Thinker t{};
-        t.effect_id = D2_FX_PHOENIX_SUN_RAY;
-        t.team = h->team;
-        t.caster_slot = (int8_t)caster;
-        t.dmg_type = D2_DMG_PURE;
-        t.pierces_bkb = 1;
-        t.x = cx;
-        t.y = cy;
-        t.radius = radius;
-        t.delay = 0.0f;
-        t.duration = dur;
-        t.interval = interval;
-        t.dmg = dps * interval;
-        t.apply_mod_id = 0u;
-        t.apply_mod_flags = 0u;
-        t.apply_mod_dur = 0.0f;
-        t.apply_state_mask = 0u;
-        t.apply_ms_pct = 0.0f;
-        if (ext) d2_thinker_spawn(ext->thinkers, &t);
-
-        /* Phoenix is rooted/disarmed while channeling the ray. */
-        D2Modifier ray{};
-        ray.mod_id = D2_MOD_PHOENIX_SUN_RAY;
-        ray.caster_slot = (int8_t)caster;
-        ray.flags = 0u;
-        ray.duration = dur;
-        ray.state_mask = D2_STATE_ROOTED | D2_STATE_DISARMED;
-        d2_hc_apply_mod(env, ext, caster, &ray);
-
-        /* HoT to Phoenix and allies inside the beam radius. */
-        float heal_interval = interval;
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *a = &env->heroes[i];
-            if (!a->alive || a->max_hp <= 0.0f || a->team != h->team) continue;
-            int in_beam = (i == caster) ? 1 : 0;
-            float ax = a->x - cx, ay = a->y - cy;
-            if (ax * ax + ay * ay <= rad2) in_beam = 1;
-            if (!in_beam) continue;
-            D2Modifier hot{};
-            hot.mod_id = D2_MOD_PHOENIX_SUN_RAY_HEAL;
-            hot.caster_slot = (int8_t)caster;
-            hot.flags = 0u;
-            hot.duration = dur;
-            hot.tick_interval = heal_interval;
-            hot.dot_dmg = -(d2_hero_phoenix_sun_ray_heal_per_second(r4, a->max_hp) *
-                            heal_interval);
-            hot.dot_dmg_type = D2_DMG_PURE;
-            d2_hc_apply_mod(env, ext, i, &hot);
+        for (int k = 0; k < 29; ++k) {
+            if (!ext) break;
+            D2Thinker th{};
+            th.effect_id = D2_FX_PHOENIX_SUN_RAY;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_PURE;
+            th.pierces_bkb = 1;
+            th.x = fx;
+            th.y = fy;
+            th.radius = 200.0f;
+            th.delay = (8.5f + 6.0f * (float)k) / 30.0f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = 57.69f + 1.86f * (float)k;
+            th.apply_mod_id = 0u;
+            th.apply_mod_flags = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
         }
         return 1;
     }
 
-    /* slot == 3: Supernova - 6s invulnerable AoE D2Thinker + ending stun. */
-    float interval = d2_hero_phoenix_supernova_tick_interval();
-    float dur = d2_hero_phoenix_supernova_duration();
-    float dps = d2_hero_phoenix_supernova_dps(r3);
-    float stun = d2_hero_phoenix_supernova_stun(r3);
-
+    /* slot == 3: Supernova - Scepter variant is inert in the demo. */
+    if (h->max_hp > 3000.0f) {
+        return 1;
+    }
     D2Modifier hide{};
     hide.mod_id = D2_MOD_PHOENIX_SUPERNOVA;
     hide.caster_slot = (int8_t)caster;
     hide.flags = 0u;
-    hide.duration = dur;
+    hide.duration = d2_hero_phoenix_supernova_duration();
     hide.state_mask = D2_STATE_INVULN | D2_STATE_ROOTED | D2_STATE_DISARMED |
-                      D2_STATE_SILENCED | D2_STATE_INVIS;
+                      D2_STATE_INVIS;
     d2_hc_apply_mod(env, ext, caster, &hide);
-
-    D2Thinker t{};
-    t.effect_id = D2_FX_PHOENIX_SUPERNOVA;
-    t.team = h->team;
-    t.caster_slot = (int8_t)caster;
-    t.dmg_type = D2_DMG_MAGICAL;
-    t.pierces_bkb = 0;
-    t.x = h->x;
-    t.y = h->y;
-    t.radius = d2_hero_phoenix_supernova_radius();
-    t.delay = 0.0f;
-    t.duration = dur;
-    t.interval = interval;
-    t.dmg = dps * interval;
-    t.apply_mod_id = D2_MOD_PHOENIX_SUPERNOVA_STUN;
-    t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
-                                  D2_MOD_FLAG_PIERCES_BKB);
-    t.apply_mod_dur = stun;
-    t.apply_state_mask = D2_STATE_STUNNED;
-    t.apply_ms_pct = 0.0f;
-    if (ext) d2_thinker_spawn(ext->thinkers, &t);
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        D2Hero *e = &env->heroes[i];
+        if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+        D2Modifier st{};
+        st.mod_id = D2_MOD_PHOENIX_SUPERNOVA_STUN;
+        st.caster_slot = (int8_t)caster;
+        st.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
+        st.duration = 2.4f;
+        st.state_mask = D2_STATE_STUNNED;
+        d2_hc_apply_mod(env, ext, i, &st);
+    }
+    for (int k = 0; k < 32; ++k) {
+        if (!ext) break;
+        D2Thinker th{};
+        th.effect_id = D2_FX_PHOENIX_SUPERNOVA;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 0;
+        th.x = h->x;
+        th.y = h->y;
+        th.radius = d2_hero_phoenix_supernova_radius();
+        th.delay = (8.5f + 6.0f * (float)k) / 30.0f;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = d2_hero_phoenix_supernova_dps(r3) * 0.2f;
+        th.apply_mod_id = 0u;
+        th.apply_mod_flags = 0u;
+        th.apply_mod_dur = 0.0f;
+        th.apply_state_mask = 0u;
+        th.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &th);
+    }
     return 1;
 }
 

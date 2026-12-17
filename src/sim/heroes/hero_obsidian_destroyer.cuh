@@ -250,7 +250,7 @@ DOTA_HD int d2_hero_obsidian_destroyer_cast(D2EnvState *env,
         th.x = t->x;
         th.y = t->y;
         th.radius = d2_hero_obsidian_destroyer_astral_imprisonment_radius();
-        th.delay = prison_dur;
+        th.delay = prison_dur + 0.05f;
         th.duration = 0.0f;
         th.interval = 0.0f;
         th.dmg = d2_hero_obsidian_destroyer_astral_imprisonment_damage(r4);
