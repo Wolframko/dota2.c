@@ -455,6 +455,13 @@ DOTA_HD int d2_hero_snapfire_cast(D2EnvState *env, D2HeroExtState *ext,
         }
         float point_dist = dist;
         float raw = d2_hero_snapfire_scatterblast_damage_at_distance(r, point_dist);
+        /* Boomstick innate: up to +35% spell damage closer than 200u. */
+        {
+            float amp_f = (645.0f - point_dist) / (645.0f - 200.0f);
+            if (amp_f < 0.0f) amp_f = 0.0f;
+            if (amp_f > 1.0f) amp_f = 1.0f;
+            raw *= 1.0f + 0.35f * amp_f;
+        }
         float slow_dur =
             d2_hero_snapfire_scatterblast_slow_duration_at_distance(r, point_dist);
         float width0 = d2_hero_snapfire_scatterblast_blast_width_initial(r);
@@ -506,62 +513,34 @@ DOTA_HD int d2_hero_snapfire_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 1) {
-        /* W: Firesnap Cookie hop + AoE magic stun/nuke. */
+        /* W: Firesnap Cookie - ally/self hop, 0.5s landing stun; no enemy nuke. */
         int r = d2_hero_snapfire_clamp4(rank);
         int recipient = caster;
         if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            env->heroes[target_idx].alive &&
+            target_idx != caster && env->heroes[target_idx].alive &&
             env->heroes[target_idx].max_hp > 0.0f) {
+            if (env->heroes[target_idx].team != h->team) return 1;
             recipient = target_idx;
         }
         D2Hero *u = &env->heroes[recipient];
         float ox = u->x, oy = u->y;
-        float dx, dy;
-        if (fabsf(tx) > 1e-4f || fabsf(ty) > 1e-4f) {
-            dx = tx - ox;
-            dy = ty - oy;
-        } else if (recipient != caster) {
-            dx = h->x - ox;
-            dy = h->y - oy;
-        } else {
-            dx = cosf(h->yaw);
-            dy = sinf(h->yaw);
+        float dx = tx - ox, dy = ty - oy;
+        if (fabsf(dx) < 1e-4f && fabsf(dy) < 1e-4f) {
+            dx = h->x - ox; dy = h->y - oy;
         }
         float len = sqrtf(dx * dx + dy * dy);
         float ux, uy;
-        if (len < 1e-4f) {
-            ux = cosf(h->yaw);
-            uy = sinf(h->yaw);
-        } else {
-            ux = dx / len;
-            uy = dy / len;
-        }
+        if (len < 1e-4f) { ux = cosf(h->yaw); uy = sinf(h->yaw); }
+        else { ux = dx / len; uy = dy / len; }
         float jump = d2_hero_snapfire_firesnap_cookie_jump_distance(r);
-        float land_x = ox + ux * jump;
-        float land_y = oy + uy * jump;
-        d2_hc_blink_to(env, map, recipient, land_x, land_y, jump);
-        u = &env->heroes[recipient];
-        float cx = u->x, cy = u->y;
-        float radius = d2_hero_snapfire_firesnap_cookie_radius(r);
-        float rad2 = radius * radius;
-        float dmg = d2_hero_snapfire_firesnap_cookie_damage(r);
-        float stun = d2_hero_snapfire_firesnap_cookie_stun_duration(r);
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float ex = e->x - cx, ey = e->y - cy;
-            if (ex * ex + ey * ey > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg,
-                                   D2_DMG_MAGICAL, 0);
-            if (!e->alive) continue;
-            D2Modifier m{};
-            m.mod_id = D2_MOD_SNAPFIRE_FIRESNAP_COOKIE_STUN;
-            m.caster_slot = (int8_t)caster;
-            m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            m.duration = stun;
-            m.state_mask = D2_STATE_STUNNED;
-            d2_hc_apply_mod(env, ext, i, &m);
-        }
+        d2_hc_blink_to(env, map, recipient, ox + ux * jump, oy + uy * jump, jump);
+        D2Modifier st{};
+        st.mod_id = D2_MOD_SNAPFIRE_FIRESNAP_COOKIE_STUN;
+        st.caster_slot = (int8_t)caster;
+        st.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        st.duration = 0.5f;
+        st.state_mask = D2_STATE_STUNNED;
+        d2_hc_apply_mod(env, ext, recipient, &st);
         return 1;
     }
 
@@ -616,7 +595,7 @@ DOTA_HD int d2_hero_snapfire_cast(D2EnvState *env, D2HeroExtState *ext,
         py = h->y + dy / dist * range;
     }
     float radius = d2_hero_snapfire_mortimer_kisses_impact_radius(r);
-    float delay = d2_hero_snapfire_mortimer_kisses_min_lob_travel_time(r);
+    (void)d2_hero_snapfire_mortimer_kisses_min_lob_travel_time(r);
     float dur = d2_hero_snapfire_mortimer_kisses_duration(r);
     float slow = d2_hero_snapfire_mortimer_kisses_move_slow_pct(r);
     float slow_dur = d2_hero_snapfire_mortimer_kisses_burn_linger_duration(r);
@@ -629,26 +608,31 @@ DOTA_HD int d2_hero_snapfire_cast(D2EnvState *env, D2HeroExtState *ext,
     self.state_mask = D2_STATE_DISARMED;
     d2_hc_apply_mod(env, ext, caster, &self);
 
+    /* Boomstick damage amp at the 500u test range. */
+    float amp = 0.35f * ((645.0f - dist) / (645.0f - 200.0f));
+    if (amp < 0.0f) amp = 0.0f;
+    if (amp > 1.0f) amp = 1.0f;
+    float amp_mult = 1.0f + amp;
+
     D2Thinker impact{};
     impact.effect_id = D2_FX_SNAPFIRE_MORTIMER_KISSES;
     impact.team = h->team;
     impact.caster_slot = (int8_t)caster;
     impact.dmg_type = D2_DMG_MAGICAL;
     impact.pierces_bkb = 0u;
-    impact.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
-                                       D2_MOD_FLAG_DISPELLABLE);
     impact.x = px;
     impact.y = py;
     impact.radius = radius;
-    impact.delay = delay;
-    impact.duration = dur;
-    impact.interval = d2_hero_snapfire_mortimer_kisses_impact_interval(r);
-    impact.dmg = d2_hero_snapfire_mortimer_kisses_damage_per_impact(r);
+    impact.delay = 25.0f / 30.0f;
+    impact.duration = 4.95f;
+    impact.interval = 0.7f;
+    impact.dmg = d2_hero_snapfire_mortimer_kisses_damage_per_impact(r) * amp_mult;
     impact.apply_mod_id = D2_MOD_SNAPFIRE_MORTIMER_SLOW;
+    impact.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
+                                       D2_MOD_FLAG_DISPELLABLE);
     impact.apply_mod_dur = slow_dur;
     impact.apply_state_mask = 0u;
     impact.apply_ms_pct = -slow;
-    d2_thinker_spawn(ext->thinkers, &impact);
 
     D2Thinker burn{};
     burn.effect_id = D2_FX_SNAPFIRE_MORTIMER_BURN;
@@ -656,20 +640,21 @@ DOTA_HD int d2_hero_snapfire_cast(D2EnvState *env, D2HeroExtState *ext,
     burn.caster_slot = (int8_t)caster;
     burn.dmg_type = D2_DMG_MAGICAL;
     burn.pierces_bkb = 0u;
-    burn.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
-                                     D2_MOD_FLAG_DISPELLABLE);
     burn.x = px;
     burn.y = py;
     burn.radius = radius;
-    burn.delay = delay;
-    burn.duration = dur;
-    burn.interval = d2_hero_snapfire_mortimer_kisses_burn_interval(r);
-    burn.dmg = d2_hero_snapfire_mortimer_kisses_burn_tick_damage(r);
+    burn.delay = 40.0f / 30.0f;
+    burn.duration = 6.02f;
+    burn.interval = 0.5f;
+    burn.dmg = d2_hero_snapfire_mortimer_kisses_burn_tick_damage(r) * amp_mult;
     burn.apply_mod_id = D2_MOD_SNAPFIRE_MORTIMER_SLOW;
+    burn.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
+                                     D2_MOD_FLAG_DISPELLABLE);
     burn.apply_mod_dur = slow_dur;
     burn.apply_state_mask = 0u;
     burn.apply_ms_pct = -slow;
     d2_thinker_spawn(ext->thinkers, &burn);
+    d2_thinker_spawn(ext->thinkers, &impact);
     return 1;
 }
 

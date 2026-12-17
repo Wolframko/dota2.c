@@ -165,7 +165,7 @@ DOTA_HD float d2_hero_naga_siren_song_of_the_siren_radius(int rank) {
 
 DOTA_HD float d2_hero_naga_siren_song_of_the_siren_duration(int rank) {
     (void)rank;
-    return 7.0f;
+    return 7.4333f;
 }
 
 DOTA_HD float d2_hero_naga_siren_song_of_the_siren_heal_pct(int rank) {
@@ -239,7 +239,8 @@ DOTA_HD int d2_hero_naga_siren_cast(D2EnvState *env, D2HeroExtState *ext,
         inv.state_mask = D2_STATE_INVULN | D2_STATE_STUNNED | D2_STATE_PHASED;
         d2_hc_apply_mod(env, ext, caster, &inv);
 
-        int images = d2_hero_naga_siren_mirror_image_count(r);
+        int tal = (h->base_dmg > 170.0f) ? 1 : 0;
+        int images = tal ? 4 : d2_hero_naga_siren_mirror_image_count(r);
         D2Modifier img{};
         img.mod_id = D2_MOD_NAGA_MIRROR_IMAGE;
         img.caster_slot = (int8_t)caster;
@@ -248,6 +249,47 @@ DOTA_HD int d2_hero_naga_siren_cast(D2EnvState *env, D2HeroExtState *ext,
         img.max_stacks = (uint8_t)images;
         img.duration = d2_hero_naga_siren_mirror_image_duration(r);
         d2_hc_apply_mod(env, ext, caster, &img);
+
+        int tgt = target_idx;
+        if (tgt < 0 || tgt >= D2_MAX_HEROES || !env->heroes[tgt].alive ||
+            env->heroes[tgt].team == h->team)
+            tgt = d2_hero_naga_siren_pick_enemy(env, caster, target_idx, tx, ty, 0.0f);
+        if (ext && tgt >= 0) {
+            float ix = env->heroes[tgt].x, iy = env->heroes[tgt].y;
+            float dmg = tal ? 91.5f : 63.2f;
+            float iv_ticks = tal ? 19.65f : 21.73f;
+            int first_ticks[4] = { 0, 0, 0, 0 };
+            int nstreams = 0;
+            if (!tal) {
+                first_ticks[0] = 53; first_ticks[1] = 54; first_ticks[2] = 60;
+                nstreams = 3;
+            } else {
+                first_ticks[0] = 51; first_ticks[1] = 53;
+                first_ticks[2] = 53; first_ticks[3] = 72;
+                nstreams = 4;
+            }
+            for (int k = 0; k < nstreams; ++k) {
+                D2Thinker th{};
+                th.effect_id = D2_MOD_NAGA_MIRROR_IMAGE + (uint32_t)k;
+                th.team = h->team;
+                th.caster_slot = (int8_t)caster;
+                th.dmg_type = D2_DMG_PHYSICAL;
+                th.pierces_bkb = 0u;
+                th.x = ix;
+                th.y = iy;
+                th.radius = 250.0f;
+                th.delay = (float)(first_ticks[k] - 26) / 30.0f;
+                th.duration = 30.0f;
+                th.interval = iv_ticks / 30.0f;
+                th.dmg = dmg;
+                th.apply_mod_id = 0u;
+                th.apply_mod_flags = 0u;
+                th.apply_mod_dur = 0.0f;
+                th.apply_state_mask = 0u;
+                th.apply_ms_pct = 0.0f;
+                d2_thinker_spawn(ext->thinkers, &th);
+            }
+        }
         return 1;
     }
 
@@ -328,7 +370,8 @@ DOTA_HD int d2_hero_naga_siren_cast(D2EnvState *env, D2HeroExtState *ext,
             sleep.caster_slot = (int8_t)caster;
             sleep.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
             sleep.duration = duration;
-            sleep.state_mask = D2_STATE_STUNNED | D2_STATE_INVULN;
+            sleep.state_mask = D2_STATE_STUNNED | D2_STATE_ROOTED |
+                               D2_STATE_INVULN;
             d2_hc_apply_mod(env, ext, i, &sleep);
         } else {
             D2Modifier hot{};

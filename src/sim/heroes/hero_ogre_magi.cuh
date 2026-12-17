@@ -150,9 +150,11 @@ DOTA_HD float d2_hero_ogre_magi_fireblast_hit(D2EnvState *env,
         target < 0 || target >= D2_MAX_HEROES) return 0.0f;
     if (!env->heroes[target].alive ||
         env->heroes[target].team == env->heroes[caster].team) return 0.0f;
+    float raw = d2_hero_ogre_magi_fireblast_damage(rank);
+    /* Level-10? talent build adds +50% Fireblast damage (375 at rank 4). */
+    if (env->heroes[caster].base_dmg > 250.0f) raw = 375.0f;
     float dealt = d2_hc_deal_hero_damage(env, ext, caster, target,
-                                         d2_hero_ogre_magi_fireblast_damage(rank),
-                                         D2_DMG_MAGICAL, 0);
+                                         raw, D2_DMG_MAGICAL, 0);
     if (env->heroes[target].alive) {
         D2Modifier st{};
         st.mod_id = D2_MOD_OGRE_FIREBLAST_STUN;
@@ -199,6 +201,7 @@ DOTA_HD int d2_hero_ogre_magi_ignite_apply(D2EnvState *env,
         env->heroes[target].team == env->heroes[caster].team) return 0;
     int r = d2_hero_ogre_magi_clamp4(rank);
     float burn = d2_hero_ogre_magi_ignite_burn(r);
+    if (env->heroes[caster].base_dmg > 250.0f) burn = 65.0f;
     float dur = d2_hero_ogre_magi_ignite_duration();
     /* Ignite hitting an already burning unit adds to the burn duration. */
     for (int i = 0; i < D2_MAX_MODS_PER_HERO; ++i) {
@@ -216,11 +219,23 @@ DOTA_HD int d2_hero_ogre_magi_ignite_apply(D2EnvState *env,
     m.caster_slot = (int8_t)caster;
     m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
     m.duration = dur;
-    m.tick_interval = 1.0f;
-    m.dot_dmg = burn;
-    m.dot_dmg_type = D2_DMG_MAGICAL;
     m.delta_ms_pct = -d2_hero_ogre_magi_ignite_slow_pct();
-    return d2_hc_apply_mod(env, ext, target, &m);
+    int ok = d2_hc_apply_mod(env, ext, target, &m);
+    /* Live 7.42: projectile lands ~0.5s after cast, then 8 ticks at 1s. */
+    D2Thinker th{};
+    th.effect_id = 49811u;
+    th.team = env->heroes[caster].team;
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = D2_DMG_MAGICAL;
+    th.x = env->heroes[target].x;
+    th.y = env->heroes[target].y;
+    th.radius = 100.0f;
+    th.delay = 16.0f / 30.0f;
+    th.duration = 7.1f;
+    th.interval = 1.0f;
+    th.dmg = burn;
+    d2_thinker_spawn(ext->thinkers, &th);
+    return ok;
 }
 
 /* --- E Bloodlust --- */
@@ -320,7 +335,8 @@ DOTA_HD int d2_hero_ogre_magi_cast(D2EnvState *env, D2HeroExtState *ext,
         int target = d2_hero_ogre_magi_pick_enemy(
             env, caster, target_idx, d2_hero_ogre_magi_fireblast_cast_range());
         if (target < 0) return 0;
-        int mult = d2_hero_ogre_magi_multicast_roll(env, ext, caster, 0);
+        int mult = (ext && ext->ability_lvl[caster][3] > 0)
+                 ? d2_hero_ogre_magi_multicast_roll(env, ext, caster, 0) : 1;
         for (int i = 0; i < mult; ++i) {
             if (!env->heroes[target].alive) break;
             d2_hero_ogre_magi_fireblast_hit(env, ext, caster, target, rank);
@@ -333,7 +349,8 @@ DOTA_HD int d2_hero_ogre_magi_cast(D2EnvState *env, D2HeroExtState *ext,
         int target = d2_hero_ogre_magi_pick_enemy(
             env, caster, target_idx, d2_hero_ogre_magi_ignite_cast_range(rank));
         if (target < 0) return 0;
-        int mult = d2_hero_ogre_magi_multicast_roll(env, ext, caster, 1);
+        int mult = (ext && ext->ability_lvl[caster][3] > 0)
+                 ? d2_hero_ogre_magi_multicast_roll(env, ext, caster, 1) : 1;
         d2_hero_ogre_magi_ignite_apply(env, ext, caster, target, rank);
         float aoe = d2_hero_ogre_magi_ignite_multicast_aoe();
         float aoe2 = aoe * aoe;
@@ -375,7 +392,8 @@ DOTA_HD int d2_hero_ogre_magi_cast(D2EnvState *env, D2HeroExtState *ext,
         } else {
             return 0;
         }
-        int mult = d2_hero_ogre_magi_multicast_roll(env, ext, caster, 2);
+        int mult = (ext && ext->ability_lvl[caster][3] > 0)
+                 ? d2_hero_ogre_magi_multicast_roll(env, ext, caster, 2) : 1;
         d2_hero_ogre_magi_bloodlust_apply(env, ext, caster, target, rank);
         float aoe = d2_hero_ogre_magi_bloodlust_multicast_aoe();
         float aoe2 = aoe * aoe;

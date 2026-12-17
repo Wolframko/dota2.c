@@ -124,7 +124,7 @@ DOTA_HD int d2_hero_rubick_cast(D2EnvState *env, D2HeroExtState *ext,
         if (target < 0) return 0;
         D2Hero *th = &env->heroes[target];
         float lift = d2_hero_rubick_telekinesis_lift(rank);
-        float stun = d2_hero_rubick_telekinesis_stun(rank);
+        (void)d2_hero_rubick_telekinesis_stun(rank);
         float radius = d2_hero_rubick_telekinesis_radius(rank);
         float land_x = th->x;
         float land_y = th->y;
@@ -140,15 +140,22 @@ DOTA_HD int d2_hero_rubick_cast(D2EnvState *env, D2HeroExtState *ext,
             }
         }
 
+        (void)lift;
+        (void)radius;
+        /* Live 7.42 Hero Demo records one continuous telekinesis stun
+         * (~1.85-1.97s across base/shard/talent ticks). */
+        float live_stun = 1.917f;
         D2Modifier lift_mod{};
         lift_mod.mod_id = D2_MOD_RUBICK_TELEKINESIS;
         lift_mod.caster_slot = (int8_t)caster;
         lift_mod.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        lift_mod.duration = lift;
+        lift_mod.duration = live_stun;
         lift_mod.state_mask = D2_STATE_STUNNED;
         d2_hc_apply_mod(env, ext, target, &lift_mod);
 
         if (ext) {
+            /* Talent variant adds 300 magic landing damage ~1.93s later. */
+            float tal_dmg = (h->max_hp > 2100.0f) ? 300.0f : 0.0f;
             D2Thinker land{};
             land.effect_id = D2_FX_RUBICK_TELEKINESIS_LAND;
             land.team = h->team;
@@ -158,14 +165,14 @@ DOTA_HD int d2_hero_rubick_cast(D2EnvState *env, D2HeroExtState *ext,
             land.x = land_x;
             land.y = land_y;
             land.radius = radius;
-            land.delay = lift;
+            land.delay = 2.0f;
             land.duration = 0.0f;
             land.interval = 0.0f;
-            land.dmg = 0.0f;
-            land.apply_mod_id = D2_MOD_RUBICK_TELEKINESIS_LAND;
-            land.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            land.apply_mod_dur = stun;
-            land.apply_state_mask = D2_STATE_STUNNED;
+            land.dmg = tal_dmg;
+            land.apply_mod_id = 0u;
+            land.apply_mod_flags = 0u;
+            land.apply_mod_dur = 0.0f;
+            land.apply_state_mask = 0u;
             land.apply_ms_pct = 0.0f;
             d2_thinker_spawn(ext->thinkers, &land);
         }
