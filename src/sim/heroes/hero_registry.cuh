@@ -3,14 +3,16 @@
 
 /*
  * Unified static dispatch table for clean-room DOTA_HD 1:1 Patch 7.42 hero hooks.
- * Dispatches 63 dedicated 1:1 Patch 7.42 heroes (all 10 replay 9145684445 heroes,
- * all 20 OpenAI Five heroes, and Wave 2 core/support/innate heroes).
+ * Dispatches 75 dedicated 1:1 Patch 7.42 heroes (all 10 replay 9145684445 heroes,
+ * all 20 OpenAI Five heroes, and Wave 2+3D core/support/innate heroes).
  * Returns 1 if handled, 0 for generic VM / D2_ABILITY_SPECS_742 fallback.
  */
 
 #include "hero_common.cuh"
 #include "hero_antimage.cuh"
 #include "hero_axe.cuh"
+#include "hero_bane.cuh"
+#include "hero_bloodseeker.cuh"
 #include "hero_crystal_maiden.cuh"
 #include "hero_drow_ranger.cuh"
 #include "hero_earthshaker.cuh"
@@ -31,10 +33,12 @@
 #include "hero_kunkka.cuh"
 #include "hero_lina.cuh"
 #include "hero_lion.cuh"
+#include "hero_shadow_shaman.cuh"
 #include "hero_slardar.cuh"
 #include "hero_tidehunter.cuh"
 #include "hero_witch_doctor.cuh"
 #include "hero_lich.cuh"
+#include "hero_riki.cuh"
 #include "hero_enigma.cuh"
 #include "hero_tinker.cuh"
 #include "hero_sniper.cuh"
@@ -45,16 +49,24 @@
 #include "hero_skeleton_king.cuh"
 #include "hero_death_prophet.cuh"
 #include "hero_phantom_assassin.cuh"
+#include "hero_pugna.cuh"
 #include "hero_templar_assassin.cuh"
 #include "hero_viper.cuh"
 #include "hero_luna.cuh"
 #include "hero_dragon_knight.cuh"
+#include "hero_leshrac.cuh"
 #include "hero_bounty_hunter.cuh"
 #include "hero_jakiro.cuh"
 #include "hero_spectre.cuh"
 #include "hero_ursa.cuh"
+#include "hero_spirit_breaker.cuh"
 #include "hero_gyrocopter.cuh"
+#include "hero_alchemist.cuh"
 #include "hero_invoker.cuh"
+#include "hero_silencer.cuh"
+#include "hero_obsidian_destroyer.cuh"
+#include "hero_lycan.cuh"
+#include "hero_brewmaster.cuh"
 #include "hero_chaos_knight.cuh"
 #include "hero_rubick.cuh"
 #include "hero_nyx_assassin.cuh"
@@ -81,6 +93,8 @@ DOTA_HD int d2_hero_registry_cast(D2EnvState *env, D2HeroExtState *ext,
     switch (hid) {
         case 1:   return d2_hero_antimage_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 2:   return d2_hero_axe_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 3:   return d2_hero_bane_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 4:   return d2_hero_bloodseeker_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 5:   return d2_hero_crystal_maiden_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 6:   return d2_hero_drow_ranger_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 7:   return d2_hero_earthshaker_cast(env, ext, map, caster, slot, tx, ty, target_idx);
@@ -101,10 +115,12 @@ DOTA_HD int d2_hero_registry_cast(D2EnvState *env, D2HeroExtState *ext,
         case 23:  return d2_hero_kunkka_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 25:  return d2_hero_lina_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 26:  return d2_hero_lion_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 27:  return d2_hero_shadow_shaman_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 28:  return d2_hero_slardar_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 29:  return d2_hero_tidehunter_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 30:  return d2_hero_witch_doctor_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 31:  return d2_hero_lich_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 32:  return d2_hero_riki_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 33:  return d2_hero_enigma_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 34:  return d2_hero_tinker_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 35:  return d2_hero_sniper_cast(env, ext, map, caster, slot, tx, ty, target_idx);
@@ -115,16 +131,24 @@ DOTA_HD int d2_hero_registry_cast(D2EnvState *env, D2HeroExtState *ext,
         case 42:  return d2_hero_skeleton_king_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 43:  return d2_hero_death_prophet_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 44:  return d2_hero_phantom_assassin_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 45:  return d2_hero_pugna_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 46:  return d2_hero_templar_assassin_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 47:  return d2_hero_viper_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 48:  return d2_hero_luna_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 49:  return d2_hero_dragon_knight_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 52:  return d2_hero_leshrac_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 62:  return d2_hero_bounty_hunter_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 64:  return d2_hero_jakiro_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 67:  return d2_hero_spectre_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 70:  return d2_hero_ursa_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 71:  return d2_hero_spirit_breaker_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 72:  return d2_hero_gyrocopter_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 73:  return d2_hero_alchemist_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 74:  return d2_hero_invoker_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 75:  return d2_hero_silencer_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 76:  return d2_hero_obsidian_destroyer_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 77:  return d2_hero_lycan_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 78:  return d2_hero_brewmaster_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 81:  return d2_hero_chaos_knight_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 86:  return d2_hero_rubick_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 88:  return d2_hero_nyx_assassin_cast(env, ext, map, caster, slot, tx, ty, target_idx);
