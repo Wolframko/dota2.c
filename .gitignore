@@ -1,0 +1,11 @@
+build/
+*.so
+*.o
+*.d2map
+*.vpk
+*.gnv
+__pycache__/
+*.pyc
+.venv/
+checkpoints/
+*.pt
