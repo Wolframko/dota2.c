@@ -9,25 +9,28 @@ Reads the already-parsed patch 7.42 parquet tables from
   * D2ShadowFiendSpec exact 7.42 Shadow Fiend constants (hero_id 11)
   * D2ItemSpec table for key consumables / items (patch 7.42)
 
-Only clean-room numeric game-balance values are emitted; no Valve VDF or raw
-game assets are stored anywhere in the repository.
+With `--all-127` (or `--gamedata PATH`) it instead emits
+`include/dota2_heroes_742.h`: a pure numeric `D2HeroBase742` table for all 127
+enabled patch 7.42 heroes, read from the clean-room `gamedata.json` dump
+(falling back to the patch_spec parquet tables when that file is absent).
+
+Only clean-room numeric game-balance values are emitted; no Valve VDF, tooltip
+strings, assets or raw game files are stored anywhere in the repository.
 
 Usage:
     /home/ubuntu/dota-world/.venv/bin/python src/tools/compile_vdf.py
     ... --patch-dir /home/ubuntu/dota-world/data/patch_spec \
         --out include/dota2_vdf_gen.h --patch 7.42
+    python3 src/tools/compile_vdf.py --all-127
+    python3 src/tools/compile_vdf.py --gamedata /path/to/gamedata.json
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
-
-try:
-    import pandas as pd  # type: ignore
-except ImportError as exc:  # pragma: no cover
-    raise SystemExit("pandas is required (run with /home/ubuntu/dota-world/.venv/bin/python)") from exc
 
 PATCH = "7.42"
 SF_HERO_ID = 11
@@ -112,6 +115,15 @@ SF_742_ABILITIES = {
 # Missing attack timings for non-SF heroes: clean engine defaults.
 SF_TIMINGS = dict(turn_rate=0.9, attack_point=0.5, projectile_speed=3000.0)
 
+# ---- Full patch 7.42 roster (--all-127) ------------------------------------
+GAMEDATA_DEFAULT = "/home/ubuntu/dota2-sandbox/data/gamedata.json"
+EXPECTED_HERO_COUNT_742 = 127
+HERO_ATTR = {"str": 0, "agi": 1, "int": 2, "all": 3, "universal": 3}
+# Excluded from the 127-hero playable roster: the engine target dummy, and Bex
+# (id 150), which the patch_spec parquet lists for 7.42 but the 7.42 client
+# gamedata.json does not ship as an enabled hero.
+NON_ROSTER_742_NPCS = {"npc_dota_hero_target_dummy", "npc_dota_hero_bex"}
+
 
 def f32(v) -> str:
     """Format a Python float as a C float literal."""
@@ -137,6 +149,13 @@ def float_array(vals) -> str:
 
 
 def load_tables(patch_dir: str, patch: str):
+    try:
+        import pandas as pd  # type: ignore
+    except ImportError as exc:  # pragma: no cover
+        raise SystemExit(
+            "pandas is required (run with /home/ubuntu/dota-world/.venv/bin/python)"
+        ) from exc
+
     hero_df = pd.read_parquet(os.path.join(patch_dir, "hero_patch_stats.parquet"))
     item_df = pd.read_parquet(os.path.join(patch_dir, "item_patch_stats.parquet"))
     ability_df = pd.read_parquet(os.path.join(patch_dir, "ability_patch_stats.parquet"))
@@ -433,13 +452,296 @@ def render_header(patch_dir: str, patch: str, heroes, items, abilities, sf) -> s
     return "\n".join(out)
 
 
+def _short_npc_name(npc_name: str) -> str:
+    prefix = "npc_dota_hero_"
+    return npc_name[len(prefix):] if npc_name.startswith(prefix) else npc_name
+
+
+def _hero_num(raw: dict, key: str, npc_name: str) -> float:
+    if key not in raw:
+        raise SystemExit(f"hero {npc_name} is missing numeric field {key!r}")
+    try:
+        return float(raw[key])
+    except (TypeError, ValueError) as exc:
+        raise SystemExit(f"hero {npc_name} has non-numeric field {key!r}: {raw[key]!r}") from exc
+
+
+def _hero_record(hero_id: int, short_name: str, attr, ranged: int,
+                 hp, hp_regen, mp, mp_regen, armor, mr, dmg_min, dmg_max,
+                 base_str, base_agi, base_int, str_gain, agi_gain, int_gain,
+                 attack_range, bat, move_speed, turn_rate, attack_point,
+                 proj_speed, day_vision, night_vision) -> dict:
+    return dict(
+        hero_id=int(hero_id),
+        short_name=str(short_name),
+        primary_attr=int(attr),
+        is_ranged=int(ranged),
+        base_hp=float(hp),
+        base_hp_regen=float(hp_regen),
+        base_mp=float(mp),
+        base_mp_regen=float(mp_regen),
+        base_armor=float(armor),
+        base_mr=float(mr),
+        base_dmg_min=float(dmg_min),
+        base_dmg_max=float(dmg_max),
+        base_str=float(base_str),
+        base_agi=float(base_agi),
+        base_int=float(base_int),
+        str_gain=float(str_gain),
+        agi_gain=float(agi_gain),
+        int_gain=float(int_gain),
+        attack_range=float(attack_range),
+        bat=float(bat),
+        move_speed=float(move_speed),
+        turn_rate=float(turn_rate),
+        attack_point=float(attack_point),
+        proj_speed=float(proj_speed),
+        day_vision=float(day_vision),
+        night_vision=float(night_vision),
+    )
+
+
+def load_gamedata(path: str) -> list[dict]:
+    """Extract clean-room numeric base stats for every enabled hero.
+
+    `gamedata.json` is a parsed numeric dump; no tooltip strings are copied into
+    the generated header. The only string kept is the `npc_dota_hero_*` short
+    name, which is a stable engine identifier rather than display copy.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"cannot read gamedata {path!r}: {exc}") from exc
+
+    heroes_raw = raw.get("heroes")
+    if not isinstance(heroes_raw, dict) or not heroes_raw:
+        raise SystemExit(f"no 'heroes' table in {path}")
+
+    heroes: list[dict] = []
+    seen_ids: set[int] = set()
+    for npc_name, h in heroes_raw.items():
+        if not h.get("hero") or not h.get("enabled"):
+            continue
+        if npc_name in NON_ROSTER_742_NPCS:
+            continue
+        attr = str(h.get("attr", "")).lower()
+        if attr not in HERO_ATTR:
+            raise SystemExit(f"hero {npc_name} has unknown primary attr {attr!r}")
+        hero_id = int(h["id"])
+        if hero_id in seen_ids:
+            raise SystemExit(f"duplicate hero_id {hero_id} ({npc_name})")
+        seen_ids.add(hero_id)
+        ranged = 1 if str(h.get("atk", "")).lower() == "ranged" else 0
+        heroes.append(_hero_record(
+            hero_id, _short_npc_name(npc_name), HERO_ATTR[attr], ranged,
+            _hero_num(h, "hp", npc_name),
+            _hero_num(h, "hpRegen", npc_name),
+            _hero_num(h, "mana", npc_name),
+            _hero_num(h, "manaRegen", npc_name),
+            _hero_num(h, "armor", npc_name),
+            _hero_num(h, "mr", npc_name),
+            _hero_num(h, "dmgMin", npc_name),
+            _hero_num(h, "dmgMax", npc_name),
+            _hero_num(h, "str", npc_name),
+            _hero_num(h, "agi", npc_name),
+            _hero_num(h, "int", npc_name),
+            _hero_num(h, "strGain", npc_name),
+            _hero_num(h, "agiGain", npc_name),
+            _hero_num(h, "intGain", npc_name),
+            _hero_num(h, "range", npc_name),
+            _hero_num(h, "bat", npc_name),
+            _hero_num(h, "ms", npc_name),
+            _hero_num(h, "turn", npc_name),
+            _hero_num(h, "animPt", npc_name),
+            _hero_num(h, "projSpeed", npc_name),
+            _hero_num(h, "visDay", npc_name),
+            _hero_num(h, "visNight", npc_name),
+        ))
+
+    heroes.sort(key=lambda r: r["hero_id"])
+    if len(heroes) != EXPECTED_HERO_COUNT_742:
+        raise SystemExit(
+            f"expected {EXPECTED_HERO_COUNT_742} enabled heroes in {path}, "
+            f"found {len(heroes)}"
+        )
+    return heroes
+
+
+def load_patch_spec_heroes(patch_dir: str, patch: str) -> list[dict]:
+    """Fallback roster source when gamedata.json is absent.
+
+    The parquet tables carry the numeric base stats but not turn rate, attack
+    point or projectile speed; those use the same clean engine defaults as the
+    20-hero D2HeroSpec path.
+    """
+    try:
+        import pandas as pd  # type: ignore
+    except ImportError as exc:  # pragma: no cover
+        raise SystemExit(
+            "pandas is required for the patch_spec fallback "
+            "(run with /home/ubuntu/dota-world/.venv/bin/python)"
+        ) from exc
+
+    path = os.path.join(patch_dir, "hero_patch_stats.parquet")
+    df = pd.read_parquet(path)
+    df = df[df["patch_name"] == patch]
+    if df.empty:
+        raise SystemExit(f"patch {patch!r} not found in {path}")
+
+    heroes: list[dict] = []
+    for h in df.itertuples(index=False):
+        npc_name = str(h.hero_name)
+        if npc_name in NON_ROSTER_742_NPCS:
+            continue
+        hero_id = int(h.hero_id)
+        ranged = 1 if float(h.is_ranged) != 0.0 else 0
+        if hero_id == SF_HERO_ID:
+            turn_rate = SF_TIMINGS["turn_rate"]
+            attack_point = SF_TIMINGS["attack_point"]
+            proj_speed = SF_TIMINGS["projectile_speed"]
+        else:
+            turn_rate = 0.6
+            attack_point = 0.5 if ranged else 0.4
+            proj_speed = 1200.0 if ranged else 0.0
+        heroes.append(_hero_record(
+            hero_id, _short_npc_name(npc_name), int(h.primary_attr), ranged,
+            h.base_health, h.base_health_regen, h.base_mana, h.base_mana_regen,
+            h.base_armor, h.base_mr, h.base_attack_min, h.base_attack_max,
+            h.base_str, h.base_agi, h.base_int,
+            h.str_gain, h.agi_gain, h.int_gain,
+            h.attack_range, h.attack_rate, h.move_speed,
+            turn_rate, attack_point, proj_speed,
+            h.day_vision, h.night_vision,
+        ))
+
+    heroes.sort(key=lambda r: r["hero_id"])
+    if len(heroes) != EXPECTED_HERO_COUNT_742:
+        raise SystemExit(
+            f"expected {EXPECTED_HERO_COUNT_742} heroes in {patch_dir}, "
+            f"found {len(heroes)}"
+        )
+    return heroes
+
+
+def render_heroes_742(heroes: list[dict], source: str) -> str:
+    """Render the pure numeric C99 roster header for all 127 patch 7.42 heroes."""
+    out: list[str] = []
+    w = out.append
+
+    w("/* Auto-generated by src/tools/compile_vdf.py --all-127 -- DO NOT EDIT BY HAND.")
+    w(f" * Source: {source} (patch {PATCH}).")
+    w(" * Clean-room numeric base balance only: no Valve tooltip text, assets or")
+    w(" * VDF payloads. The only string is the stable npc_dota_hero_* short name.")
+    w(" * Regenerate with:")
+    w(" *   python3 src/tools/compile_vdf.py --all-127")
+    w(" */")
+    w("#ifndef DOTA2_HEROES_742_H")
+    w("#define DOTA2_HEROES_742_H")
+    w("")
+    w("#include <stdint.h>")
+    w("")
+    w(f'#define D2_HEROES_742_PATCH "{PATCH}"')
+    w(f"#define D2_ALL_HEROES_742_COUNT {len(heroes)}")
+    w("")
+    w("typedef struct D2HeroBase742 {")
+    w("    int32_t hero_id;")
+    w("    const char *short_name;    /* npc_dota_hero_* without the prefix */")
+    w("    uint8_t primary_attr;      /* 0=str, 1=agi, 2=int, 3=universal */")
+    w("    uint8_t is_ranged;")
+    w("    uint8_t _pad[2];")
+    w("    float base_hp;")
+    w("    float base_hp_regen;")
+    w("    float base_mp;")
+    w("    float base_mp_regen;")
+    w("    float base_armor;")
+    w("    float base_mr;             /* percent, 25.0 = 25% */")
+    w("    float base_dmg_min;")
+    w("    float base_dmg_max;")
+    w("    float base_str;")
+    w("    float base_agi;")
+    w("    float base_int;")
+    w("    float str_gain;")
+    w("    float agi_gain;")
+    w("    float int_gain;")
+    w("    float attack_range;")
+    w("    float bat;                 /* base attack time, seconds */")
+    w("    float move_speed;")
+    w("    float turn_rate;           /* rad per 0.03 s tick */")
+    w("    float attack_point;        /* seconds */")
+    w("    float proj_speed;          /* 0 = melee */")
+    w("    float day_vision;")
+    w("    float night_vision;")
+    w("} D2HeroBase742;")
+    w("")
+    w("static const D2HeroBase742 "
+      "D2_ALL_HEROES_742[D2_ALL_HEROES_742_COUNT] = {")
+    for h in heroes:
+        w(f'    {{ {h["hero_id"]}, {cstr(h["short_name"])}, '
+          f'{h["primary_attr"]}, {h["is_ranged"]}, {{0, 0}},')
+        w(f'      {f32(h["base_hp"])}, {f32(h["base_hp_regen"])}, '
+          f'{f32(h["base_mp"])}, {f32(h["base_mp_regen"])},')
+        w(f'      {f32(h["base_armor"])}, {f32(h["base_mr"])}, '
+          f'{f32(h["base_dmg_min"])}, {f32(h["base_dmg_max"])},')
+        w(f'      {f32(h["base_str"])}, {f32(h["base_agi"])}, '
+          f'{f32(h["base_int"])},')
+        w(f'      {f32(h["str_gain"])}, {f32(h["agi_gain"])}, '
+          f'{f32(h["int_gain"])},')
+        w(f'      {f32(h["attack_range"])}, {f32(h["bat"])}, '
+          f'{f32(h["move_speed"])}, {f32(h["turn_rate"])},')
+        w(f'      {f32(h["attack_point"])}, {f32(h["proj_speed"])}, '
+          f'{f32(h["day_vision"])}, {f32(h["night_vision"])} }},')
+    w("};")
+    w("")
+    w("#endif /* DOTA2_HEROES_742_H */")
+    w("")
+    return "\n".join(out)
+
+
+def write_all_127(args) -> int:
+    gamedata = args.gamedata or GAMEDATA_DEFAULT
+    if os.path.exists(gamedata):
+        heroes = load_gamedata(gamedata)
+        source = gamedata
+    else:
+        if args.gamedata:
+            print(f"note: {gamedata} not found, falling back to patch_spec parquet",
+                  file=sys.stderr)
+        heroes = load_patch_spec_heroes(args.patch_dir, args.patch)
+        source = os.path.join(args.patch_dir, f"patch {args.patch}")
+
+    text = render_heroes_742(heroes, source)
+    out_path = args.heroes_out
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+    ranged = sum(1 for h in heroes if h["is_ranged"])
+    universal = sum(1 for h in heroes if h["primary_attr"] == 3)
+    print(f"generated {out_path} ({len(text)} bytes, patch {args.patch})")
+    print(f"  D2HeroBase742: {len(heroes)} heroes "
+          f"({ranged} ranged, {len(heroes) - ranged} melee, {universal} universal)")
+    print(f"  hero_id range: {heroes[0]['hero_id']}..{heroes[-1]['hero_id']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    ap = argparse.ArgumentParser(description="Compile 7.42 patch_spec parquet into include/dota2_vdf_gen.h")
+    ap = argparse.ArgumentParser(description="Compile 7.42 patch data into C99 headers")
     ap.add_argument("--patch-dir", default="/home/ubuntu/dota-world/data/patch_spec")
     ap.add_argument("--out", default=os.path.join(root, "include", "dota2_vdf_gen.h"))
     ap.add_argument("--patch", default=PATCH)
+    ap.add_argument("--all-127", action="store_true",
+                    help="emit include/dota2_heroes_742.h for all 127 patch 7.42 heroes")
+    ap.add_argument("--gamedata", default=None,
+                    help="path to gamedata.json (implies --all-127)")
+    ap.add_argument("--heroes-out",
+                    default=os.path.join(root, "include", "dota2_heroes_742.h"),
+                    help="output path for the 127-hero roster header")
     args = ap.parse_args(argv)
+
+    if args.all_127 or args.gamedata:
+        return write_all_127(args)
 
     heroes, items, abilities, sf = load_tables(args.patch_dir, args.patch)
     text = render_header(args.patch_dir, args.patch, heroes, items, abilities, sf)
