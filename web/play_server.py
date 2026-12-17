@@ -25,13 +25,16 @@ import json
 import math
 import os
 import re
+import select
 import signal
+import socket
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, unquote, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB = REPO_ROOT / "build" / "libdota2_cpu.so"
@@ -39,6 +42,7 @@ DEFAULT_MAP = REPO_ROOT / "build" / "dota_742.d2map"
 WEB_DIR = Path(__file__).resolve().parent
 HEROES_HEADER = REPO_ROOT / "include" / "dota2_heroes_742.h"
 ABILITIES_HEADER = REPO_ROOT / "include" / "dota2_abilities_742.h"
+ASSETS_ROOT = REPO_ROOT / "build" / "assets"
 
 # Engine constants (include/dota2.h)
 D2_TICK_HZ = 30.0
@@ -135,6 +139,143 @@ def _load_ability_active():
 
 HERO_NAMES = _load_hero_names()
 HERO_ABILITY_ACTIVE = _load_ability_active()
+
+
+def _load_hero_base_table():
+    """Parse the clean-room 7.42 numeric hero table for dev level-up stats."""
+    table = {}
+    try:
+        text = HEROES_HEADER.read_text(encoding="utf-8")
+        pat = re.compile(
+            r'\{\s*(\d+),\s*"([^"]+)",\s*(\d+),\s*(\d+),\s*\{\s*\d+,\s*\d+\s*\},'
+            r'([^}]*)\}'
+        )
+        for hid, name, attr, ranged, tail in pat.findall(text):
+            vals = [float(x.strip().rstrip("fF")) for x in tail.replace("\n", " ").split(",") if x.strip()]
+            if len(vals) == 22:
+                table[int(hid)] = {
+                    "name": name, "primary_attr": int(attr), "is_ranged": int(ranged),
+                    "base_hp": vals[0], "base_mp": vals[2],
+                    "base_armor": vals[4], "base_mr": vals[5],
+                    "base_dmg_min": vals[6], "base_dmg_max": vals[7],
+                    "base_str": vals[8], "base_agi": vals[9], "base_int": vals[10],
+                    "str_gain": vals[11], "agi_gain": vals[12], "int_gain": vals[13],
+                    "attack_range": vals[14], "bat": vals[15], "move_speed": vals[16],
+                    "turn_rate": vals[17], "attack_point": vals[18],
+                    "proj_speed": vals[19],
+                }
+    except OSError:
+        pass
+    return table
+
+
+HERO_BASE_742 = _load_hero_base_table()
+
+
+def _f32(v: float) -> float:
+    return ctypes.c_float(v).value
+
+
+def _attr_bonus(lvl: int) -> int:
+    bonus = 0
+    for threshold in (15, 16, 17, 19, 20, 21, 22):
+        if lvl >= threshold:
+            bonus += 2
+    return bonus
+
+
+def _accum_attr(base: float, gain: float, lvl: int, hero_id: int) -> float:
+    v = _f32(base)
+    g = _f32(gain)
+    for _ in range(1, max(1, lvl)):
+        v = _f32(v + g)
+    if hero_id != 74:
+        v = _f32(v + float(_attr_bonus(lvl)))
+    return v
+
+
+def _apply_hero_level(h, lvl: int):
+    """Mirror d2_sim_hero_apply_level for the dev +LVL helper (ABI-safe in-place)."""
+    l = max(1, min(30, int(lvl)))
+    hid = int(h.hero_id) if int(h.hero_id) > 0 else 11
+    base = HERO_BASE_742.get(hid)
+    if hid == 11 or base is None:
+        old_max_hp = h.max_hp
+        old_max_mp = h.max_mp
+        h.hero_id = 11
+        h.level = l
+        strv = _accum_attr(19.0, 2.7, l, 11)
+        agiv = _accum_attr(25.0, 3.6, l, 11)
+        intv = _accum_attr(16.0, 2.2, l, 11)
+        h.max_hp = _f32(200.0 + _f32(20.0 * _f32(math.floor(strv))))
+        h.max_mp = _f32(75.0 + _f32(12.0 * _f32(math.floor(intv))))
+        h.armor = _f32(agiv / 6.0)
+        h.base_dmg = _f32(19.0 + _f32(math.floor(agiv)))
+        h.attack_range = 525.0
+        h.magic_resist = _f32(0.25 + _f32(0.00125 * intv))
+        h.attack_point = 0.5
+        h.bat = 1.6
+        h.proj_speed = 3000.0
+        h.turn_rate = 0.9
+    else:
+        old_max_hp = h.max_hp
+        old_max_mp = h.max_mp
+        h.level = l
+        strv = _accum_attr(base["base_str"], base["str_gain"], l, hid)
+        agiv = _accum_attr(base["base_agi"], base["agi_gain"], l, hid)
+        intv = _accum_attr(base["base_int"], base["int_gain"], l, hid)
+        str_f = _f32(math.floor(strv))
+        agi_f = _f32(math.floor(agiv))
+        int_f = _f32(math.floor(intv))
+        h.max_hp = _f32(base["base_hp"] + _f32(20.0 * str_f))
+        if hid == 59:
+            h.max_mp = 0.0
+        elif hid == 84:
+            h.max_mp = _f32(base["base_mp"] + _f32(6.0 * str_f))
+        else:
+            h.max_mp = _f32(base["base_mp"] + _f32(12.0 * int_f))
+        h.armor = _f32(base["base_armor"] + _f32(agiv / 6.0))
+        h.magic_resist = _f32(_f32(base["base_mr"] / 100.0) + _f32(0.00125 * intv))
+        primary = int(base["primary_attr"])
+        if primary == 0:
+            bonus = str_f
+        elif primary == 1:
+            bonus = agi_f
+        elif primary == 2:
+            bonus = int_f
+        else:
+            bonus = _f32(math.floor(_f32(0.45 * _f32(str_f + agi_f + int_f)) + 1e-5))
+        h.base_dmg = _f32(_f32(0.5 * _f32(base["base_dmg_min"] + base["base_dmg_max"])) + bonus)
+        if old_max_hp <= 0.0 or h.move_speed <= 0.0:
+            h.move_speed = base["move_speed"]
+        h.attack_range = base["attack_range"]
+        h.bat = base["bat"]
+        h.attack_point = base["attack_point"]
+        h.proj_speed = base["proj_speed"]
+        h.turn_rate = base["turn_rate"]
+    if old_max_hp > 0.0:
+        h.hp = _f32(h.hp + _f32(h.max_hp - old_max_hp))
+    else:
+        h.hp = h.max_hp
+    if old_max_mp > 0.0:
+        h.mp = _f32(h.mp + _f32(h.max_mp - old_max_mp))
+    else:
+        h.mp = h.max_mp
+    if h.hp < 0.0:
+        h.hp = 0.0
+    if h.hp > h.max_hp:
+        h.hp = h.max_hp
+    if h.mp < 0.0:
+        h.mp = 0.0
+    if h.mp > h.max_mp:
+        h.mp = h.max_mp
+
+
+def _assets_available() -> bool:
+    try:
+        return (ASSETS_ROOT / "map.png").is_file()
+    except OSError:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -981,6 +1122,36 @@ class GameSession:
             self._reset_locked()
         return {"ok": True}
 
+    def dev_levelup(self):
+        """Sandbox helper: level up human hero slot 0 (+1, max 30) and refill HP/MP."""
+        with self.lock:
+            if self.batch is None:
+                return {"ok": False, "error": "no env state"}
+            ptr = self.lib.d2_get_env_ptr(self.batch, 0)
+            if not ptr:
+                return {"ok": False, "error": "no env state"}
+            env = ptr.contents
+            h = env.heroes[0]
+            if h.max_hp <= 0.0:
+                return {"ok": False, "error": "hero unavailable"}
+            cur = int(h.level)
+            if cur >= 30:
+                h.hp = h.max_hp
+                h.mp = h.max_mp
+                return {"ok": True, "level": 30, "maxed": True,
+                        "max_hp": h.max_hp, "max_mp": h.max_mp}
+            _apply_hero_level(h, cur + 1)
+            h.hp = h.max_hp
+            h.mp = h.max_mp
+            return {
+                "ok": True,
+                "level": int(h.level),
+                "max_hp": h.max_hp,
+                "max_mp": h.max_mp,
+                "hp": h.hp,
+                "mp": h.mp,
+            }
+
     def _parse_cmd(self, payload: Dict[str, Any]) -> Tuple[int, float, float, int]:
         raw = payload.get("action", payload.get("cmd", 0))
         aliases = {
@@ -1280,6 +1451,7 @@ class GameSession:
                 lineup = list(self.lineup)
             return {
                 "ok": True,
+                "assets_available": _assets_available(),
                 "tick": env.tick, "game_time": env.game_time, "winner": env.winner,
                 "next_wave_tick": env.next_wave_tick,
                 "match_id": self.match_id,
@@ -1320,16 +1492,18 @@ class QuietThreadingHTTPServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "dota2c-play/1.0"
+    protocol_version = "HTTP/1.1"
+    server_version = "dota2c-play/1.1"
 
     def log_message(self, fmt, *args):  # quieter logs
         pass
 
-    def _write(self, data: bytes):
+    def _write(self, data: bytes) -> bool:
         try:
             self.wfile.write(data)
+            return True
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
-            pass
+            return False
 
     def _send_json(self, obj: Any, code: int = 200):
         try:
@@ -1343,7 +1517,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
             pass
 
-    def _send_file(self, path: Path, ctype: str):
+    def _send_file(self, path: Path, ctype: str, cache: str = "no-store"):
         try:
             data = path.read_bytes()
         except OSError:
@@ -1352,7 +1526,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.send_response(200)
             self.send_header("Content-Type", ctype)
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self._write(data)
@@ -1376,12 +1550,104 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _serve_asset(self, raw_rel: str):
+        rel = unquote(raw_rel)
+        if not rel or "\x00" in rel or rel.startswith("/") or rel.startswith("~"):
+            return self._send_json({"ok": False, "error": "not found"}, 404)
+        try:
+            root = ASSETS_ROOT.resolve()
+            target = (ASSETS_ROOT / rel).resolve()
+        except (OSError, RuntimeError):
+            return self._send_json({"ok": False, "error": "not found"}, 404)
+        if not target.is_relative_to(root) or not target.is_file():
+            return self._send_json({"ok": False, "error": "asset not found"}, 404)
+        suffix = target.suffix.lower()
+        ctypes_map = {
+            ".png": "image/png",
+            ".json": "application/json",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".ico": "image/x-icon",
+        }
+        ctype = ctypes_map.get(suffix, "application/octet-stream")
+        return self._send_file(target, ctype, cache="public, max-age=86400")
+
+    def _write_chunk(self, data: bytes) -> bool:
+        try:
+            self.wfile.write(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+            self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            return False
+
+    def _client_gone(self) -> bool:
+        try:
+            r, _, _ = select.select([self.connection], [], [], 0)
+            if r:
+                peek = self.connection.recv(1, socket.MSG_PEEK)
+                if not peek:
+                    return True
+        except (OSError, ValueError):
+            return True
+        return False
+
+    def _stream_sse(self):
+        q = parse_qs(urlsplit(self.path).query)
+        try:
+            hz = float(q.get("hz", ["30"])[0])
+        except (TypeError, ValueError):
+            hz = 30.0
+        hz = max(20.0, min(30.0, hz))
+        period = 1.0 / hz
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            self.close_connection = True
+            return
+        next_t = time.perf_counter()
+        while SESSION is not None and not SESSION._stop_event.is_set():
+            if self._client_gone():
+                break
+            try:
+                body = json.dumps(SESSION.state_json(), separators=(",", ":")).encode()
+            except Exception:
+                body = None
+            if body is not None:
+                if not self._write_chunk(b"data: " + body + b"\n\n"):
+                    self.close_connection = True
+                    return
+            next_t += period
+            sleep_for = next_t - time.perf_counter()
+            if sleep_for > 0.0:
+                SESSION._stop_event.wait(sleep_for)
+            else:
+                next_t = time.perf_counter()
+        try:
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
+        self.close_connection = True
+
     def _do_get(self):
-        path = self.path.split("?", 1)[0]
+        parsed = urlsplit(self.path)
+        path = parsed.path
         if path in ("/", "/index.html"):
             return self._send_file(WEB_DIR / "index.html", "text/html; charset=utf-8")
+        if path.startswith("/assets/"):
+            return self._serve_asset(path[len("/assets/"):])
         if not self._require_session():
             return
+        if path == "/api/stream":
+            return self._stream_sse()
         if path == "/api/state":
             return self._send_json(SESSION.state_json())
         if path == "/api/map":
@@ -1403,6 +1669,7 @@ class Handler(BaseHTTPRequestHandler):
                 "lineup": list(SESSION.lineup),
                 "ppo_available": SESSION.ppo_bot is not None,
                 "map_source": SESSION.map_source,
+                "assets_available": _assets_available(),
                 "sim_hz": round(SESSION._sim_hz, 3),
                 "step_ms": round(SESSION._step_ms, 3),
             })
@@ -1412,6 +1679,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._do_get()
         except Exception as exc:
+            if self.path.startswith("/api/stream"):
+                self.close_connection = True
+                return
             self._send_json({"ok": False, "error": f"internal error: {type(exc).__name__}"}, 500)
 
     def _do_post(self):
@@ -1438,6 +1708,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lineup":
             ids = payload.get("hero_ids", payload.get("lineup"))
             return self._send_json(SESSION.set_lineup(ids))
+        if path == "/api/dev_levelup":
+            return self._send_json(SESSION.dev_levelup())
         return self._send_json({"ok": False, "error": "not found"}, 404)
 
     def do_POST(self):
