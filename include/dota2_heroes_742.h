@@ -43,7 +43,18 @@ typedef struct D2HeroBase742 {
     float night_vision;
 } D2HeroBase742;
 
-static const D2HeroBase742 D2_ALL_HEROES_742[D2_ALL_HEROES_742_COUNT] = {
+#ifndef D2_DEFINE_CONST_TABLE
+#if defined(__CUDACC__)
+#define D2_DEFINE_CONST_TABLE(type, name, dims, ...) \
+    static const type name##_HOST dims = __VA_ARGS__; \
+    __device__ static const type name##_DEV dims = __VA_ARGS__;
+#else
+#define D2_DEFINE_CONST_TABLE(type, name, dims, ...) \
+    static const type name##_HOST dims = __VA_ARGS__;
+#endif
+#endif
+
+D2_DEFINE_CONST_TABLE(D2HeroBase742, D2_ALL_HEROES_742, [D2_ALL_HEROES_742_COUNT], {
     { 1, "antimage", 1, 0, {0, 0},
       200.0f, 1.5f, 75.0f, 0.0f,
       2.0f, 25.0f, 29.0f, 33.0f,
@@ -933,6 +944,12 @@ static const D2HeroBase742 D2_ALL_HEROES_742[D2_ALL_HEROES_742_COUNT] = {
       3.6f, 1.3f, 2.6f,
       150.0f, 1.7f, 290.0f, 0.7f,
       0.35f, 0.0f, 1800.0f, 800.0f },
-};
+})
+
+#ifdef __CUDA_ARCH__
+#define D2_ALL_HEROES_742 D2_ALL_HEROES_742_DEV
+#else
+#define D2_ALL_HEROES_742 D2_ALL_HEROES_742_HOST
+#endif
 
 #endif /* DOTA2_HEROES_742_H */
