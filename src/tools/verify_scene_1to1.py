@@ -42,7 +42,7 @@ Enum values:
   #define D2_SCENE_ABI_VERSION 1
   #define D2_SCENE_MAX_UNITS    8
   #define D2_SCENE_MAX_ORDERS  16
-  #define D2_SCENE_MAX_DAMAGES 128
+  #define D2_SCENE_MAX_DAMAGES 256
   #define D2_SCENE_MAX_MODIFIERS 64
   #define D2_SCENE_NAME_LEN    64
 
@@ -73,6 +73,9 @@ Enum values:
       float   mana_cost;
       float   cooldown;
       char    ability[D2_SCENE_NAME_LEN];
+      int32_t item_id;          /* 1..66 item registry id for item casts */
+      uint16_t extra_ability_id;/* Patch 7.42 shard/scepter/extra-slot ability id */
+      uint16_t _pad;
   } D2SceneOrder;
 
   typedef struct {
@@ -192,7 +195,7 @@ TOL_STATUS = 0.08          # ~2 ticks due snapshot quantization
 D2_SCENE_ABI_VERSION = 1
 D2_SCENE_MAX_UNITS = 8
 D2_SCENE_MAX_ORDERS = 16
-D2_SCENE_MAX_DAMAGES = 128
+D2_SCENE_MAX_DAMAGES = 256
 D2_SCENE_MAX_MODIFIERS = 64
 D2_SCENE_NAME_LEN = 64
 
@@ -292,6 +295,44 @@ ITEM_PASSIVES = {
     65: (450, 450, 0, 0, 0, 0, 0, 0),
     66: (625, 630, 0, 0.01875, 0, 0, 0, 0),
 }
+# Patch 7.42 shard / scepter / extra-slot ability IDs (D2SceneExtraAbility in dota2_scene.h).
+EXTRA_ABILITY_NAME_TO_ID = {
+    "beastmaster_summon_thunderhide": 1,
+    "broodmother_sticky_snare": 2,
+    "clinkz_burning_barrage": 3,
+    "crystal_maiden_crystal_clone": 4,
+    "dark_willow_bedlam": 5,
+    "disruptor_kinetic_fence": 6,
+    "dragon_knight_fireball": 7,
+    "earth_spirit_petrify": 8,
+    "enchantress_bunny_hop": 9,
+    "enchantress_little_friends": 10,
+    "hoodwink_decoy": 11,
+    "hoodwink_hunters_boomerang": 12,
+    "keeper_of_the_light_will_o_wisp": 13,
+    "kunkka_tidal_wave": 14,
+    "lone_druid_spirit_bear": 15,
+    "magnataur_horn_toss": 16,
+    "meepo_fling_release": 17,
+    "meepo_petrify": 18,
+    "muerta_spectral_slug": 19,
+    "nyx_assassin_burrow": 20,
+    "ogre_magi_unrefined_fireblast": 21,
+    "oracle_rain_of_destiny": 22,
+    "phantom_assassin_fan_of_knives": 23,
+    "primal_beast_rock_throw": 24,
+    "shadow_demon_demonic_cleanse": 25,
+    "shadow_shaman_urnaconda": 26,
+    "sniper_concussive_grenade": 27,
+    "terrorblade_demon_zeal": 28,
+    "terrorblade_terror_wave": 29,
+    "tinker_warp_grenade": 30,
+    "tiny_tree_channel": 31,
+    "tusk_walrus_kick": 32,
+    "undying_bite": 33,
+    "viper_nose_dive": 34,
+}
+
 # Engine's 1v1 fallback arena maps roles to hero slots 0 (Radiant) and 5 (Dire).
 FALLBACK_ROLE_ENGINE_SLOT = {"c": 0, "t": 5}
 
@@ -336,6 +377,8 @@ class D2SceneOrder(ctypes.Structure):
         ("cooldown", ctypes.c_float),
         ("ability", ctypes.c_char * D2_SCENE_NAME_LEN),
         ("item_id", ctypes.c_int32),
+        ("extra_ability_id", ctypes.c_uint16),
+        ("_pad", ctypes.c_uint16),
     ]
 
 
@@ -797,6 +840,7 @@ class SceneRunner:
             if ab_name:
                 b = ab_name.encode("ascii", "ignore")[:D2_SCENE_NAME_LEN - 1]
                 so.ability = b
+            so.extra_ability_id = int(EXTRA_ABILITY_NAME_TO_ID.get(o.ab or "", 0)) if o.type == "cast" else 0
         req.num_orders = min(len(spec.orders), D2_SCENE_MAX_ORDERS)
 
         res = D2SceneResult()
