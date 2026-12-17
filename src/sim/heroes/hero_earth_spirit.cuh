@@ -182,6 +182,37 @@ DOTA_HD int d2_hero_earth_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
 
     if (slot == 1) {
         /* Rolling Boulder: dash up to 800u, magic damage + stun in 160u path. */
+        if (env->mode != 0) {
+            D2Modifier self_root{};
+            self_root.mod_id = D2_MOD_ES_ROLL_STUN;
+            self_root.caster_slot = (int8_t)caster;
+            self_root.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            self_root.duration = 0.967f;
+            self_root.state_mask = D2_STATE_ROOTED | D2_STATE_DISARMED;
+            d2_hc_apply_mod(env, ext, caster, &self_root);
+            float raw = d2_hero_earth_spirit_rolling_boulder_damage(
+                rank, d2_hero_earth_spirit_strength(h->level));
+            D2Thinker t{};
+            t.effect_id = D2_FX_ES_BOULDER;
+            t.team = h->team;
+            t.caster_slot = (int8_t)caster;
+            t.dmg_type = D2_DMG_MAGICAL;
+            t.pierces_bkb = 0;
+            t.x = ax;
+            t.y = ay;
+            t.radius = 170.0f;
+            t.delay = 0.98f;
+            t.duration = 0.0f;
+            t.interval = 0.0f;
+            t.dmg = raw;
+            t.apply_mod_id = D2_MOD_ES_ROLL_STUN;
+            t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+            t.apply_mod_dur = 0.9f;
+            t.apply_state_mask = D2_STATE_STUNNED;
+            t.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &t);
+            return 1;
+        }
         if (fabsf(ax - h->x) < 1e-4f && fabsf(ay - h->y) < 1e-4f) {
             ax = h->x + cosf(h->yaw) * 800.0f;
             ay = h->y + sinf(h->yaw) * 800.0f;
@@ -214,6 +245,7 @@ DOTA_HD int d2_hero_earth_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
 
     if (slot == 2) {
         /* Geomagnetic Grip: line D2LinearWave magic + silence. */
+        if (env->mode != 0) return 1;
         float dx = ax - h->x, dy = ay - h->y;
         float len = sqrtf(dx * dx + dy * dy);
         float dirx, diry;

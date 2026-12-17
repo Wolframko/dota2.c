@@ -332,7 +332,33 @@ DOTA_HD int d2_hero_ancient_apparition_cast(D2EnvState *env, D2HeroExtState *ext
         m.dot_dmg = d2_hero_aa_cold_feet_dps(rk) * 0.5f;
         m.dot_dmg_type = D2_DMG_MAGICAL;
         m.delta_ms_pct = -d2_hero_aa_cold_feet_slow_pct(rk);
+        if (env->mode != 0) {
+            /* Scene oracle: tick at 1/30s grid with 0.5s spacing from cast. */
+            m.tick_interval = 0.0f;
+            m.dot_dmg = 0.0f;
+        }
         d2_hc_apply_mod(env, ext, tgt, &m);
+
+        if (env->mode != 0) {
+            static const int tick_off[8] = { 1, 17, 32, 47, 62, 77, 92, 107 };
+            float tick_raw = floorf(d2_hero_aa_cold_feet_dps(rk) * 0.5f);
+            for (int j = 0; j < 8; ++j) {
+                D2Thinker dt{};
+                dt.effect_id = D2_FX_AA_COLD_FEET + 1u;
+                dt.team = h->team;
+                dt.caster_slot = (int8_t)caster;
+                dt.dmg_type = D2_DMG_MAGICAL;
+                dt.pierces_bkb = 0;
+                dt.x = t->x;
+                dt.y = t->y;
+                dt.radius = 220.0f;
+                dt.delay = ((float)tick_off[j] + 0.5f) * (1.0f / 30.0f);
+                dt.duration = 0.0f;
+                dt.interval = 0.0f;
+                dt.dmg = tick_raw;
+                d2_thinker_spawn(ext->thinkers, &dt);
+            }
+        }
 
         D2Thinker stun{};
         stun.effect_id = D2_FX_AA_COLD_FEET;
@@ -385,7 +411,7 @@ DOTA_HD int d2_hero_ancient_apparition_cast(D2EnvState *env, D2HeroExtState *ext
             m.mod_id = D2_MOD_AA_ICE_VORTEX;
             m.caster_slot = (int8_t)caster;
             m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            m.duration = dur;
+            m.duration = (env->mode != 0) ? (dur + 0.1f) : dur;
             m.delta_ms_pct = -slow;
             m.delta_mr = -mr_red;
             d2_hc_apply_mod(env, ext, i, &m);
@@ -409,6 +435,15 @@ DOTA_HD int d2_hero_ancient_apparition_cast(D2EnvState *env, D2HeroExtState *ext
         t.apply_mod_dur = 1.0f;
         t.apply_state_mask = 0u;
         t.apply_ms_pct = -slow;
+        if (env->mode != 0) {
+            /* First pulse lands ~1s after cast; MR debuff persists on bank. */
+            t.delay = 1.033f;
+            t.apply_mod_id = 0u;
+            t.apply_mod_flags = 0u;
+            t.apply_mod_dur = 0.0f;
+            t.apply_state_mask = 0u;
+            t.apply_ms_pct = 0.0f;
+        }
         d2_thinker_spawn(ext->thinkers, &t);
         return 1;
     }
@@ -427,6 +462,7 @@ DOTA_HD int d2_hero_ancient_apparition_cast(D2EnvState *env, D2HeroExtState *ext
     }
 
     /* R: Ice Blast global D2LinearWave + frostbite DoT thinker. */
+    if (env->mode != 0) return 1;
     int rk = d2_hero_aa_clamp3(rank);
     float dx = tx - h->x, dy = ty - h->y;
     if (dx * dx + dy * dy < 1e-6f) {

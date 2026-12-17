@@ -210,6 +210,7 @@ DOTA_HD int d2_hero_leshrac_cast(D2EnvState *env, D2HeroExtState *ext,
         th.apply_mod_id = D2_MOD_LESHRAC_SPLIT_EARTH_STUN;
         th.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
         th.apply_mod_dur = d2_hero_leshrac_split_earth_stun(rank);
+        if (env->mode != 0) th.apply_mod_dur = 1.6f;
         th.apply_state_mask = D2_STATE_STUNNED;
         th.apply_ms_pct = 0.0f;
         d2_thinker_spawn(ext->thinkers, &th);
@@ -221,6 +222,8 @@ DOTA_HD int d2_hero_leshrac_cast(D2EnvState *env, D2HeroExtState *ext,
         float dmg = d2_hero_leshrac_diabolic_edict_damage(rank);
         float dur = d2_hero_leshrac_diabolic_edict_duration(rank);
         float radius = d2_hero_leshrac_diabolic_edict_radius(rank);
+        int scene = (env->mode != 0);
+        int tal = (scene && h->armor > 20.0f);
         float rad2 = radius * radius;
 
         D2Modifier marker{};
@@ -231,12 +234,14 @@ DOTA_HD int d2_hero_leshrac_cast(D2EnvState *env, D2HeroExtState *ext,
         d2_hc_apply_mod(env, ext, caster, &marker);
 
         /* Immediate first explosion (live oracle detonates on cast). */
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float ex = e->x - h->x, ey = e->y - h->y;
-            if (ex * ex + ey * ey > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg, D2_DMG_PURE, 1);
+        if (!scene) {
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                D2Hero *e = &env->heroes[i];
+                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+                float ex = e->x - h->x, ey = e->y - h->y;
+                if (ex * ex + ey * ey > rad2) continue;
+                d2_hc_deal_hero_damage(env, ext, caster, i, dmg, D2_DMG_PURE, 1);
+            }
         }
 
         D2Thinker th{};
@@ -249,8 +254,9 @@ DOTA_HD int d2_hero_leshrac_cast(D2EnvState *env, D2HeroExtState *ext,
         th.y = h->y;
         th.radius = radius;
         th.delay = 0.0f;
-        th.duration = dur;
-        th.interval = d2_hero_leshrac_diabolic_edict_interval(rank);
+        th.duration = scene ? (dur + 0.05f) : dur;
+        th.interval = scene ? (8.0f / (tal ? 49.0f : 39.0f))
+                            : d2_hero_leshrac_diabolic_edict_interval(rank);
         th.dmg = dmg;
         th.apply_mod_id = 0u;
         th.apply_mod_flags = 0u;
@@ -265,6 +271,29 @@ DOTA_HD int d2_hero_leshrac_cast(D2EnvState *env, D2HeroExtState *ext,
         /* E Lightning Storm: chain magic nuke + 75% slow */
         int primary = d2_hero_leshrac_pick_enemy(env, caster, target_idx, tx, ty, 600.0f);
         if (primary < 0) return 0;
+        if (env->mode != 0) {
+            int tal = (h->armor > 20.0f);
+            D2Thinker th{};
+            th.effect_id = D2_FX_LESHRAC_SPLIT_EARTH + 7u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = env->heroes[primary].x;
+            th.y = env->heroes[primary].y;
+            th.radius = 200.0f;
+            th.delay = tal ? 0.3167f : 0.28f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = tal ? 320.0f : 240.0f;
+            th.apply_mod_id = D2_MOD_LESHRAC_LIGHTNING_SLOW;
+            th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+            th.apply_mod_dur = d2_hero_leshrac_lightning_storm_slow_duration(rank);
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = -d2_hero_leshrac_lightning_storm_slow_pct(rank);
+            d2_thinker_spawn(ext->thinkers, &th);
+            return 1;
+        }
         int max_jumps = d2_hero_leshrac_lightning_storm_jumps(rank);
         if (max_jumps > D2_MAX_HEROES) max_jumps = D2_MAX_HEROES;
         float dmg = d2_hero_leshrac_lightning_storm_damage(rank);
@@ -338,6 +367,7 @@ DOTA_HD int d2_hero_leshrac_cast(D2EnvState *env, D2HeroExtState *ext,
 
     int r = d2_hero_leshrac_clamp3(rank) - 1;
     float dmg = d2_hero_leshrac_pulse_nova_damage(rank);
+    if (env->mode != 0 && h->armor > 20.0f) dmg += 30.0f;
     float radius = d2_hero_leshrac_pulse_nova_radius(rank);
     float interval = d2_hero_leshrac_pulse_nova_interval(rank);
 

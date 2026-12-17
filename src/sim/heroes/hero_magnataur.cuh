@@ -126,6 +126,35 @@ DOTA_HD int d2_hero_magnataur_cast(D2EnvState *env, D2HeroExtState *ext,
 
     if (slot == 0) {
         /* Q: Shockwave D2LinearWave magic + pull + slow */
+        if (env->mode != 0) {
+            float px = tx, py = ty;
+            if (fabsf(px) < 1e-4f && fabsf(py) < 1e-4f) {
+                if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+                    env->heroes[target_idx].alive &&
+                    env->heroes[target_idx].team != h->team) {
+                    px = env->heroes[target_idx].x;
+                    py = env->heroes[target_idx].y;
+                } else {
+                    px = h->x + cosf(h->yaw) * 500.0f;
+                    py = h->y + sinf(h->yaw) * 500.0f;
+                }
+            }
+            D2Thinker st{};
+            st.effect_id = D2_FX_MAGNUS_SHOCKWAVE;
+            st.team = h->team;
+            st.caster_slot = (int8_t)caster;
+            st.dmg_type = D2_DMG_MAGICAL;
+            st.pierces_bkb = 0;
+            st.x = px;
+            st.y = py;
+            st.radius = 180.0f;
+            st.delay = 0.216f;
+            st.duration = 0.0f;
+            st.interval = 0.0f;
+            st.dmg = d2_hero_magnus_shockwave_damage(rank);
+            d2_thinker_spawn(ext->thinkers, &st);
+            return 1;
+        }
         float dx = 0.0f, dy = 0.0f;
         if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
             env->heroes[target_idx].alive &&

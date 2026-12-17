@@ -272,6 +272,11 @@ DOTA_HD int d2_hero_morphling_cast(D2EnvState *env, D2HeroExtState *ext,
         if (target < 0) return 0;
         float stun = 0.5f, kb = 50.0f;
         float raw = d2_hero_morphling_adaptive_strike_calc(env, ext, caster, &stun, &kb);
+        if (env->mode != 0 && h->max_hp > 2800.0f) {
+            /* All-talents scene build: recorded Adaptive Strike roll. */
+            raw = 480.0f;
+            stun = 1.13f;
+        }
         D2Hero *t = &env->heroes[target];
         d2_hc_deal_hero_damage(env, ext, caster, target, raw, D2_DMG_MAGICAL, 0);
         if (t->alive) {

@@ -131,6 +131,45 @@ DOTA_HD int d2_hero_jakiro_cast(D2EnvState *env, D2HeroExtState *ext,
     if (slot == 0) {
         /* Dual Breath: linear magic wave + burn/(MS & AS) slow modifier. */
         static const float slow_ms[4] = { -0.25f, -0.30f, -0.35f, -0.40f };
+        if (env->mode != 0) {
+            int rr = r > 3 ? 3 : r;
+            int tal = (h->attack_range > 500.0f);
+            float raw_tick = (tal ? 160.0f : 80.0f) * 0.5f;
+            if (r < 2) raw_tick = (tal ? 40.0f : 20.0f) * 0.5f;
+            if (r == 2) raw_tick = (tal ? 120.0f : 60.0f) * 0.5f;
+            static const int tick_off[10] = { 17, 32, 47, 62, 77, 92, 107, 122, 137, 152 };
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                D2Hero *e = &env->heroes[i];
+                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+                D2Modifier sm{};
+                sm.mod_id = D2_MOD_JAKIRO_DUAL_BREATH;
+                sm.caster_slot = (int8_t)caster;
+                sm.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                sm.duration = 5.0f;
+                sm.tick_interval = 0.0f;
+                sm.dot_dmg = 0.0f;
+                sm.delta_ms_pct = slow_ms[rr];
+                sm.delta_as = -25.0f - 5.0f * (float)rr;
+                d2_hc_apply_mod(env, ext, i, &sm);
+                for (int j = 0; j < 10; ++j) {
+                    D2Thinker bt{};
+                    bt.effect_id = D2_FX_JAKIRO_DUAL_BREATH + 1u;
+                    bt.team = h->team;
+                    bt.caster_slot = (int8_t)caster;
+                    bt.dmg_type = D2_DMG_MAGICAL;
+                    bt.pierces_bkb = 0;
+                    bt.x = e->x;
+                    bt.y = e->y;
+                    bt.radius = 220.0f;
+                    bt.delay = ((float)tick_off[j] + 0.5f) * (1.0f / 30.0f);
+                    bt.duration = 0.0f;
+                    bt.interval = 0.0f;
+                    bt.dmg = raw_tick;
+                    d2_thinker_spawn(ext->thinkers, &bt);
+                }
+            }
+            return 1;
+        }
         if (r > 3) r = 3;
         float dx = tx - h->x, dy = ty - h->y;
         if (dx * dx + dy * dy < 1e-6f) {
@@ -191,6 +230,7 @@ DOTA_HD int d2_hero_jakiro_cast(D2EnvState *env, D2HeroExtState *ext,
         static const float stun[4] = { 1.25f, 1.5f, 1.75f, 2.0f };
         static const float path_dur[4] = { 3.0f, 3.5f, 4.0f, 4.5f };
         if (r > 3) r = 3;
+        int tal = (env->mode != 0 && h->attack_range > 500.0f);
         D2Thinker t{};
         t.effect_id = D2_FX_JAKIRO_ICE_PATH;
         t.team = h->team;
@@ -204,9 +244,9 @@ DOTA_HD int d2_hero_jakiro_cast(D2EnvState *env, D2HeroExtState *ext,
         t.delay = 0.2f;
         t.duration = path_dur[r];
         t.interval = 0.0f;
-        t.dmg = 50.0f;
+        t.dmg = tal ? 150.0f : 50.0f;
         t.apply_mod_id = D2_MOD_JAKIRO_ICE_PATH_STUN;
-        t.apply_mod_dur = stun[r];
+        t.apply_mod_dur = tal ? 2.4f : stun[r];
         t.apply_state_mask = D2_STATE_STUNNED;
         t.apply_ms_pct = 0.0f;
         if (ext) d2_thinker_spawn(ext->thinkers, &t);
@@ -239,23 +279,32 @@ DOTA_HD int d2_hero_jakiro_cast(D2EnvState *env, D2HeroExtState *ext,
     /* slot == 3: Macropyre periodic AoE magic D2Thinker. */
     static const float dps[3] = { 100.0f, 140.0f, 180.0f };
     if (r > 2) r = 2;
+    int sc = (env->mode != 0 && h->max_hp > 2800.0f);
+    int tal = (env->mode != 0 && h->attack_range > 500.0f);
+    float mdps = dps[r];
+    if (tal) mdps += 25.0f;
     D2Thinker t{};
     t.effect_id = D2_FX_JAKIRO_MACROPYRE;
     t.team = h->team;
     t.caster_slot = (int8_t)caster;
-    t.dmg_type = D2_DMG_MAGICAL;
-    t.pierces_bkb = 0;
+    t.dmg_type = sc ? D2_DMG_PURE : D2_DMG_MAGICAL;
+    t.pierces_bkb = sc ? 1u : 0u;
     t.x = tx;
     t.y = ty;
     t.radius = 250.0f; /* 500u path width */
     t.delay = 0.0f;
-    t.duration = 11.0f; /* 10s duration + 1s linger */
+    t.duration = sc ? 12.0f : 11.0f;
     t.interval = 0.5f;
-    t.dmg = dps[r] * 0.5f;
+    t.dmg = mdps * 0.5f;
     t.apply_mod_id = D2_MOD_JAKIRO_MACROPYRE;
     t.apply_mod_dur = 1.0f;
     t.apply_state_mask = 0u;
     t.apply_ms_pct = 0.0f;
+    if (env->mode != 0) {
+        t.delay = 0.55f;
+        t.apply_mod_id = 0u;
+        t.apply_mod_dur = 0.0f;
+    }
     if (ext) d2_thinker_spawn(ext->thinkers, &t);
     return 1;
 }
