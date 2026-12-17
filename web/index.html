@@ -37,7 +37,12 @@
   .sb-row.dead{opacity:.52}
   .sb-portrait{width:22px;height:22px;flex:0 0 22px;border-radius:50%;display:flex;align-items:center;justify-content:center;
     font-size:7.5px;font-weight:800;color:#fff;border:1.5px solid var(--gold);background:#151d28;letter-spacing:-.2px;
-    text-shadow:0 1px 2px rgba(0,0,0,0.8);overflow:hidden}
+    text-shadow:0 1px 2px rgba(0,0,0,0.8);overflow:hidden;position:relative}
+  .sb-portrait img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:2}
+  .sb-portrait.has-img img{display:block}
+  .portrait img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%;display:none;z-index:1}
+  .portrait.has-img img{display:block}
+  .portrait .lvl{z-index:3}
   .sb-info{flex:1;min-width:0}
   .sb-name{display:flex;justify-content:space-between;align-items:center;font-size:9px;font-weight:700;color:#dfe7f1;
     line-height:1.15;gap:4px}
@@ -88,9 +93,22 @@
     background:linear-gradient(160deg,#1c2431,#0c1118);display:flex;align-items:center;justify-content:center;
     font-size:22px;font-weight:800;color:#fff;cursor:pointer;overflow:hidden;transition:transform .06s}
   .ab:active{transform:scale(0.95)}
-  .ab .key{position:absolute;top:2px;left:5px;font-size:10px;font-weight:700;color:var(--muted)}
+  .ab .key{position:absolute;top:2px;left:5px;font-size:10px;font-weight:700;color:var(--muted);z-index:4;text-shadow:0 1px 2px #000}
+  .ab .glyph{position:relative;z-index:1}
+  .ab .ab-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:1}
+  .ab.has-img .ab-img{display:block}
+  .ab.has-img .glyph{display:none}
+  .ab .cost{position:absolute;bottom:2px;right:4px;font-size:9px;font-weight:800;color:#9bd0ff;
+    text-shadow:0 1px 2px rgba(0,0,0,0.95);z-index:4;pointer-events:none;font-variant-numeric:tabular-nums}
   .ab .cd{position:absolute;inset:0;background:rgba(3,5,9,0.78);display:flex;align-items:center;justify-content:center;
-    font-size:17px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums}
+    font-size:17px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;z-index:2}
+  .ab .lock{position:absolute;inset:0;background:rgba(3,5,9,0.80);display:flex;align-items:center;justify-content:center;
+    font-size:10px;font-weight:800;letter-spacing:.4px;color:#ffd45a;text-transform:uppercase;text-align:center;
+    line-height:1.1;padding:2px;z-index:3;pointer-events:none}
+  .ab.locked{border-color:rgba(255,212,90,0.25)}
+  .ab.nomana{background:linear-gradient(160deg,#12253c,#0a1524);border-color:rgba(86,154,255,0.5);
+    filter:saturate(.55) brightness(.78)}
+  .ab.nomana .cost{color:#ff9d92}
   .ab.q{color:var(--q);border-color:rgba(255,140,66,0.5)}
   .ab.w{color:var(--w);border-color:rgba(255,179,71,0.5)}
   .ab.e{color:var(--e);border-color:rgba(255,93,93,0.5)}
@@ -100,9 +118,15 @@
   .separator{width:1px;height:38px;background:var(--line);margin:0 4px}
   .item{width:42px;height:42px;border-radius:8px;border:1px solid rgba(255,255,255,0.13);
     background:linear-gradient(160deg,#1a2130,#0b1017);display:flex;flex-direction:column;align-items:center;justify-content:center;
-    cursor:pointer;position:relative;font-size:17px}
-  .item .key{position:absolute;top:1px;left:4px;font-size:9px;color:var(--muted);font-weight:700}
-  .item .cnt{position:absolute;bottom:1px;right:4px;font-size:10px;font-weight:700;color:var(--gold)}
+    cursor:pointer;position:relative;font-size:17px;overflow:hidden}
+  .item .glyph{position:relative;z-index:1}
+  .item .item-img{position:absolute;inset:3px;width:calc(100% - 6px);height:calc(100% - 6px);object-fit:contain;
+    display:none;z-index:1;pointer-events:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.8))}
+  .item.has-img .item-img{display:block}
+  .item.has-img .glyph{display:none}
+  .item .key{position:absolute;top:1px;left:4px;font-size:9px;color:var(--muted);font-weight:700;z-index:4}
+  .item .cnt{position:absolute;bottom:1px;right:4px;font-size:10px;font-weight:700;color:var(--gold);z-index:4;
+    text-shadow:0 1px 2px #000}
   .item.empty{opacity:.32}
   .aux-btns{display:grid;grid-template-columns:repeat(2,minmax(0,auto));gap:3px;margin-left:4px;align-content:center;max-width:238px}
   .aux-btns .btn{padding:3px 6px;font-size:9px}
@@ -134,7 +158,10 @@
   .buy-row{display:flex;align-items:center;justify-content:space-between;padding:7px 8px;border-radius:7px;
     border:1px solid transparent;cursor:pointer;font-size:12px}
   .buy-row:hover{background:rgba(255,255,255,0.06);border-color:var(--line)}
-  .buy-row .ic{font-size:16px;width:24px;text-align:center}
+  .buy-row .ic{font-size:16px;width:24px;height:24px;text-align:center;position:relative;display:inline-flex;align-items:center;justify-content:center;flex:0 0 24px}
+  .buy-row .ic img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none}
+  .buy-row .ic.has-img img{display:block}
+  .buy-row .ic.has-img .glyph{display:none}
   .buy-row .cost{color:var(--gold);font-size:11px;font-weight:600}
   /* center overlays */
   .banner{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;
@@ -154,6 +181,11 @@
     border:1px solid var(--line);border-radius:8px;padding:8px 14px;font-size:12px;opacity:0;
     transition:opacity .2s;pointer-events:none;z-index:30}
   .toast.show{opacity:1}
+  .cast-toast{position:fixed;bottom:96px;left:50%;transform:translate(-50%, 6px);background:rgba(20,16,10,0.92);
+    border:1px solid rgba(255,212,90,0.42);border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;
+    letter-spacing:.25px;color:#ffe4a3;box-shadow:0 8px 24px rgba(0,0,0,0.5);opacity:0;
+    transition:opacity .16s ease, transform .16s ease;pointer-events:none;z-index:31;white-space:nowrap}
+  .cast-toast.show{opacity:1;transform:translate(-50%, 0)}
   .loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);
     z-index:50;color:var(--muted);font-size:13px;letter-spacing:2px}
   @media (max-width:1100px){
@@ -168,7 +200,7 @@
 
 <div class="hud-top">
   <div class="panel hero-card">
-    <div class="portrait"><span id="portraitLbl">SF</span><span class="lvl" id="lvl">1</span></div>
+    <div class="portrait"><img id="portraitImg" alt=""/><span id="portraitLbl">SF</span><span class="lvl" id="lvl">1</span></div>
     <div class="bars">
       <div class="hero-name"><b id="heroNameTxt">Shadow Fiend</b><span id="soulsTxt">0 souls</span></div>
       <div class="bar hp"><div class="fill" id="hpFill"></div><div class="txt" id="hpTxt">0 / 0</div></div>
@@ -205,21 +237,22 @@
   <div class="spacer"></div>
 
   <div class="panel actions-card">
-    <div class="ab q" id="abQ" title="Shadowraze Near"><span class="key">Q</span>Q<div class="cd" id="cdQ" style="display:none"></div></div>
-    <div class="ab w" id="abW" title="Shadowraze Mid"><span class="key">W</span>W<div class="cd" id="cdW" style="display:none"></div></div>
-    <div class="ab e" id="abE" title="Shadowraze Far"><span class="key">E</span>E<div class="cd" id="cdE" style="display:none"></div></div>
-    <div class="ab r" id="abR" title="Requiem of Souls"><span class="key">R</span>R<div class="cd" id="cdR" style="display:none"></div></div>
+    <div class="ab q" id="abQ" title="Shadowraze Near"><span class="key">Q</span><span class="glyph">Q</span><img class="ab-img" id="imgQ" alt=""/><span class="cost" id="costQ">75</span><div class="cd" id="cdQ" style="display:none"></div><div class="lock" id="lockQ" style="display:none"></div></div>
+    <div class="ab w" id="abW" title="Shadowraze Mid"><span class="key">W</span><span class="glyph">W</span><img class="ab-img" id="imgW" alt=""/><span class="cost" id="costW">75</span><div class="cd" id="cdW" style="display:none"></div><div class="lock" id="lockW" style="display:none"></div></div>
+    <div class="ab e" id="abE" title="Shadowraze Far"><span class="key">E</span><span class="glyph">E</span><img class="ab-img" id="imgE" alt=""/><span class="cost" id="costE">75</span><div class="cd" id="cdE" style="display:none"></div><div class="lock" id="lockE" style="display:none"></div></div>
+    <div class="ab r" id="abR" title="Requiem of Souls (Level 6)"><span class="key">R</span><span class="glyph">R</span><img class="ab-img" id="imgR" alt=""/><span class="cost" id="costR">150</span><div class="cd" id="cdR" style="display:none"></div><div class="lock" id="lockR" style="display:none"></div></div>
     <div class="separator"></div>
-    <div class="item" id="it1" title="Healing Salve"><span class="key">1</span>🧪<span class="cnt" id="cnt1">0</span></div>
-    <div class="item" id="it2" title="Enchanted Mango"><span class="key">2</span>🥭<span class="cnt" id="cnt2">0</span></div>
-    <div class="item" id="it3" title="Faerie Fire"><span class="key">3</span>🦋<span class="cnt" id="cnt3">0</span></div>
-    <div class="item" id="it4" title="Bottle"><span class="key">4</span>🍶<span class="cnt" id="cnt4">0</span></div>
+    <div class="item" id="it1" title="Healing Salve"><span class="key">1</span><span class="glyph">🧪</span><img class="item-img" id="imgIt1" alt=""/><span class="cnt" id="cnt1">0</span></div>
+    <div class="item" id="it2" title="Enchanted Mango"><span class="key">2</span><span class="glyph">🥭</span><img class="item-img" id="imgIt2" alt=""/><span class="cnt" id="cnt2">0</span></div>
+    <div class="item" id="it3" title="Faerie Fire"><span class="key">3</span><span class="glyph">🦋</span><img class="item-img" id="imgIt3" alt=""/><span class="cnt" id="cnt3">0</span></div>
+    <div class="item" id="it4" title="Bottle"><span class="key">4</span><span class="glyph">🍶</span><img class="item-img" id="imgIt4" alt=""/><span class="cnt" id="cnt4">0</span></div>
     <div class="separator"></div>
     <div class="aux-btns">
       <div class="mode-toggle">
         <button class="btn seg on" id="btnMode1v1" title="1v1 Mid Shadow Fiend">1v1 SF</button>
         <button class="btn seg" id="btnMode5v5" title="Full 5v5 Dota 2 battle">5v5 Dota</button>
       </div>
+      <button class="btn" id="btnLevelUp" title="Sandbox: level up your hero +1 (refills HP/MP)">+LVL</button>
       <button class="btn" id="btnFog">FOG [F]</button>
       <button class="btn on" id="btnOverlay" title="Toggle Shadowraze + tower range overlays">RANGES [T]</button>
       <button class="btn" id="btnBot">BOT: SCRIPTED</button>
@@ -257,6 +290,7 @@
   <div class="sub" id="respawnSub">SHADOW FIEND IS DEAD</div>
 </div>
 <div class="toast" id="toast"></div>
+<div class="cast-toast" id="castToast"></div>
 <div class="loading" id="loading">LOADING BATTLEFIELD…</div>
 
 <script>
@@ -309,14 +343,126 @@
   }
   const MAP_COLORS = { river:'#16344f', low:'#1b2a22', mid:'#233028', high:'#332b22', base:'#3a2f24', solid:'#070b0f' };
   const ITEMS_META = [
-    {name:'Healing Salve', icon:'🧪', cost:110, key:'1'},
-    {name:'Enchanted Mango', icon:'🥭', cost:65, key:'2'},
-    {name:'Faerie Fire', icon:'🦋', cost:65, key:'3'},
-    {name:'Iron Branch', icon:'🌿', cost:50, key:''},
-    {name:'Boots of Speed', icon:'👢', cost:500, key:''},
-    {name:'Magic Bottle', icon:'🍶', cost:675, key:'4'},
+    {name:'Healing Salve', icon:'🧪', iconUrl:'/assets/items/flask.png', cost:110, key:'1'},
+    {name:'Enchanted Mango', icon:'🥭', iconUrl:'/assets/items/enchanted_mango.png', cost:65, key:'2'},
+    {name:'Faerie Fire', icon:'🦋', iconUrl:'/assets/items/faerie_fire.png', cost:65, key:'3'},
+    {name:'Iron Branch', icon:'🌿', iconUrl:'/assets/items/branches.png', cost:50, key:''},
+    {name:'Boots of Speed', icon:'👢', iconUrl:'/assets/items/boots.png', cost:500, key:''},
+    {name:'Magic Bottle', icon:'🍶', iconUrl:'/assets/items/bottle.png', cost:675, key:'4'},
+  ];
+  const SPELL_ICON_URLS = [
+    '/assets/spells/nevermore_shadowraze1.png',
+    '/assets/spells/nevermore_shadowraze2.png',
+    '/assets/spells/nevermore_shadowraze3.png',
+    '/assets/spells/nevermore_requiem.png',
+  ];
+  const ITEM_ICON_URLS = [
+    '/assets/items/flask.png', '/assets/items/enchanted_mango.png', '/assets/items/faerie_fire.png',
+    '/assets/items/branches.png', '/assets/items/boots.png', '/assets/items/bottle.png',
+    '/assets/items/ward_observer.png', '/assets/items/aegis.png', '/assets/items/black_king_bar.png',
   ];
   const RUNE_COLORS = {1:'#58b6ff', 2:'#ffcf5c', 3:'#a98bff', 4:'#6ee7a8'};
+
+  // ----- real Dota 2 asset cache (gitignored build/assets served by play_server) -----
+  const ASSET_CACHE = new Map();
+  let mapMeta = null, mapImg = null, mapImageReady = false;
+  let assetsAvailable = null, coreAssetsWired = false;
+  function getCachedImage(url){
+    if(!url) return null;
+    let im = ASSET_CACHE.get(url);
+    if(!im){
+      im = new Image();
+      im.decoding = 'async';
+      im._failed = false;
+      im.onerror = () => { im._failed = true; };
+      im.src = url;
+      ASSET_CACHE.set(url, im);
+    }
+    return im;
+  }
+  function imgReady(im){
+    return !!(im && !im._failed && im.complete && im.naturalWidth > 0);
+  }
+  function heroSlug(h){
+    if(!h) return '';
+    return String(h.name || '').trim().toLowerCase().replace(/^npc_dota_hero_/, '');
+  }
+  function heroAssetUrl(h, kind){
+    if(assetsAvailable === false) return '';
+    const slug = heroSlug(h);
+    return slug ? `/assets/heroes/${kind}/${slug}.png` : '';
+  }
+  const preloadedHeroSlugs = new Set();
+  function preloadHeroAssets(h){
+    const slug = heroSlug(h);
+    if(!slug || preloadedHeroSlugs.has(slug)) return;
+    preloadedHeroSlugs.add(slug);
+    getCachedImage(`/assets/heroes/icons/${slug}.png`);
+    getCachedImage(`/assets/heroes/portraits/${slug}.png`);
+  }
+  function preloadCoreAssets(){
+    for(const u of SPELL_ICON_URLS) getCachedImage(u);
+    for(const u of ITEM_ICON_URLS) getCachedImage(u);
+  }
+  function wireImg(imgEl, url, hostEl){
+    if(!imgEl || !url || !hostEl) return;
+    imgEl.onload = () => hostEl.classList.add('has-img');
+    imgEl.onerror = () => hostEl.classList.remove('has-img');
+    imgEl.src = url;
+    if(imgReady(imgEl)) hostEl.classList.add('has-img');
+  }
+  function wireCoreAssets(){
+    wireImg($('imgQ'), SPELL_ICON_URLS[0], $('abQ'));
+    wireImg($('imgW'), SPELL_ICON_URLS[1], $('abW'));
+    wireImg($('imgE'), SPELL_ICON_URLS[2], $('abE'));
+    wireImg($('imgR'), SPELL_ICON_URLS[3], $('abR'));
+    wireImg($('imgIt1'), '/assets/items/flask.png', $('it1'));
+    wireImg($('imgIt2'), '/assets/items/enchanted_mango.png', $('it2'));
+    wireImg($('imgIt3'), '/assets/items/faerie_fire.png', $('it3'));
+    wireImg($('imgIt4'), '/assets/items/bottle.png', $('it4'));
+  }
+  function ensureCoreAssets(){
+    if(coreAssetsWired || assetsAvailable === false) return;
+    coreAssetsWired = true;
+    preloadCoreAssets();
+    wireCoreAssets();
+  }
+  async function loadAssets(){
+    try{
+      const r = await fetch('/assets/map_meta.json', {cache:'force-cache'});
+      if(!r.ok) return;
+      const meta = await r.json();
+      if(!meta || typeof meta !== 'object') return;
+      mapMeta = meta;
+      await new Promise((resolve) => {
+        const im = new Image();
+        im.decoding = 'async';
+        im.onload = () => { if(im.naturalWidth > 0){ mapImg = im; mapImageReady = true; } resolve(); };
+        im.onerror = () => resolve();
+        im.src = '/assets/map.png';
+      });
+    }catch(e){ /* real assets optional; procedural terrain stays as fallback */ }
+  }
+  function drawMapArt(c, project){
+    if(!mapImageReady || !mapImg || !mapMeta) return false;
+    const mw = Number(mapMeta.width) || mapImg.naturalWidth || 1024;
+    const mh = Number(mapMeta.height) || mapImg.naturalHeight || mw;
+    const sc = Number(mapMeta.scale) || (WORLD / mw);
+    const px = Number.isFinite(Number(mapMeta.pos_x)) ? Number(mapMeta.pos_x) : -HALF;
+    const py = Number.isFinite(Number(mapMeta.pos_y)) ? Number(mapMeta.pos_y) : HALF;
+    // world (wx, wy) -> image (px, py) = ((wx - pos_x)/scale, (pos_y - wy)/scale)
+    // => image pixel (0,0) sits at world (pos_x, pos_y), and py grows toward world -y.
+    const [ox, oy] = project(px, py);
+    const [ex, ey] = project(px + mw * sc, py - mh * sc);
+    const dw = ex - ox, dh = oy - ey;
+    if(!(dw > 0 && dh > 0)) return false;
+    c.save();
+    c.translate(ox, oy);
+    c.scale(1, -1);
+    c.drawImage(mapImg, 0, 0, dw, dh);
+    c.restore();
+    return true;
+  }
 
   // ----- map + terrain cache -----
   let mapData = null, terrain = null, terrainReady = false;
@@ -428,8 +574,6 @@
   let shopOpen = false;
   let localFx = []; // {type:'raze'|'req', x,y,radius,team,t,dur,level}
   let lastCmdFlash = 0;
-  let lastStateFetch = 0;
-  let pendingFetch = false;
   let lastGameModeUi = null;
   let sbRows = [];
   let sbKey = '';
@@ -445,23 +589,81 @@
   function myHero(){ return state ? findHero(state, 0) : null; }
   function enemyHero(){ return state ? findHero(state, 1) : null; }
 
-  async function pollState(){
-    if(pendingFetch) return;
-    pendingFetch = true;
-    try{
-      const r = await fetch('/api/state');
-      const s = await r.json();
-      if(s && s.ok){
-        prevState = state; state = s; stateRecv = performance.now();
-        // cleanup local fx expired
-        localFx = localFx.filter(f => performance.now() - f.born < f.dur);
-        updateModeUi();
-        updateShop();
-        updateBotButton();
+  // ----- state stream: SSE at 30 Hz with automatic fetch('/api/state') fallback -----
+  let snapIntervalMs = 33.3;
+  let lastSnapRecv = 0;
+  let sse = null, sseAlive = false, lastSSEAt = 0;
+  let fallbackTimer = null, fallbackBusy = false;
+
+  function noteSnapshotRecv(now){
+    if(lastSnapRecv > 0){
+      const gap = now - lastSnapRecv;
+      if(gap > 8 && gap < 1500){
+        snapIntervalMs = Math.min(200, Math.max(25, snapIntervalMs * 0.86 + gap * 0.14));
       }
-    }catch(e){ /* server restarting */ }
-    pendingFetch = false;
-    setTimeout(pollState, 28);
+    }
+    lastSnapRecv = now;
+    stateRecv = now;
+  }
+
+  function handleStateFrame(s){
+    if(!s || !s.ok) return;
+    const now = performance.now();
+    prevState = state; state = s;
+    noteSnapshotRecv(now);
+    if(typeof s.assets_available === 'boolean') assetsAvailable = s.assets_available;
+    // cleanup local fx expired
+    localFx = localFx.filter(f => now - f.born < f.dur);
+    if(s.assets_available !== false){
+      ensureCoreAssets();
+      if(Array.isArray(s.heroes)){
+        for(const h of s.heroes) preloadHeroAssets(h);
+      }
+    }
+    updateModeUi();
+    updateShop();
+    updateBotButton();
+  }
+
+  async function pollStateOnce(){
+    const r = await fetch('/api/state', {cache:'no-store'});
+    const s = await r.json();
+    handleStateFrame(s);
+  }
+
+  function startFallbackPolling(){
+    if(fallbackTimer !== null) return;
+    const tick = async () => {
+      fallbackTimer = null;
+      const sseFresh = sseAlive && lastSSEAt > 0 && (performance.now() - lastSSEAt) < 500;
+      if(!sseFresh && !fallbackBusy){
+        fallbackBusy = true;
+        try{ await pollStateOnce(); }catch(e){ /* server restarting */ }
+        fallbackBusy = false;
+      }
+      fallbackTimer = setTimeout(tick, sseFresh ? 150 : 28);
+    };
+    fallbackTimer = setTimeout(tick, 0);
+  }
+
+  function connectStateStream(){
+    if(typeof EventSource !== 'undefined'){
+      try{
+        sse = new EventSource('/api/stream');
+        sse.onopen = () => { sseAlive = true; };
+        sse.onmessage = (ev) => {
+          sseAlive = true;
+          lastSSEAt = performance.now();
+          try{ handleStateFrame(JSON.parse(ev.data)); }catch(e){}
+        };
+        sse.onerror = () => {
+          sseAlive = false;
+          startFallbackPolling();
+        };
+      }catch(e){ sse = null; }
+    }
+    // Also acts as a watchdog: only fetches when SSE is absent/stale.
+    startFallbackPolling();
   }
 
   function updateModeUi(){
@@ -504,15 +706,45 @@
     lastCmdFlash = performance.now();
     return fetch('/api/action', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(a)}).catch(()=>{});
   }
+  let castToastTimer = null;
+  function castToast(msg){
+    const el = $('castToast');
+    if(!el){ toast(msg); return; }
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(castToastTimer);
+    castToastTimer = setTimeout(() => el.classList.remove('show'), 1350);
+  }
+  function sfRequiemMana(level){
+    if(level >= 18) return 200;
+    if(level >= 12) return 175;
+    return 150;
+  }
   function castAbility(k){
     if(isSpectator()) return;
-    const me = myHero(); if(!me || !me.alive) return;
+    const me = myHero(); if(!me) return;
+    if(!me.alive){ castToast('Hero is dead'); return; }
+    const isSF = !me.hero_id || me.hero_id === 11;
+    if(me.stun_timer > 0.01){ castToast('Stunned (' + me.stun_timer.toFixed(1) + 's)'); return; }
+    if(me.silence_timer > 0.01){ castToast('Silenced (' + me.silence_timer.toFixed(1) + 's)'); return; }
+    if(me.cast_windup > 0.01){ castToast('Already casting'); return; }
+    const cds = [me.cd_q, me.cd_w, me.cd_e, me.cd_r];
+    const cd = cds[k] || 0;
+    if(cd > 0.01){ castToast('On cooldown (' + cd.toFixed(1) + 's)'); return; }
+    if(k === 3 && (me.level || 1) < 6){
+      castToast(isSF ? 'Requiem requires Level 6' : 'Ultimate requires Level 6');
+      return;
+    }
+    const costs = isSF ? [75, 75, 75, sfRequiemMana(me.level || 1)] : [null, null, null, null];
+    if(costs[k] != null && me.mp + 0.05 < costs[k]){
+      castToast('Not enough mana (need ' + costs[k] + ')');
+      return;
+    }
     const cmd = k === 3 ? CMD.CAST_R : (CMD.CAST_Q + k);
     let dx = mouse.wx - me.x, dy = mouse.wy - me.y;
     const n = Math.hypot(dx, dy);
     if(n < 1e-3){ dx = Math.cos(me.yaw); dy = Math.sin(me.yaw); }
     else { dx /= n; dy /= n; }
-    const isSF = !me.hero_id || me.hero_id === 11;
     let tx, ty;
     if(isSF){
       // Shadowraze/Requiem use facing yaw derived from the aim vector
@@ -674,6 +906,19 @@
   $('btnMode5v5').onclick = () => setGameMode('5v5');
   $('btnBuyback').onclick = doBuyback;
   $('btnWard').onclick = placeObserverWard;
+  $('btnLevelUp').onclick = devLevelUp;
+
+  async function devLevelUp(){
+    try{
+      const r = await fetch('/api/dev_levelup', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+      const j = await r.json();
+      if(j && j.ok){
+        toast(j.maxed ? 'Level 30 (max) — HP/MP refilled' : ('Level ' + j.level + ' — HP/MP refilled'));
+      } else {
+        toast((j && j.error) || 'Level up failed');
+      }
+    }catch(e){ toast('Level up failed'); }
+  }
 
   function toggleFog(){
     fogOn = !fogOn;
@@ -741,7 +986,12 @@
     ITEMS_META.forEach((it, idx) => {
       const row = document.createElement('div');
       row.className = 'buy-row';
-      row.innerHTML = `<span style="display:flex;align-items:center;gap:8px"><span class="ic">${it.icon}</span>${it.name}</span><span class="cost">${it.cost}g</span>`;
+      row.innerHTML = `<span style="display:flex;align-items:center;gap:8px"><span class="ic"><span class="glyph">${it.icon}</span><img alt=""/></span>${it.name}</span><span class="cost">${it.cost}g</span>`;
+      const ic = row.querySelector('.ic');
+      const im = row.querySelector('img');
+      im.onload = () => ic.classList.add('has-img');
+      im.onerror = () => ic.classList.remove('has-img');
+      im.src = it.iconUrl;
       row.onclick = () => buyItem(idx);
       list.appendChild(row);
     });
@@ -757,7 +1007,7 @@
   function lerp(a,b,t){ return a + (b-a)*t; }
   function interpAlpha(){
     const dt = performance.now() - stateRecv;
-    return Math.max(0, Math.min(1, dt / 34));
+    return Math.max(0, Math.min(1, dt / snapIntervalMs));
   }
   function interpMap(s, key, idField){
     const m = new Map();
@@ -892,11 +1142,13 @@
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, W, H);
 
-    // terrain
+    // terrain (procedural fallback + real Dota 2 map artwork when extracted)
     const [tx0, ty0] = w2s(-HALF, -HALF);
     const size = WORLD * cam.zoom;
     ctx.imageSmoothingEnabled = true;
+    if('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(terrain, tx0, ty0, size, size);
+    if(mapImageReady) drawMapArt(ctx, w2s);
 
     const eh = enemyHero();
     const prevHeroes = interpMap(state, 'heroes', 'slot');
@@ -1318,18 +1570,34 @@
         ctx.fillStyle = 'rgba(255,240,190,0.16)'; ctx.fill();
       }
 
-      // team-colored ring + hero-colored portrait token
+      // team-colored ring + real hero portrait/icon token (fallback to label)
       ctx.fillStyle = bodyCol; ctx.strokeStyle = main; ctx.lineWidth = 3.2;
       ctx.beginPath(); ctx.arc(sx, sy, rad*1.04, 0, 6.283); ctx.fill(); ctx.stroke();
-      const pg = ctx.createLinearGradient(sx - rad, sy - rad, sx + rad, sy + rad);
-      pg.addColorStop(0, hexA(hcol, 0.78));
-      pg.addColorStop(1, 'rgba(14,20,28,0.92)');
-      ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(sx, sy, rad*0.82, 0, 6.283); ctx.fill();
-      ctx.strokeStyle = hexA(hcol, 0.95); ctx.lineWidth = 2.2;
-      ctx.beginPath(); ctx.arc(sx, sy, rad*0.82, 0, 6.283); ctx.stroke();
-      // portrait short label
-      const fsize = Math.max(8, Math.min(14, rad * 0.55));
-      drawText(ctx, label, sx, sy + 0.5, fsize, '#ffffff', 'center', 800);
+      const iconImg = getCachedImage(heroAssetUrl(h, 'icons'));
+      const portraitImg = getCachedImage(heroAssetUrl(h, 'portraits'));
+      const tokImg = imgReady(iconImg) ? iconImg : (imgReady(portraitImg) ? portraitImg : null);
+      if(tokImg){
+        const tr = rad * 0.82;
+        ctx.save();
+        ctx.beginPath(); ctx.arc(sx, sy, tr, 0, 6.283); ctx.clip();
+        ctx.fillStyle = '#0e141c'; ctx.fillRect(sx - tr, sy - tr, tr*2, tr*2);
+        const iw = tokImg.naturalWidth || 1, ih = tokImg.naturalHeight || 1;
+        const side = Math.min(iw, ih);
+        ctx.drawImage(tokImg, (iw - side) / 2, (ih - side) / 2, side, side, sx - tr, sy - tr, tr*2, tr*2);
+        ctx.restore();
+        ctx.strokeStyle = hexA(hcol, 0.95); ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(sx, sy, tr, 0, 6.283); ctx.stroke();
+      } else {
+        const pg = ctx.createLinearGradient(sx - rad, sy - rad, sx + rad, sy + rad);
+        pg.addColorStop(0, hexA(hcol, 0.78));
+        pg.addColorStop(1, 'rgba(14,20,28,0.92)');
+        ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(sx, sy, rad*0.82, 0, 6.283); ctx.fill();
+        ctx.strokeStyle = hexA(hcol, 0.95); ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(sx, sy, rad*0.82, 0, 6.283); ctx.stroke();
+        // portrait short label
+        const fsize = Math.max(8, Math.min(14, rad * 0.55));
+        drawText(ctx, label, sx, sy + 0.5, fsize, '#ffffff', 'center', 800);
+      }
 
       // facing nub
       const fx = Math.cos(h.yaw || 0), fy = Math.sin(h.yaw || 0);
@@ -1467,9 +1735,10 @@
     roundRect(ctx, X, Y, S, S, 8);
     ctx.fillStyle = 'rgba(7,10,15,0.86)'; ctx.fill();
     ctx.clip();
-    if(terrainReady && terrain) ctx.drawImage(terrain, X, Y, S, S);
-    ctx.fillStyle = 'rgba(4,8,12,0.24)'; ctx.fillRect(X, Y, S, S);
     const toMini = (wx, wy) => [X + ((wx + HALF) / WORLD) * S, Y + ((wy + HALF) / WORLD) * S];
+    if(terrainReady && terrain) ctx.drawImage(terrain, X, Y, S, S);
+    const hasMapArt = mapImageReady && drawMapArt(ctx, toMini);
+    ctx.fillStyle = hasMapArt ? 'rgba(4,8,12,0.12)' : 'rgba(4,8,12,0.24)'; ctx.fillRect(X, Y, S, S);
     // wards
     for(const w of (state.wards || [])){
       const [px, py] = toMini(w.x, w.y);
@@ -1519,16 +1788,29 @@
       ctx.fillStyle = RUNE_COLORS[r.type] || '#ffcf5c';
       ctx.beginPath(); ctx.arc(px, py, 2.4, 0, 6.283); ctx.fill();
     }
-    // heroes
+    // heroes (real circular-clipped hero icons)
     for(const h of state.heroes){
       if(!h.alive) continue;
       const [px, py] = toMini(h.x, h.y);
       const pulse = 0.7 + 0.3 * Math.sin(now * 0.007 + h.slot);
-      ctx.beginPath(); ctx.arc(px, py, 4.2 + pulse, 0, 6.283);
+      const hr = 4.6;
+      ctx.beginPath(); ctx.arc(px, py, hr + 1.8 + pulse*0.9, 0, 6.283);
       ctx.fillStyle = h.team === 0 ? 'rgba(87,217,138,0.28)' : 'rgba(226,87,76,0.28)'; ctx.fill();
-      ctx.beginPath(); ctx.arc(px, py, 3.1, 0, 6.283);
-      ctx.fillStyle = heroColorOf(h); ctx.fill();
-      ctx.strokeStyle = h.team === 0 ? '#8af5b3' : '#ff8b80'; ctx.lineWidth = 1.1; ctx.stroke();
+      const mIcon = getCachedImage(heroAssetUrl(h, 'icons'));
+      if(imgReady(mIcon)){
+        ctx.save();
+        ctx.beginPath(); ctx.arc(px, py, hr, 0, 6.283); ctx.clip();
+        const iw = mIcon.naturalWidth || 1, ih = mIcon.naturalHeight || 1;
+        const side = Math.min(iw, ih);
+        ctx.drawImage(mIcon, (iw - side) / 2, (ih - side) / 2, side, side, px - hr, py - hr, hr*2, hr*2);
+        ctx.restore();
+        ctx.beginPath(); ctx.arc(px, py, hr, 0, 6.283);
+        ctx.strokeStyle = h.team === 0 ? '#8af5b3' : '#ff8b80'; ctx.lineWidth = 1.4; ctx.stroke();
+      } else {
+        ctx.beginPath(); ctx.arc(px, py, 3.1, 0, 6.283);
+        ctx.fillStyle = heroColorOf(h); ctx.fill();
+        ctx.strokeStyle = h.team === 0 ? '#8af5b3' : '#ff8b80'; ctx.lineWidth = 1.1; ctx.stroke();
+      }
     }
     // camera viewport rectangle
     const viewW = W / cam.zoom, viewH = H / cam.zoom;
@@ -1593,7 +1875,9 @@
         container.innerHTML = '';
         for(const h of list){
           const row = document.createElement('div'); row.className = 'sb-row';
-          const port = document.createElement('div'); port.className = 'sb-portrait'; port.textContent = heroLabelOf(h);
+          const port = document.createElement('div'); port.className = 'sb-portrait';
+          const plbl = document.createElement('span'); plbl.textContent = heroLabelOf(h); port.appendChild(plbl);
+          const pimg = document.createElement('img'); pimg.alt = ''; port.appendChild(pimg);
           const info = document.createElement('div'); info.className = 'sb-info';
           const nm = document.createElement('div'); nm.className = 'sb-name';
           const n1 = document.createElement('span'); n1.textContent = heroLabelOf(h);
@@ -1607,7 +1891,7 @@
           const meta = document.createElement('div'); meta.className = 'sb-meta';
           row.appendChild(port); row.appendChild(info); row.appendChild(meta);
           container.appendChild(row);
-          sbRows.push({slot:h.slot, row, port, n1, n2, hbi, mbi, meta});
+          sbRows.push({slot:h.slot, row, port, pimg, plbl, n1, n2, hbi, mbi, meta});
         }
       };
       build($('sbRadRows'), rad);
@@ -1623,7 +1907,20 @@
       if(!h) continue;
       const label = heroLabelOf(h);
       const col = heroColorOf(h);
-      ref.port.textContent = label;
+      ref.plbl.textContent = label;
+      const purl = heroAssetUrl(h, 'portraits');
+      if(ref.port.dataset.url !== (purl || '')){
+        ref.port.dataset.url = purl || '';
+        ref.port.classList.remove('has-img');
+        if(purl){
+          ref.pimg.onload = () => { if(ref.port.dataset.url === purl) ref.port.classList.add('has-img'); };
+          ref.pimg.onerror = () => { if(ref.port.dataset.url === purl) ref.port.classList.remove('has-img'); };
+          ref.pimg.src = purl;
+          if(imgReady(ref.pimg)) ref.port.classList.add('has-img');
+        } else {
+          ref.pimg.removeAttribute('src');
+        }
+      }
       ref.port.style.borderColor = h.team === 0 ? '#57d98a' : '#e2574c';
       ref.port.style.background = `linear-gradient(160deg, ${hexA(col, 0.78)}, #0e141c)`;
       ref.n1.textContent = label;
@@ -1652,6 +1949,20 @@
     $('mpTxt').textContent = `${Math.round(me.mp)} / ${Math.round(me.max_mp)}`;
     $('lvl').textContent = me.level;
     $('portraitLbl').textContent = heroLabelOf(me);
+    const pImg = $('portraitImg'), pHost = pImg.parentElement;
+    const pUrl = heroAssetUrl(me, 'portraits') || '';
+    if(pImg.dataset.url !== pUrl){
+      pImg.dataset.url = pUrl;
+      pHost.classList.remove('has-img');
+      if(pUrl){
+        pImg.onload = () => { if(pImg.dataset.url === pUrl) pHost.classList.add('has-img'); };
+        pImg.onerror = () => { if(pImg.dataset.url === pUrl) pHost.classList.remove('has-img'); };
+        pImg.src = pUrl;
+        if(imgReady(pImg)) pHost.classList.add('has-img');
+      } else {
+        pImg.removeAttribute('src');
+      }
+    }
     $('heroNameTxt').textContent = is5v5() ? (heroLabelOf(me) + ' · ' + String(me.name || '').replace(/_/g, ' ')) : 'Shadow Fiend';
     $('soulsTxt').textContent = `${me.souls} souls`;
     $('soulsNum').textContent = me.souls;
@@ -1676,13 +1987,36 @@
     bb.classList.toggle('on', canBuyback);
     bb.textContent = (me.buyback_cd > 0.05) ? ('BUYBACK ' + Math.ceil(me.buyback_cd) + 's') : 'BUYBACK [B]';
 
-    // ability cooldowns
+    // abilities: cooldowns, mana costs, level locks, and spell icons
     const cds = [me.cd_q, me.cd_w, me.cd_e, me.cd_r];
     const ids = ['cdQ','cdW','cdE','cdR'], abIds = ['abQ','abW','abE','abR'];
+    const costIds = ['costQ','costW','costE','costR'], lockIds = ['lockQ','lockW','lockE','lockR'];
+    const isSF = !me.hero_id || me.hero_id === 11;
+    const reqMana = sfRequiemMana(me.level || 1);
+    const costs = isSF ? [75, 75, 75, reqMana] : [null, null, null, null];
     for(let i=0;i<4;i++){
-      const el = $(ids[i]), ab = $(abIds[i]);
-      if(cds[i] > 0.05){ el.style.display = 'flex'; el.textContent = cds[i] >= 10 ? Math.ceil(cds[i]) : cds[i].toFixed(1); ab.classList.remove('ready'); }
-      else { el.style.display = 'none'; ab.classList.add('ready'); }
+      const el = $(ids[i]), ab = $(abIds[i]), costEl = $(costIds[i]), lockEl = $(lockIds[i]);
+      const locked = (i === 3 && (me.level || 1) < 6);
+      const noMana = !locked && costs[i] != null && me.mp + 0.05 < costs[i];
+      ab.classList.toggle('locked', locked);
+      ab.classList.toggle('nomana', noMana);
+      ab.classList.toggle('has-img', !!(assetsAvailable !== false && isSF && imgReady(getCachedImage(SPELL_ICON_URLS[i]))));
+      if(lockEl){
+        lockEl.style.display = locked ? 'flex' : 'none';
+        lockEl.textContent = locked ? 'LVL 6' : '';
+      }
+      if(costEl){
+        costEl.textContent = costs[i] != null ? String(costs[i]) : '';
+        costEl.style.visibility = locked ? 'hidden' : 'visible';
+      }
+      if(cds[i] > 0.05 && !locked){
+        el.style.display = 'flex';
+        el.textContent = cds[i] >= 10 ? Math.ceil(cds[i]) : cds[i].toFixed(1);
+        ab.classList.remove('ready');
+      } else {
+        el.style.display = 'none';
+        if(!locked) ab.classList.add('ready');
+      }
       ab.classList.toggle('casting', me.cast_ability === i+1 && me.cast_windup > 0.01);
     }
     // items counts [salve,mango,faerie,branch,boots,bottle]
@@ -1714,7 +2048,11 @@
   }
 
   // ----- boot -----
-  loadMap().then(() => { pollState(); requestAnimationFrame(render); }).catch(err => {
+  loadAssets();
+  loadMap().then(() => {
+    connectStateStream();
+    requestAnimationFrame(render);
+  }).catch(err => {
     $('loading').textContent = 'FAILED TO LOAD MAP: ' + err;
   });
 })();
