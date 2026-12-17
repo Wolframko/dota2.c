@@ -83,6 +83,13 @@ def _compact_stream_state(s: Dict[str, Any]) -> Dict[str, Any]:
                 _cn(h["attack_range"]), _cn(h["cast_windup"]), h["cast_ability"],
                 _cn(h["respawn_timer"]), _cn(h["salve_timer"]), _cn(h["bottle_timer"]),
                 [int(x) for x in h["items"]], h["moving"], _cn(h["move_tx"]), _cn(h["move_ty"]),
+                [int(x) for x in h["inv_items"]], [_cn(x) for x in h["inv_cd"]],
+                [int(x) for x in h["stash_items"]], int(h["skill_points"]),
+                [int(x) for x in h["ability_lvl"]], _cn(h["tp_cd"]), _cn(h["tp_channel"]),
+                _cn(h["tp_tx"]), _cn(h["tp_ty"]), int(h["has_cheese"]),
+                int(h["has_refresher_shard"]), _cn(h["aegis_reincarnate_timer"]),
+                int(h["invis"]), int(h["revealed"]), [int(x) for x in h["inv_charges"]],
+                int(h.get("stat_bonus_pts", 0)),
             ]
             for h in out["heroes"]
         ]
@@ -106,6 +113,45 @@ def _compact_stream_state(s: Dict[str, Any]) -> Dict[str, Any]:
         out["projs"] = [
             [_cn(p["x"]), _cn(p["y"]), p["team"], p["src_kind"], p["src_idx"]]
             for p in out["projs"]
+        ]
+    if isinstance(out.get("couriers"), list):
+        out["couriers"] = [
+            [
+                c["slot"], _cn(c["x"]), _cn(c["y"]), _cn(c["hp"]), _cn(c["max_hp"]),
+                c["alive"], c["team"], c["flying"], c["state"],
+                _cn(c["burst_timer"]), _cn(c["burst_cd"]), c["cargo_count"],
+            ]
+            for c in out["couriers"]
+        ]
+    if isinstance(out.get("barracks"), list):
+        out["barracks"] = [
+            [
+                b["idx"], _cn(b["x"]), _cn(b["y"]), _cn(b["hp"]), _cn(b["max_hp"]),
+                b["alive"], b["team"], b["lane"], b["is_ranged"], int(b.get("invuln", 0)),
+            ]
+            for b in out["barracks"]
+        ]
+    if isinstance(out.get("drops"), list):
+        out["drops"] = [
+            [_cn(d["x"]), _cn(d["y"]), d["kind"], _cn(d["timer"])] for d in out["drops"]
+        ]
+    if isinstance(out.get("waves"), list):
+        out["waves"] = [
+            [
+                w["effect_id"], w["team"], w["caster_slot"], _cn(w["x"]), _cn(w["y"]),
+                _cn(w["vx"], 1), _cn(w["vy"], 1), _cn(w["start_radius"]),
+                _cn(w["end_radius"]), _cn(w["traveled"]), _cn(w["max_dist"]), _cn(w["dmg"]),
+            ]
+            for w in out["waves"]
+        ]
+    if isinstance(out.get("thinkers"), list):
+        out["thinkers"] = [
+            [
+                t["effect_id"], t["team"], t["caster_slot"], _cn(t["x"]), _cn(t["y"]),
+                _cn(t["radius"]), _cn(t["delay"]), _cn(t["duration"]),
+                _cn(t["interval"]), _cn(t["dmg"]),
+            ]
+            for t in out["thinkers"]
         ]
     rp = out.get("replay_parity")
     if isinstance(rp, dict) and rp.get("enabled"):
@@ -157,6 +203,11 @@ D2_MAX_RUNES = 4
 D2_MAX_TREES = 2048
 D2_MAX_WARDS = 16
 D2_MAX_CAMPS = 18
+D2_MAX_BARRACKS = 12
+D2_MAX_DROPS = 8
+D2_MAX_MODS_PER_HERO = 16
+D2_MAX_THINKERS = 32
+D2_MAX_LINEAR_WAVES = 32
 D2_OBS_DIM = 160
 D2_MODE_1V1_SF = 0
 D2_MODE_5V5 = 1
@@ -165,6 +216,32 @@ CMD_NOOP, CMD_MOVE, CMD_STOP, CMD_ATTACK_HERO, CMD_ATTACK_CREEP, CMD_ATTACK_TOWE
 CMD_CAST_Q, CMD_CAST_W, CMD_CAST_E, CMD_CAST_R = 6, 7, 8, 9
 CMD_USE_ITEM, CMD_BUY_ITEM = 10, 11
 CMD_BUYBACK, CMD_PLACE_WARD, CMD_ATTACK_ROSHAN = 12, 13, 14
+CMD_LEVEL_UP, CMD_TP_SCROLL, CMD_GLYPH, CMD_COURIER = 15, 16, 17, 18
+
+D2_SIM_SECRET_SHOP_RADIUS = 600.0
+SECRET_SHOPS_5V5 = {0: (-4700.0, 1250.0), 1: (4800.0, -1350.0)}
+SECRET_ITEM_IDS_5V5 = frozenset((47, 49, 50, 51, 52, 53, 54, 55, 56, 57, 59, 61, 62, 64, 65, 66))
+ITEM_EXT_COSTS_5V5 = {
+    1: 1400, 2: 1450, 3: 1500, 4: 2500, 5: 460, 6: 505, 7: 505, 8: 505, 9: 805, 10: 880,
+    11: 2200, 12: 4550, 13: 2600, 14: 6800, 15: 2150, 16: 875, 17: 2725, 18: 1775, 19: 4350, 20: 3725,
+    21: 3725, 22: 2575, 23: 3850, 24: 1500, 25: 3000, 26: 2250, 27: 6800, 28: 6800, 29: 6800, 30: 3250,
+    31: 5700, 32: 4550, 33: 4800, 34: 4050, 35: 4000, 36: 4000, 37: 4000, 38: 2500, 39: 2700, 40: 4700,
+    41: 2500, 42: 6100, 43: 2950, 44: 5500, 45: 4650, 46: 3900, 47: 4700, 48: 3500, 49: 5200, 50: 5000,
+    51: 5000, 52: 5900, 53: 5050, 54: 5300, 55: 5125, 56: 4500, 57: 5200, 58: 3275, 59: 6250, 60: 4350,
+    61: 6150, 62: 5000, 63: 7400, 64: 5200, 65: 5100, 66: 4700,
+}
+BOT_BUILDS_5V5_TOP = (
+    (5, 1, 26, 34, 43, 49),
+    (6, 9, 2, 39, 56, 54),
+    (5, 3, 18, 15, 23, 65),
+    (5, 3, 18, 21, 32, 62),
+    (6, 1, 22, 55, 51, 34),
+    (5, 1, 43, 46, 34, 52),
+    (5, 2, 13, 39, 57, 34),
+    (5, 3, 15, 18, 20, 62),
+    (6, 1, 48, 34, 53, 43),
+    (5, 3, 18, 20, 34, 66),
+)
 
 ITEM_SALVE, ITEM_MANGO, ITEM_FAERIE, ITEM_BOTTLE = 0, 1, 2, 3
 SF_RAZE_RANGE = (200.0, 450.0, 700.0)
@@ -410,6 +487,92 @@ class D2MapData(ctypes.Structure):
     ]
 
 
+class D2Modifier(ctypes.Structure):
+    _fields_ = [
+        ("mod_id", ctypes.c_uint16), ("active", ctypes.c_uint8), ("flags", ctypes.c_uint8),
+        ("caster_slot", ctypes.c_int8), ("stacks", ctypes.c_uint8), ("max_stacks", ctypes.c_uint8),
+        ("dot_dmg_type", ctypes.c_uint8),
+        ("remaining", ctypes.c_float), ("duration", ctypes.c_float),
+        ("tick_interval", ctypes.c_float), ("tick_accum", ctypes.c_float), ("dot_dmg", ctypes.c_float),
+        ("delta_armor", ctypes.c_float), ("delta_mr", ctypes.c_float),
+        ("delta_ms_flat", ctypes.c_float), ("delta_ms_pct", ctypes.c_float),
+        ("delta_as", ctypes.c_float), ("delta_dmg", ctypes.c_float),
+        ("delta_evasion", ctypes.c_float), ("delta_status_res", ctypes.c_float),
+        ("state_mask", ctypes.c_uint32),
+    ]
+
+
+class D2HeroModBank(ctypes.Structure):
+    _fields_ = [("mods", D2Modifier * D2_MAX_MODS_PER_HERO)]
+
+
+class D2Thinker(ctypes.Structure):
+    _fields_ = [
+        ("effect_id", ctypes.c_uint16), ("active", ctypes.c_uint8), ("team", ctypes.c_uint8),
+        ("caster_slot", ctypes.c_int8), ("dmg_type", ctypes.c_uint8),
+        ("pierces_bkb", ctypes.c_uint8), ("apply_mod_flags", ctypes.c_uint8),
+        ("x", ctypes.c_float), ("y", ctypes.c_float), ("radius", ctypes.c_float),
+        ("delay", ctypes.c_float), ("duration", ctypes.c_float), ("interval", ctypes.c_float),
+        ("tick_accum", ctypes.c_float), ("dmg", ctypes.c_float),
+        ("apply_mod_id", ctypes.c_uint16), ("_pad", ctypes.c_uint16),
+        ("apply_mod_dur", ctypes.c_float), ("apply_state_mask", ctypes.c_uint32),
+        ("apply_ms_pct", ctypes.c_float),
+    ]
+
+
+class D2LinearWave(ctypes.Structure):
+    _fields_ = [
+        ("effect_id", ctypes.c_uint16), ("active", ctypes.c_uint8), ("team", ctypes.c_uint8),
+        ("caster_slot", ctypes.c_int8), ("dmg_type", ctypes.c_uint8),
+        ("pierces_bkb", ctypes.c_uint8), ("_pad", ctypes.c_uint8),
+        ("x", ctypes.c_float), ("y", ctypes.c_float), ("vx", ctypes.c_float), ("vy", ctypes.c_float),
+        ("start_radius", ctypes.c_float), ("end_radius", ctypes.c_float),
+        ("traveled", ctypes.c_float), ("max_dist", ctypes.c_float), ("dmg", ctypes.c_float),
+        ("hit_hero_mask", ctypes.c_uint16), ("apply_mod_id", ctypes.c_uint16),
+        ("apply_mod_dur", ctypes.c_float), ("apply_state_mask", ctypes.c_uint32),
+        ("apply_ms_pct", ctypes.c_float),
+    ]
+
+
+class D2HeroExtState(ctypes.Structure):
+    _fields_ = [
+        ("mods", D2HeroModBank * D2_MAX_HEROES),
+        ("thinkers", D2Thinker * D2_MAX_THINKERS),
+        ("waves", D2LinearWave * D2_MAX_LINEAR_WAVES),
+        ("prd_streak", (ctypes.c_uint16 * 4) * D2_MAX_HEROES),
+        ("ability_lvl", (ctypes.c_uint8 * 4) * D2_MAX_HEROES),
+    ]
+
+
+class D2Courier(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_float), ("y", ctypes.c_float), ("z", ctypes.c_float),
+        ("hp", ctypes.c_float), ("max_hp", ctypes.c_float), ("move_speed", ctypes.c_float),
+        ("respawn_timer", ctypes.c_float), ("burst_cd", ctypes.c_float),
+        ("burst_timer", ctypes.c_float), ("target_x", ctypes.c_float), ("target_y", ctypes.c_float),
+        ("cargo", ctypes.c_int32 * 6),
+        ("alive", ctypes.c_uint8), ("team", ctypes.c_uint8), ("flying", ctypes.c_uint8),
+        ("state", ctypes.c_uint8), ("owner_slot", ctypes.c_uint8), ("_pad", ctypes.c_uint8 * 3),
+    ]
+
+
+class D2Barracks(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_float), ("y", ctypes.c_float), ("z", ctypes.c_float),
+        ("hp", ctypes.c_float), ("max_hp", ctypes.c_float), ("armor", ctypes.c_float),
+        ("alive", ctypes.c_uint8), ("team", ctypes.c_uint8), ("lane", ctypes.c_uint8),
+        ("is_ranged", ctypes.c_uint8),
+    ]
+
+
+class D2DroppedItem(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_float), ("y", ctypes.c_float), ("timer", ctypes.c_float),
+        ("item_kind", ctypes.c_int32),
+        ("active", ctypes.c_uint8), ("_pad", ctypes.c_uint8 * 3),
+    ]
+
+
 class D2Hero(ctypes.Structure):
     _fields_ = [
         ("x", ctypes.c_float), ("y", ctypes.c_float), ("z", ctypes.c_float), ("yaw", ctypes.c_float),
@@ -432,6 +595,13 @@ class D2Hero(ctypes.Structure):
         ("magic_resist", ctypes.c_float), ("attack_point", ctypes.c_float), ("bat", ctypes.c_float),
         ("proj_speed", ctypes.c_float), ("turn_rate", ctypes.c_float),
         ("lane", ctypes.c_uint8), ("has_aegis", ctypes.c_uint8), ("_pad_s3", ctypes.c_uint8 * 2),
+        ("inv_items", ctypes.c_int32 * 6), ("inv_cd", ctypes.c_float * 6),
+        ("inv_charges", ctypes.c_int32 * 6), ("stash_items", ctypes.c_int32 * 6),
+        ("skill_points", ctypes.c_int32), ("tp_cd", ctypes.c_float),
+        ("tp_channel", ctypes.c_float), ("tp_tx", ctypes.c_float), ("tp_ty", ctypes.c_float),
+        ("aegis_reincarnate_timer", ctypes.c_float), ("stat_bonus_pts", ctypes.c_int32),
+        ("has_cheese", ctypes.c_uint8), ("has_refresher_shard", ctypes.c_uint8),
+        ("invis", ctypes.c_uint8), ("revealed", ctypes.c_uint8),
     ]
 
 
@@ -506,18 +676,31 @@ class D2EnvState(ctypes.Structure):
         ("wards", D2Ward * D2_MAX_WARDS),
         ("camp_respawn", ctypes.c_float * D2_MAX_CAMPS),
         ("lineup", ctypes.c_int32 * D2_MAX_HEROES),
+        ("couriers", D2Courier * D2_MAX_HEROES),
+        ("barracks", D2Barracks * D2_MAX_BARRACKS),
+        ("drops", D2DroppedItem * D2_MAX_DROPS),
+        ("glyph_cd", ctypes.c_float * 2), ("glyph_timer", ctypes.c_float * 2),
+        ("mega_creeps", ctypes.c_uint8 * 2), ("_pad_m", ctypes.c_uint8 * 2),
+        ("ext", D2HeroExtState),
     ]
 
 
 assert ctypes.sizeof(D2Action) == 16
-assert ctypes.sizeof(D2Hero) == 228
+assert ctypes.sizeof(D2Hero) == 356
 assert ctypes.sizeof(D2Creep) == 52
 assert ctypes.sizeof(D2Tower) == 48
 assert ctypes.sizeof(D2Projectile) == 36
 assert ctypes.sizeof(D2Rune) == 12
 assert ctypes.sizeof(D2Roshan) == 48
 assert ctypes.sizeof(D2Ward) == 16
-assert ctypes.sizeof(D2EnvState) == 9592
+assert ctypes.sizeof(D2Modifier) == 64
+assert ctypes.sizeof(D2Thinker) == 56
+assert ctypes.sizeof(D2LinearWave) == 60
+assert ctypes.sizeof(D2HeroExtState) == 14072
+assert ctypes.sizeof(D2Courier) == 76
+assert ctypes.sizeof(D2Barracks) == 28
+assert ctypes.sizeof(D2DroppedItem) == 20
+assert ctypes.sizeof(D2EnvState) == 26220
 
 
 # ---------------------------------------------------------------------------
@@ -691,6 +874,128 @@ def _pick_cast_5v5(me: D2Hero, hero_id: int, dist: float, ehp: float) -> int:
     return 0
 
 
+def _bot_pick_level_up(env: D2EnvState, slot: int, me: D2Hero) -> Optional[int]:
+    """Pick the next ability (0..3) or 4=all-stats to learn with a skill point."""
+    if int(me.skill_points) <= 0:
+        return None
+    lvl = int(me.level)
+    ranks = [int(env.ext.ability_lvl[slot][r]) for r in range(4)]
+    active = HERO_ABILITY_ACTIVE.get(int(me.hero_id), HERO_ABILITY_ACTIVE.get(0, (True, True, True, True)))
+    best = -1
+    best_score = -1e9
+    for r in range(4):
+        max_rank = 3 if r == 3 else 4
+        if ranks[r] >= max_rank:
+            continue
+        new_rank = ranks[r] + 1
+        if r == 3:
+            req = 6 if new_rank == 1 else (12 if new_rank == 2 else 18)
+        else:
+            req = 2 * new_rank - 1
+        if lvl < req:
+            continue
+        score = 100.0 if r == 3 else (20.0 if active[r] else 0.0) - ranks[r] * 4.0 + (3 - r) * 0.5
+        if score > best_score:
+            best_score = score
+            best = r
+    return best if best >= 0 else 4
+
+
+def _bot_glyph_needed(env: D2EnvState, team: int) -> bool:
+    """Pop team Glyph when our towers/barracks are taking damage under enemy pressure."""
+    if int(team) < 0 or int(team) > 1:
+        return False
+    if env.glyph_cd[team] > 0.01 or env.glyph_timer[team] > 0.01:
+        return False
+    for ti in range(min(int(env.num_towers), D2_MAX_TOWERS)):
+        tw = env.towers[ti]
+        if tw.alive == 0 or tw.max_hp <= 0.0 or int(tw.team) != team:
+            continue
+        damaged = tw.hp < tw.max_hp * 0.97
+        targeted = int(tw.target_kind) > 0
+        if not (damaged or targeted):
+            continue
+        # Require an enemy hero nearby or multiple tower attackers (creep+hero push).
+        for j in range(D2_MAX_HEROES):
+            eh = env.heroes[j]
+            if eh.max_hp <= 0.0 or eh.alive == 0 or int(eh.team) == team:
+                continue
+            if (eh.x - tw.x) ** 2 + (eh.y - tw.y) ** 2 <= 1050.0 * 1050.0:
+                return True
+        if damaged:
+            return True
+    return False
+
+
+def _bot_courier_action(env: D2EnvState, slot: int, me: D2Hero) -> Optional[D2Action]:
+    c = env.couriers[slot]
+    if c.alive == 0:
+        return None
+    stash_n = sum(1 for k in range(6) if int(me.stash_items[k]) > 0)
+    cargo_n = sum(1 for k in range(6) if int(c.cargo[k]) > 0)
+    if stash_n > 0 and int(c.state) != 1:
+        return D2Action(CMD_COURIER, 0.0, 0.0, 0)  # deliver
+    if cargo_n > 0 and int(c.state) != 1:
+        return D2Action(CMD_COURIER, 0.0, 0.0, 0)  # deliver (e.g. secret shop cargo)
+    if int(c.state) == 1 and c.burst_cd <= 0.01:
+        if (me.x - c.x) ** 2 + (me.y - c.y) ** 2 > 1900.0 * 1900.0:
+            return D2Action(CMD_COURIER, 0.0, 0.0, 2)  # speed burst
+    return None
+
+
+def _bot_owned_items_5v5(env: D2EnvState, slot: int, me: D2Hero) -> set:
+    c = env.couriers[slot]
+    owned = set()
+    for arr in (me.inv_items, me.stash_items, c.cargo):
+        for k in range(6):
+            v = int(arr[k])
+            if v > 0:
+                owned.add(v)
+    return owned
+
+
+def _bot_shop_action(env: D2EnvState, slot: int, me: D2Hero) -> Optional[D2Action]:
+    """Buy the next Patch 7.42 item in the hero build; sends courier to secret shop if needed."""
+    build = BOT_BUILDS_5V5_TOP[slot % len(BOT_BUILDS_5V5_TOP)]
+    owned = _bot_owned_items_5v5(env, slot, me)
+    target = None
+    for iid in build:
+        if iid not in owned:
+            target = iid
+            break
+    if target is None:
+        return None
+    cost = ITEM_EXT_COSTS_5V5.get(target, 0)
+    if me.gold < cost:
+        return None
+    c = env.couriers[slot]
+    if target in SECRET_ITEM_IDS_5V5:
+        if c.alive == 0:
+            return None
+        sx, sy = SECRET_SHOPS_5V5[int(me.team)]
+        cargo_free = any(int(c.cargo[k]) == 0 for k in range(6))
+        if (c.x - sx) ** 2 + (c.y - sy) ** 2 <= (D2_SIM_SECRET_SHOP_RADIUS - 40.0) ** 2:
+            if cargo_free:
+                return D2Action(CMD_BUY_ITEM, 0.0, 0.0, target)
+            return None
+        if int(c.state) in (0, 2):
+            return D2Action(CMD_COURIER, 0.0, 0.0, 3)  # go to secret shop
+        return None
+    inv_free = any(int(me.inv_items[k]) == 0 for k in range(6))
+    stash_free = any(int(me.stash_items[k]) == 0 for k in range(6))
+    if not (inv_free or stash_free):
+        return None
+    return D2Action(CMD_BUY_ITEM, 0.0, 0.0, target)
+
+
+def _bot_inv_slot_with(me: D2Hero, item_ids: Tuple[int, ...]) -> int:
+    for s in range(6):
+        iid = int(me.inv_items[s])
+        if iid in item_ids and me.inv_cd[s] <= 0.01:
+            return s
+    return -1
+
+
 def scripted_5v5_action(env: D2EnvState, slot: int, tick: int) -> D2Action:
     me = env.heroes[slot]
     if me.max_hp <= 0.0:
@@ -702,7 +1007,9 @@ def scripted_5v5_action(env: D2EnvState, slot: int, tick: int) -> D2Action:
             if me.gold >= cost:
                 return D2Action(CMD_BUYBACK, 0.0, 0.0, 0)
         return D2Action(CMD_NOOP, 0.0, 0.0, 0)
-    if me.stun_timer > 0.01 or me.cast_windup > 0.01 or me.attack_windup > 0.01:
+    if me.stun_timer > 0.01 or me.cast_windup > 0.01:
+        return D2Action(CMD_NOOP, 0.0, 0.0, 0)
+    if me.aegis_reincarnate_timer > 0.01:
         return D2Action(CMD_NOOP, 0.0, 0.0, 0)
 
     k = slot % 5
@@ -711,24 +1018,36 @@ def scripted_5v5_action(env: D2EnvState, slot: int, tick: int) -> D2Action:
     mp_frac = me.mp / max(me.max_mp, 1.0)
     hero_id = int(me.hero_id) if me.hero_id > 0 else 11
 
-    # 1) Defensive consumables
-    if hp_frac < 0.40 and me.salve_timer <= 0.01 and me.items[0] > 0:
-        return D2Action(CMD_USE_ITEM, 0.0, 0.0, ITEM_SALVE)
-    if mp_frac < 0.18 and me.items[1] > 0:
-        return D2Action(CMD_USE_ITEM, 0.0, 0.0, ITEM_MANGO)
-    if hp_frac < 0.22 and me.items[2] > 0:
-        return D2Action(CMD_USE_ITEM, 0.0, 0.0, ITEM_FAERIE)
-    if me.items[5] > 0 and hp_frac < 0.55 and me.bottle_timer <= 0.01:
-        return D2Action(CMD_USE_ITEM, 0.0, 0.0, ITEM_BOTTLE)
+    # 0) Full-macro bot layer: level abilities, Glyph defense, couriers & item shopping
+    lv = _bot_pick_level_up(env, slot, me)
+    if lv is not None:
+        return D2Action(CMD_LEVEL_UP, 0.0, 0.0, lv)
+    if _bot_glyph_needed(env, team):
+        return D2Action(CMD_GLYPH, 0.0, 0.0, 0)
+    cact = _bot_courier_action(env, slot, me)
+    if cact is not None:
+        return cact
+    if (tick // D2_ACTION_REPEAT) % 2 == (slot % 2):
+        bact = _bot_shop_action(env, slot, me)
+        if bact is not None:
+            return bact
 
-    # 2) Basic shopping
-    if tick % 16 == (slot % 8):
-        if me.gold >= 100.0 and me.items[0] < 1:
-            return D2Action(CMD_BUY_ITEM, 0.0, 0.0, 0)
-        if me.gold >= 500.0 and me.items[4] < 1:
-            return D2Action(CMD_BUY_ITEM, 0.0, 0.0, 4)
-        if me.gold >= 675.0 and me.items[5] < 1 and me.items[4] > 0:
-            return D2Action(CMD_BUY_ITEM, 0.0, 0.0, 5)
+    # 1) Defensive extended active items + Roshan drops
+    if hp_frac < 0.42:
+        s = _bot_inv_slot_with(me, (19, 18, 5))
+        if s >= 0:
+            return D2Action(CMD_USE_ITEM, 0.0, 0.0, s)
+    if mp_frac < 0.25:
+        s = _bot_inv_slot_with(me, (3, 9))
+        if s >= 0:
+            return D2Action(CMD_USE_ITEM, 0.0, 0.0, s)
+    if me.has_cheese and hp_frac < 0.20:
+        return D2Action(CMD_USE_ITEM, 0.0, 0.0, 6)
+    if me.has_refresher_shard and hp_frac < 0.55 and me.cd_r > 10.0:
+        return D2Action(CMD_USE_ITEM, 0.0, 0.0, 7)
+
+    if me.attack_windup > 0.01:
+        return D2Action(CMD_NOOP, 0.0, 0.0, 0)
 
     # 3) Support Observer wards every ~90 s (first placement ~1 s in)
     if k in (3, 4) and env.game_time >= 1.0 and ((tick // D2_ACTION_REPEAT) % 675) == k * 2:
@@ -768,6 +1087,14 @@ def scripted_5v5_action(env: D2EnvState, slot: int, tick: int) -> D2Action:
         if hp_frac < 0.25 and edist < 650.0:
             ax, ay = _unit(fountain[0] - me.x, fountain[1] - me.y)
             return D2Action(CMD_MOVE, me.x + ax * 400.0, me.y + ay * 400.0, 0)
+        eh = env.heroes[enemy_slot]
+        if edist < 1050.0 and (hp_frac < 0.68 or edist < 520.0):
+            s = _bot_inv_slot_with(me, (34,))
+            if s >= 0:
+                return D2Action(CMD_USE_ITEM, eh.x, eh.y, s)
+        s = _bot_inv_slot_with(me, (2,))
+        if s >= 0 and edist < 750.0:
+            return D2Action(CMD_USE_ITEM, eh.x, eh.y, s)
         ax, ay = _unit(edx, edy)
         if hero_id == 11:
             cast_ab = 0
@@ -1282,6 +1609,10 @@ class GameSession:
             "buy_item": CMD_BUY_ITEM, "buyback": CMD_BUYBACK,
             "place_ward": CMD_PLACE_WARD, "ward": CMD_PLACE_WARD, "observer": CMD_PLACE_WARD,
             "attack_roshan": CMD_ATTACK_ROSHAN, "roshan": CMD_ATTACK_ROSHAN,
+            "level_up": CMD_LEVEL_UP, "levelup": CMD_LEVEL_UP, "learn": CMD_LEVEL_UP,
+            "tp_scroll": CMD_TP_SCROLL, "tp": CMD_TP_SCROLL, "teleport": CMD_TP_SCROLL,
+            "glyph": CMD_GLYPH, "fortification": CMD_GLYPH,
+            "courier": CMD_COURIER, "courier_cmd": CMD_COURIER,
         }
         if isinstance(raw, str):
             key = raw.strip().lower().replace("-", "_").replace(" ", "_")
@@ -1294,11 +1625,25 @@ class GameSession:
                     raise ValueError("unknown action name")
         else:
             cmd = int(raw)
-        cmd = max(0, min(CMD_ATTACK_ROSHAN, cmd))
+        cmd = max(0, min(CMD_COURIER, cmd))
         tx = float(payload.get("tx", 0.0))
         ty = float(payload.get("ty", 0.0))
-        tgt = int(payload.get("target_idx", payload.get("ward_type", 0)))
-        if cmd in (CMD_BUYBACK, CMD_ATTACK_ROSHAN):
+        tgt_default: Any = payload.get("ward_type", 0)
+        if cmd == CMD_BUY_ITEM and "item_id" in payload:
+            tgt_default = payload.get("item_id")
+        elif cmd == CMD_LEVEL_UP and "which" in payload:
+            tgt_default = payload.get("which")
+        elif cmd == CMD_USE_ITEM and "slot" in payload:
+            tgt_default = payload.get("slot")
+        try:
+            tgt = int(payload.get("target_idx", tgt_default))
+        except (TypeError, ValueError):
+            tgt = 0
+        if cmd == CMD_LEVEL_UP:
+            tgt = max(0, min(4, tgt))
+        elif cmd == CMD_COURIER:
+            tgt = max(0, min(3, tgt))
+        elif cmd in (CMD_BUYBACK, CMD_ATTACK_ROSHAN, CMD_GLYPH, CMD_TP_SCROLL):
             tgt = 0
         return cmd, tx, ty, tgt
 
@@ -1669,6 +2014,20 @@ class GameSession:
                     "bottle_timer": h.bottle_timer, "items": list(h.items),
                     "moving": h.moving, "move_tx": h.move_tx, "move_ty": h.move_ty,
                     "base_dmg": h.base_dmg, "move_speed": h.move_speed,
+                    "inv_items": [int(x) for x in h.inv_items],
+                    "inv_cd": [h.inv_cd[k] for k in range(6)],
+                    "inv_charges": [int(h.inv_charges[k]) for k in range(6)],
+                    "stash_items": [int(x) for x in h.stash_items],
+                    "skill_points": int(h.skill_points),
+                    "ability_lvl": [int(env.ext.ability_lvl[i][r]) for r in range(4)],
+                    "stat_bonus_pts": int(h.stat_bonus_pts),
+                    "tp_cd": h.tp_cd, "tp_channel": h.tp_channel,
+                    "tp_tx": h.tp_tx, "tp_ty": h.tp_ty,
+                    "has_aegis": int(h.has_aegis),
+                    "has_cheese": int(h.has_cheese),
+                    "has_refresher_shard": int(h.has_refresher_shard),
+                    "aegis_reincarnate_timer": h.aegis_reincarnate_timer,
+                    "invis": int(h.invis), "revealed": int(h.revealed),
                 })
             creeps = []
             for i in range(D2_MAX_CREEPS):
@@ -1730,6 +2089,68 @@ class GameSession:
                 "respawn_timer": r.respawn_timer, "aegis_carrier": r_carrier,
                 "aegis_timer": r.aegis_timer, "death_count": int(r.death_count),
             }
+            couriers = []
+            for i in range(D2_MAX_HEROES):
+                c = env.couriers[i]
+                if c.max_hp <= 0.0:
+                    continue
+                cargo = [int(c.cargo[k]) for k in range(6)]
+                couriers.append({
+                    "slot": i, "x": c.x, "y": c.y, "hp": c.hp, "max_hp": c.max_hp,
+                    "alive": int(c.alive), "team": int(c.team), "flying": int(c.flying),
+                    "state": int(c.state), "burst_timer": c.burst_timer, "burst_cd": c.burst_cd,
+                    "cargo_count": sum(1 for v in cargo if v > 0), "cargo": cargo,
+                    "owner_slot": int(c.owner_slot), "target_x": c.target_x, "target_y": c.target_y,
+                    "respawn_timer": c.respawn_timer,
+                })
+            num_towers = int(env.num_towers)
+            barracks = []
+            for i in range(D2_MAX_BARRACKS):
+                b = env.barracks[i]
+                if b.max_hp <= 0.0:
+                    continue
+                t3 = int(b.team) * 12 + int(b.lane) * 3 + 2
+                invuln = 1 if (num_towers < 24 or t3 >= num_towers or env.towers[t3].alive) else 0
+                barracks.append({
+                    "idx": i, "x": b.x, "y": b.y, "hp": b.hp, "max_hp": b.max_hp,
+                    "alive": int(b.alive), "team": int(b.team), "lane": int(b.lane),
+                    "is_ranged": int(b.is_ranged), "invuln": invuln,
+                })
+            drops = []
+            for i in range(D2_MAX_DROPS):
+                d = env.drops[i]
+                if not d.active:
+                    continue
+                drops.append({
+                    "x": d.x, "y": d.y, "kind": int(d.item_kind), "timer": d.timer,
+                })
+            waves = []
+            for i in range(D2_MAX_LINEAR_WAVES):
+                w = env.ext.waves[i]
+                if not w.active:
+                    continue
+                waves.append({
+                    "effect_id": int(w.effect_id), "team": int(w.team),
+                    "caster_slot": int(w.caster_slot), "x": w.x, "y": w.y,
+                    "vx": w.vx, "vy": w.vy, "start_radius": w.start_radius,
+                    "end_radius": w.end_radius, "traveled": w.traveled,
+                    "max_dist": w.max_dist, "dmg": w.dmg,
+                })
+            thinkers = []
+            for i in range(D2_MAX_THINKERS):
+                th = env.ext.thinkers[i]
+                if not th.active:
+                    continue
+                thinkers.append({
+                    "effect_id": int(th.effect_id), "team": int(th.team),
+                    "caster_slot": int(th.caster_slot), "x": th.x, "y": th.y,
+                    "radius": th.radius, "delay": th.delay, "duration": th.duration,
+                    "interval": th.interval, "dmg": th.dmg,
+                })
+            glyph = {
+                "cd": [env.glyph_cd[0], env.glyph_cd[1]],
+                "timer": [env.glyph_timer[0], env.glyph_timer[1]],
+            }
             lineup = [int(env.lineup[k]) for k in range(D2_MAX_HEROES)]
             if not any(x > 0 for x in lineup):
                 lineup = list(self.lineup)
@@ -1757,6 +2178,9 @@ class GameSession:
                 "heroes": heroes, "creeps": creeps, "towers": towers,
                 "projs": projs, "runes": runes,
                 "roshan": roshan, "wards": wards,
+                "couriers": couriers, "barracks": barracks, "drops": drops,
+                "glyph": glyph, "mega_creeps": [int(env.mega_creeps[0]), int(env.mega_creeps[1])],
+                "waves": waves, "thinkers": thinkers,
                 "raze_fx": [
                     {"x": env.raze_fx_x[k], "y": env.raze_fx_y[k], "t": env.raze_fx_timer[k]}
                     for k in range(2)
