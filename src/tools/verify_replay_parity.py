@@ -81,6 +81,7 @@ D2_DT = 1.0 / 30.0
 D2_MAP_HALF = 8192.0
 D2_NAV_SIZE = 256
 D2_NAV_CELL = 64.0
+D2_OBS_DIM = 160
 D2_MAX_HEROES = 10
 D2_MAX_CREEPS = 64
 D2_MAX_TOWERS = 24
@@ -185,7 +186,25 @@ CMD_NAMES: Dict[int, str] = {
     D2_CMD_CAST_W: "CAST_W",
     D2_CMD_CAST_E: "CAST_E",
     D2_CMD_CAST_R: "CAST_R",
+    D2_CMD_USE_ITEM: "USE_ITEM",
+    D2_CMD_BUY_ITEM: "BUY_ITEM",
     D2_CMD_BUYBACK: "BUYBACK",
+    D2_CMD_PLACE_WARD: "PLACE_WARD",
+    D2_CMD_ATTACK_ROSHAN: "ATTACK_ROSHAN",
+}
+
+# .d2rep CombatLogRecord.cl_type mapping (tools/replay_extract/README.md)
+CL_TYPE_NAMES: Dict[int, str] = {
+    0: "OTHER",
+    1: "DAMAGE",
+    2: "HEAL",
+    3: "MODIFIER_ADD",
+    4: "MODIFIER_REMOVE",
+    5: "DEATH",
+    6: "ABILITY",
+    7: "ITEM",
+    8: "GOLD",
+    9: "XP",
 }
 
 
@@ -961,6 +980,107 @@ class OrderMapper:
         self.counts = Counter()
         self.by_type = defaultdict(Counter)
 
+    def map_order(
+        self,
+        o: Any,
+        tick_rec: TickRecordView,
+        env: D2EnvState,
+        creep_map: Optional[Dict[int, int]] = None,
+        count: bool = True,
+    ) -> Tuple[Optional[Tuple[int, float, float, int]], Optional[int]]:
+        """Map one OrderRecord to (D2Action tuple, source order_type)."""
+        slot = int(o["slot"])
+        if slot < 0 or slot >= D2_MAX_HEROES:
+            if count:
+                self.counts["slot_invalid"] += 1
+            return None, None
+        ot = int(o["order_type"])
+        if count:
+            self.by_type[ot]["seen"] += 1
+        if int(o["queue"]):
+            if count:
+                self.counts["queue_skipped"] += 1
+                self.by_type[ot]["queue_skipped"] += 1
+            return None, None
+        h = env.heroes[slot]
+        tslot = int(o["target_slot"])
+        tent = int(o["target_ent"])
+        tx = float(o["target_x"])
+        ty = float(o["target_y"])
+        aslot = int(o["ability_slot"])
+        act: Optional[Tuple[int, float, float, int]] = None
+        heroes = tick_rec.heroes
+        hero_ents = self.trace.hero_ent_to_slot
+        creep_map = creep_map or {}
+
+        if ot in (DOTA_UNIT_ORDER_MOVE_TO_POSITION, DOTA_UNIT_ORDER_ATTACK_MOVE):
+            act = (D2_CMD_MOVE, tx, ty, 0)
+        elif ot == DOTA_UNIT_ORDER_MOVE_TO_TARGET:
+            if tent in hero_ents:
+                ts = hero_ents[tent]
+                act = (D2_CMD_MOVE, float(heroes[ts]["x"]), float(heroes[ts]["y"]), 0)
+            else:
+                act = self._resolve_creep_action(
+                    D2_CMD_MOVE, self.trace, tick_rec, env,
+                    creep_map, slot, tent,
+                )
+        elif ot == DOTA_UNIT_ORDER_ATTACK_TARGET:
+            ts = tslot if 0 <= tslot < D2_MAX_HEROES else hero_ents.get(tent, -1)
+            if 0 <= ts < D2_MAX_HEROES:
+                act = (D2_CMD_ATTACK_HERO, 0.0, 0.0, ts)
+            else:
+                act = self._resolve_creep_action(
+                    D2_CMD_ATTACK_CREEP, self.trace, tick_rec, env,
+                    creep_map, slot, tent,
+                )
+        elif ot == DOTA_UNIT_ORDER_CAST_POSITION:
+            if 0 <= aslot < 4:
+                if not (math.isfinite(tx) and math.isfinite(ty)):
+                    tx, ty = float(h.x), float(h.y)
+                act = (D2_CMD_CAST_Q + aslot, tx, ty, tslot if 0 <= tslot < D2_MAX_HEROES else -1)
+            elif count:
+                self.counts["ability_slot_invalid"] += 1
+        elif ot in (DOTA_UNIT_ORDER_CAST_TARGET, DOTA_UNIT_ORDER_CAST_TARGET_TREE):
+            if 0 <= aslot < 4:
+                ts = tslot if 0 <= tslot < D2_MAX_HEROES else hero_ents.get(tent, -1)
+                # Anchor cast coordinates to the target's real position so
+                # position-targeted fallback opcodes (e.g. generic blink)
+                # do not teleport toward map origin.
+                ctx, cty = float(h.x), float(h.y)
+                if 0 <= ts < D2_MAX_HEROES:
+                    ctx, cty = float(heroes[ts]["x"]), float(heroes[ts]["y"])
+                else:
+                    cr = self.trace.find_creep_record(tick_rec, tent)
+                    if cr is not None:
+                        ctx, cty = float(cr["x"]), float(cr["y"])
+                act = (D2_CMD_CAST_Q + aslot, ctx, cty, ts if 0 <= ts < D2_MAX_HEROES else -1)
+            elif count:
+                self.counts["ability_slot_invalid"] += 1
+        elif ot == DOTA_UNIT_ORDER_CAST_NO_TARGET:
+            if 0 <= aslot < 4:
+                act = (D2_CMD_CAST_Q + aslot, float(h.x), float(h.y), -1)
+            elif count:
+                self.counts["ability_slot_invalid"] += 1
+        elif ot in (DOTA_UNIT_ORDER_HOLD_POSITION, DOTA_UNIT_ORDER_STOP):
+            act = (D2_CMD_STOP, 0.0, 0.0, 0)
+        elif ot == DOTA_UNIT_ORDER_BUYBACK:
+            act = (D2_CMD_BUYBACK, 0.0, 0.0, 0)
+        else:
+            if count:
+                self.counts["unmapped_type"] += 1
+                self.by_type[ot]["unmapped"] += 1
+            return None, None
+
+        if act is None:
+            if count:
+                self.counts["target_unresolved"] += 1
+                self.by_type[ot]["unresolved"] += 1
+            return None, None
+        if count:
+            self.counts["mapped"] += 1
+            self.by_type[ot]["mapped"] += 1
+        return act, ot
+
     def map_orders(
         self,
         tick_rec: TickRecordView,
@@ -975,95 +1095,13 @@ class OrderMapper:
         """
         actions: Dict[int, Tuple[int, float, float, int]] = {}
         action_order_type: Dict[int, int] = {}
-        heroes = tick_rec.heroes
-        hero_ents = self.trace.hero_ent_to_slot
-        creeps = tick_rec.creeps
-        creep_map = creep_map or {}
-
         for o in tick_rec.orders:
-            slot = int(o["slot"])
-            if slot < 0 or slot >= D2_MAX_HEROES:
-                self.counts["slot_invalid"] += 1
-                continue
-            ot = int(o["order_type"])
-            self.by_type[ot]["seen"] += 1
-            if int(o["queue"]):
-                self.counts["queue_skipped"] += 1
-                self.by_type[ot]["queue_skipped"] += 1
-                continue
-            h = env.heroes[slot]
-            tslot = int(o["target_slot"])
-            tent = int(o["target_ent"])
-            tx = float(o["target_x"])
-            ty = float(o["target_y"])
-            aslot = int(o["ability_slot"])
-            act: Optional[Tuple[int, float, float, int]] = None
-
-            if ot in (DOTA_UNIT_ORDER_MOVE_TO_POSITION, DOTA_UNIT_ORDER_ATTACK_MOVE):
-                act = (D2_CMD_MOVE, tx, ty, 0)
-            elif ot == DOTA_UNIT_ORDER_MOVE_TO_TARGET:
-                if tent in hero_ents:
-                    ts = hero_ents[tent]
-                    act = (D2_CMD_MOVE, float(heroes[ts]["x"]), float(heroes[ts]["y"]), 0)
-                else:
-                    act = self._resolve_creep_action(
-                        D2_CMD_MOVE, self.trace, tick_rec, env,
-                        creep_map, slot, tent,
-                    )
-            elif ot == DOTA_UNIT_ORDER_ATTACK_TARGET:
-                ts = tslot if 0 <= tslot < D2_MAX_HEROES else hero_ents.get(tent, -1)
-                if 0 <= ts < D2_MAX_HEROES:
-                    act = (D2_CMD_ATTACK_HERO, 0.0, 0.0, ts)
-                else:
-                    act = self._resolve_creep_action(
-                        D2_CMD_ATTACK_CREEP, self.trace, tick_rec, env,
-                        creep_map, slot, tent,
-                    )
-            elif ot == DOTA_UNIT_ORDER_CAST_POSITION:
-                if 0 <= aslot < 4:
-                    if not (math.isfinite(tx) and math.isfinite(ty)):
-                        tx, ty = float(h.x), float(h.y)
-                    act = (D2_CMD_CAST_Q + aslot, tx, ty, tslot if 0 <= tslot < D2_MAX_HEROES else -1)
-                else:
-                    self.counts["ability_slot_invalid"] += 1
-            elif ot in (DOTA_UNIT_ORDER_CAST_TARGET, DOTA_UNIT_ORDER_CAST_TARGET_TREE):
-                if 0 <= aslot < 4:
-                    ts = tslot if 0 <= tslot < D2_MAX_HEROES else hero_ents.get(tent, -1)
-                    # Anchor cast coordinates to the target's real position so
-                    # position-targeted fallback opcodes (e.g. generic blink)
-                    # do not teleport toward map origin.
-                    ctx, cty = float(h.x), float(h.y)
-                    if 0 <= ts < D2_MAX_HEROES:
-                        ctx, cty = float(heroes[ts]["x"]), float(heroes[ts]["y"])
-                    else:
-                        cr = self.trace.find_creep_record(tick_rec, tent)
-                        if cr is not None:
-                            ctx, cty = float(cr["x"]), float(cr["y"])
-                    act = (D2_CMD_CAST_Q + aslot, ctx, cty, ts if 0 <= ts < D2_MAX_HEROES else -1)
-                else:
-                    self.counts["ability_slot_invalid"] += 1
-            elif ot == DOTA_UNIT_ORDER_CAST_NO_TARGET:
-                if 0 <= aslot < 4:
-                    act = (D2_CMD_CAST_Q + aslot, float(h.x), float(h.y), -1)
-                else:
-                    self.counts["ability_slot_invalid"] += 1
-            elif ot in (DOTA_UNIT_ORDER_HOLD_POSITION, DOTA_UNIT_ORDER_STOP):
-                act = (D2_CMD_STOP, 0.0, 0.0, 0)
-            elif ot == DOTA_UNIT_ORDER_BUYBACK:
-                act = (D2_CMD_BUYBACK, 0.0, 0.0, 0)
-            else:
-                self.counts["unmapped_type"] += 1
-                self.by_type[ot]["unmapped"] += 1
-                continue
-
+            act, ot = self.map_order(o, tick_rec, env, creep_map)
             if act is None:
-                self.counts["target_unresolved"] += 1
-                self.by_type[ot]["unresolved"] += 1
                 continue
+            slot = int(o["slot"])
             actions[slot] = act
-            action_order_type[slot] = ot
-            self.counts["mapped"] += 1
-            self.by_type[ot]["mapped"] += 1
+            action_order_type[slot] = int(ot)
         return actions, action_order_type
 
     @staticmethod
@@ -1166,6 +1204,59 @@ def _bounded_push(heap: List[Tuple[float, int, Dict[str, Any]]], err: float,
 
 def _heap_sorted(heap: List[Tuple[float, int, Dict[str, Any]]]) -> List[Dict[str, Any]]:
     return [e for _, _, e in sorted(heap, key=lambda x: -x[0])]
+
+
+def _dominant_cause_info(
+    counts: Counter,
+    err: Dict[str, float],
+) -> Tuple[Optional[str], Optional[float]]:
+    """Pick the cause contributing the largest summed residual for a slot."""
+    if not counts:
+        return None, None
+    total = float(sum(err.values()))
+    name = max(
+        counts.keys(),
+        key=lambda k: (float(err.get(k, 0.0)), int(counts[k])),
+    )
+    share = 100.0 * float(err.get(name, 0.0)) / total if total > 0.0 else 0.0
+    return str(name), float(share)
+
+
+def _per_hero_breakdown_entry(ph: Dict[str, Any], error_key: str) -> Dict[str, Any]:
+    """Compact per-hero breakdown row shared by Markdown + JSON reports."""
+    dpx = ph["dpx"]
+    dyaw = ph["dyaw"]
+    dhp = ph["dhp"]
+    return {
+        "slot": ph["slot"],
+        "hero": ph["hero"],
+        "hero_id": ph["hero_id"],
+        "n": ph["n"],
+        "dpx": {
+            "median": _round(dpx.get("median"), 4),
+            "p95": _round(dpx.get("p95"), 4),
+            "max": _round(dpx.get("max"), 4),
+        },
+        "dyaw": {
+            "median": _round(dyaw.get("median"), 3),
+            "p95": _round(dyaw.get("p95"), 3),
+            "max": _round(dyaw.get("max"), 3),
+        },
+        "dhp": {
+            "median": _round(dhp.get("median"), 3),
+            "p95": _round(dhp.get("p95"), 3),
+            "max": _round(dhp.get("max"), 3),
+        },
+        "dmp": {
+            "median": _round(ph["dmp"].get("median"), 3),
+            "p95": _round(ph["dmp"].get("p95"), 3),
+            "max": _round(ph["dmp"].get("max"), 3),
+        },
+        "dominant_cause": ph.get("dominant_cause"),
+        "dominant_cause_share_pct": ph.get("dominant_cause_share_pct"),
+        "cause_counts": ph.get("cause_counts", {}),
+        "error_key": error_key,
+    }
 
 
 def _order_desc(order_type: Optional[int], action: Optional[Tuple[int, float, float, int]]) -> str:
@@ -1443,6 +1534,10 @@ def run_teacher_forced(
 
     cause_acc: Dict[str, List[Any]] = defaultdict(lambda: [0, 0.0, None])
     subcause_acc: Dict[str, List[Any]] = defaultdict(lambda: [0, 0.0, None])
+    slot_cause_count: List[Counter] = [Counter() for _ in range(D2_MAX_HEROES)]
+    slot_cause_err: List[Dict[str, float]] = [
+        defaultdict(float) for _ in range(D2_MAX_HEROES)
+    ]
     top_events_heap: List[Tuple[float, int, Dict[str, Any]]] = []
     top_hp_heap: List[Tuple[float, int, Dict[str, Any]]] = []
     top_mp_heap: List[Tuple[float, int, Dict[str, Any]]] = []
@@ -1455,6 +1550,18 @@ def run_teacher_forced(
     yaw_sim_max_events = 0
     hp_gt_up_ticks = 0
     hp_gt_up_sim_flat = 0
+
+    # Cast-timing audit: per trace tick, count mapped CAST_* orders vs engine
+    # accepted casts vs ground-truth cooldown starts.
+    cast_order_n = np.zeros(max(0, last_pair + 1), dtype=np.int32)
+    cast_sim_n = np.zeros(max(0, last_pair + 1), dtype=np.int32)
+    cast_gt_n = np.zeros(max(0, last_pair + 1), dtype=np.int32)
+    cast_totals = {
+        "cast_orders": 0, "sim_accepted": 0, "gt_cd_started": 0,
+        "matched_both": 0, "matched_neither": 0, "mismatch": 0,
+        "gt_cd_delay_sum_ticks": 0,
+    }
+    cast_mismatch_events: List[Dict[str, Any]] = []
 
     slot_ent: List[Optional[int]] = [None] * D2_MAX_CREEPS
     ent_slot: Dict[int, int] = {}
@@ -1513,13 +1620,79 @@ def run_teacher_forced(
         # Also need attack_windup pre-step (not stored above) -> read later cheaply.
         pre_attack_windup = [float(env.heroes[s].attack_windup) for s in range(D2_MAX_HEROES)]
 
+        cast_attempts: List[Tuple[int, int, float]] = []
+        for s, act in actions.items():
+            cmd = int(act[0])
+            if D2_CMD_CAST_Q <= cmd <= D2_CMD_CAST_R:
+                k = cmd - D2_CMD_CAST_Q
+                cast_attempts.append((int(s), k, float(tick_rec.heroes[s]["cd"][k])))
+
         engine.step(actions)
         env = engine.env_ptr.contents
+        nxt = trace.heroes[idx + 1]
+
+        if cast_attempts:
+            n_cast = len(cast_attempts)
+            cast_order_n[idx] += n_cast
+            cast_totals["cast_orders"] += n_cast
+            for s, k, pre_cd in cast_attempts:
+                h_c = env.heroes[s]
+                if k == 0:
+                    sim_cd = float(h_c.cd_q)
+                elif k == 1:
+                    sim_cd = float(h_c.cd_w)
+                elif k == 2:
+                    sim_cd = float(h_c.cd_e)
+                else:
+                    sim_cd = float(h_c.cd_r)
+                sim_accepted = bool(
+                    sim_cd > pre_cd + 1e-4 or float(h_c.cast_windup) > 0.0
+                    or int(h_c.cast_ability) == k + 1
+                )
+                # Trace cast-point resolution can delay the ability cooldown
+                # by up to ~0.5-0.8 s (order accepted -> cast point -> cd).
+                look_hi = min(trace.num_ticks, idx + 31)
+                cd_future = trace.heroes[idx + 1:look_hi, s]["cd"][:, k]
+                gt_started = False
+                gt_delay = -1
+                gt_cd_after = float(nxt[s]["cd"][k])
+                if cd_future.size:
+                    hits = np.flatnonzero(
+                        cd_future.astype(np.float64) > pre_cd + 1e-4
+                    )
+                    if hits.size:
+                        gt_started = True
+                        gt_delay = int(hits[0]) + 1
+                        gt_cd_after = float(cd_future[int(hits[0])])
+                cast_sim_n[idx] += int(sim_accepted)
+                cast_gt_n[idx] += int(gt_started)
+                cast_totals["sim_accepted"] += int(sim_accepted)
+                cast_totals["gt_cd_started"] += int(gt_started)
+                if gt_delay > 0:
+                    cast_totals["gt_cd_delay_sum_ticks"] += gt_delay
+                if sim_accepted and gt_started:
+                    cast_totals["matched_both"] += 1
+                elif (not sim_accepted) and (not gt_started):
+                    cast_totals["matched_neither"] += 1
+                else:
+                    cast_totals["mismatch"] += 1
+                    if len(cast_mismatch_events) < 30:
+                        cast_mismatch_events.append({
+                            "tick": int(tick_rec.tick),
+                            "game_time_sec": _round(tick_rec.game_time_sec, 3),
+                            "slot": int(s),
+                            "hero": trace.hero_names[s],
+                            "ability_cmd": CMD_NAMES.get(D2_CMD_CAST_Q + k, f"CAST_{k}"),
+                            "sim_accepted": sim_accepted,
+                            "gt_cd_started": gt_started,
+                            "gt_cd_delay_ticks": int(gt_delay),
+                            "sim_cd": _round(sim_cd, 3),
+                            "gt_cd": _round(gt_cd_after, 3),
+                        })
 
         if (idx % step_every) != 0:
             continue
         eligible_ticks += 1
-        nxt = trace.heroes[idx + 1]
         hh = tick_rec.heroes
         for s in range(D2_MAX_HEROES):
             if int(hh[s]["alive"]) == 0 or int(nxt[s]["alive"]) == 0:
@@ -1629,9 +1802,8 @@ def run_teacher_forced(
             _bounded_push(top_events_heap, du, event, 20, seq)
             _bounded_push(top_hp_heap, dhp, event, 10, seq)
             _bounded_push(top_mp_heap, dmp, event, 10, seq)
-
-            if dhp > 0.0:
-                pass
+            slot_cause_count[s][cause] += 1
+            slot_cause_err[s][cause] += du
             # Track regen/combat resource context.
             gt_hp_inc = float(nxt[s]["hp"]) - float(hh[s]["hp"])
             sim_hp_inc = float(h.hp) - float(hh[s]["hp"])
@@ -1679,6 +1851,9 @@ def run_teacher_forced(
     for s in range(D2_MAX_HEROES):
         m = slots_a == s
         n_h = int(m.sum())
+        dom_cause, dom_share = _dominant_cause_info(
+            slot_cause_count[s], slot_cause_err[s]
+        )
         per_hero.append({
             "slot": s,
             "hero_id": trace.hero_ids[s],
@@ -1691,9 +1866,18 @@ def run_teacher_forced(
             "dmp": summarize(arr["dmp"][m]) if n_h else summarize(np.array([])),
             "dgold": summarize(arr["dgold"][m]) if n_h else summarize(np.array([])),
             "dxp": summarize(arr["dxp"][m]) if n_h else summarize(np.array([])),
+            "dcs": summarize(arr["dcs"][m]) if n_h else summarize(np.array([])),
             "moving_n": int((m & (gt_step_a > 0.5)).sum()),
             "stationary_n": int((m & (gt_step_a <= 0.5)).sum()),
             "order_change_n": int((m & has_order_a).sum()),
+            "dominant_cause": dom_cause,
+            "dominant_cause_share_pct": _round(dom_share, 2),
+            "cause_counts": {str(k): int(v) for k, v in slot_cause_count[s].items()},
+            "cause_total_du_u": {
+                str(k): _round(v, 2) for k, v in sorted(
+                    slot_cause_err[s].items(), key=lambda kv: -kv[1]
+                )
+            },
         })
 
     causes_out: List[Dict[str, Any]] = []
@@ -1737,6 +1921,37 @@ def run_teacher_forced(
         "regen_context": {
             "hero_ticks_gt_hp_up_sim_flat": int(hp_gt_up_sim_flat),
             "yaw_error_gt25deg_ticks": int(yaw_sim_max_events),
+        },
+        "cast_timing": {
+            **{k: int(v) for k, v in cast_totals.items() if k != "gt_cd_delay_sum_ticks"},
+            "gt_cd_delay_ticks_mean": _round(
+                cast_totals["gt_cd_delay_sum_ticks"] / max(1, cast_totals["gt_cd_started"]),
+                2,
+            ),
+            "match_pct": _round(
+                100.0 * (
+                    cast_totals["matched_both"] + cast_totals["matched_neither"]
+                ) / max(1, cast_totals["cast_orders"]),
+                2,
+            ),
+            "mismatch_examples": cast_mismatch_events,
+        },
+        "_raw": {
+            "idx": np.asarray(idxs, dtype=np.int32),
+            "slot": slots_a,
+            "du": arr["du"],
+            "dyaw": arr["dyaw"],
+            "dhp": arr["dhp"],
+            "dmp": arr["dmp"],
+            "dgold": arr["dgold"],
+            "dxp": arr["dxp"],
+            "dcs": arr["dcs"],
+            "gt_step": arr["gt_step"],
+            "sim_step": arr["sim_step"],
+            "has_order": has_order_a,
+            "cast_order_n": cast_order_n,
+            "cast_sim_n": cast_sim_n,
+            "cast_gt_n": cast_gt_n,
         },
     }
 
@@ -1862,15 +2077,21 @@ def run_open_loop_windows(
             int(round(v)) for v in np.linspace(start_min_idx, max_start, n_windows)
         ))
 
-    metric_keys = ["du", "dyaw", "dhp", "dmp", "dgold", "dxp"]
+    metric_keys = ["du", "dyaw", "dhp", "dmp", "dgold", "dxp", "dcs"]
     all_data: Dict[str, List[float]] = {k: [] for k in metric_keys}
     all_slots: List[int] = []
     all_win: List[int] = []
     all_k: List[int] = []
     all_tainted: List[bool] = []
+    all_has_order: List[bool] = []
+    all_gt_step: List[float] = []
     cause_acc: Dict[str, List[Any]] = defaultdict(lambda: [0, 0.0, None])
     subcause_acc: Dict[str, List[Any]] = defaultdict(lambda: [0, 0.0, None])
     desync_acc: Dict[str, List[Any]] = defaultdict(lambda: [0, 0.0, None])
+    slot_cause_count: List[Counter] = [Counter() for _ in range(D2_MAX_HEROES)]
+    slot_cause_err: List[Dict[str, float]] = [
+        defaultdict(float) for _ in range(D2_MAX_HEROES)
+    ]
     top_events_heap: List[Tuple[float, int, Dict[str, Any]]] = []
     top_hp_heap: List[Tuple[float, int, Dict[str, Any]]] = []
     desync_heap: List[Tuple[float, int, Dict[str, Any]]] = []
@@ -2026,6 +2247,7 @@ def run_open_loop_windows(
                 dmp = abs(float(h.mp) - float(nxt[s]["mp"]))
                 dgold = abs(float(h.gold) - float(nxt[s]["gold"]))
                 dxp = abs(float(h.xp) - float(nxt[s]["xp"]))
+                dcs = abs(float(h.cs) - float(nxt[s]["cs"]))
                 exp_step = float(hh[s]["move_speed"]) / D2_TICK_HZ
                 act = actions.get(s)
                 ot = action_ot.get(s)
@@ -2036,6 +2258,7 @@ def run_open_loop_windows(
                 win_rows["dmp"].append(dmp)
                 win_rows["dgold"].append(dgold)
                 win_rows["dxp"].append(dxp)
+                win_rows["dcs"].append(dcs)
                 win_slots.append(s)
                 win_tainted.append(not is_clean)
                 all_data["du"].append(du)
@@ -2044,10 +2267,13 @@ def run_open_loop_windows(
                 all_data["dmp"].append(dmp)
                 all_data["dgold"].append(dgold)
                 all_data["dxp"].append(dxp)
+                all_data["dcs"].append(dcs)
                 all_slots.append(s)
                 all_win.append(wi)
                 all_k.append(k)
                 all_tainted.append(not is_clean)
+                all_has_order.append(act is not None)
+                all_gt_step.append(gt_step)
                 if not is_clean:
                     tainted_hero_ticks_total += 1
                     continue
@@ -2098,6 +2324,8 @@ def run_open_loop_windows(
                     sacc[2] = event
                 _bounded_push(top_events_heap, step_err, event, 25, seq)
                 _bounded_push(top_hp_heap, dhp, event, 10, seq)
+                slot_cause_count[s][cause] += 1
+                slot_cause_err[s][cause] += step_err
                 gt_hp_inc = float(nxt[s]["hp"]) - float(hh[s]["hp"])
                 if gt_hp_inc > 0.0 and len(regen_examples) < 8 and k >= 5:
                     if gt_step <= 0.5 and du < 15.0 and dhp >= 1.0:
@@ -2133,11 +2361,15 @@ def run_open_loop_windows(
             "dmp": _masked_summary("dmp", clean_mask_w),
             "dgold": _masked_summary("dgold", clean_mask_w),
             "dxp": _masked_summary("dxp", clean_mask_w),
+            "dcs": _masked_summary("dcs", clean_mask_w),
             "du_raw": summarize(arr_w["du"]),
             "dpx_raw": summarize(arr_w["du"] / MAP_SCALE),
             "dyaw_raw": summarize(arr_w["dyaw"]),
             "dhp_raw": summarize(arr_w["dhp"]),
             "dmp_raw": summarize(arr_w["dmp"]),
+            "dgold_raw": summarize(arr_w["dgold"]),
+            "dxp_raw": summarize(arr_w["dxp"]),
+            "dcs_raw": summarize(arr_w["dcs"]),
         })
 
     elapsed = time.perf_counter() - t0
@@ -2157,7 +2389,7 @@ def run_open_loop_windows(
             "hero_ticks": int(mask.sum()),
             "du": sm("du"), "dpx": sm("du", MAP_SCALE), "dyaw": sm("dyaw"),
             "dhp": sm("dhp"), "dmp": sm("dmp"),
-            "dgold": sm("dgold"), "dxp": sm("dxp"),
+            "dgold": sm("dgold"), "dxp": sm("dxp"), "dcs": sm("dcs"),
         }
 
     aggregate_clean = _agg(clean_mask)
@@ -2180,6 +2412,9 @@ def run_open_loop_windows(
     for s in range(D2_MAX_HEROES):
         m = (slots_a == s) & clean_mask
         n_h = int(m.sum())
+        dom_cause, dom_share = _dominant_cause_info(
+            slot_cause_count[s], slot_cause_err[s]
+        )
         per_hero.append({
             "slot": s, "hero": trace.hero_names[s], "hero_id": trace.hero_ids[s],
             "n": n_h,
@@ -2188,6 +2423,17 @@ def run_open_loop_windows(
             "dyaw": summarize(arr_all["dyaw"][m]) if n_h else summarize(np.array([])),
             "dhp": summarize(arr_all["dhp"][m]) if n_h else summarize(np.array([])),
             "dmp": summarize(arr_all["dmp"][m]) if n_h else summarize(np.array([])),
+            "dgold": summarize(arr_all["dgold"][m]) if n_h else summarize(np.array([])),
+            "dxp": summarize(arr_all["dxp"][m]) if n_h else summarize(np.array([])),
+            "dcs": summarize(arr_all["dcs"][m]) if n_h else summarize(np.array([])),
+            "dominant_cause": dom_cause,
+            "dominant_cause_share_pct": _round(dom_share, 2),
+            "cause_counts": {str(k): int(v) for k, v in slot_cause_count[s].items()},
+            "cause_total_step_err_u": {
+                str(k): _round(v, 2) for k, v in sorted(
+                    slot_cause_err[s].items(), key=lambda kv: -kv[1]
+                )
+            },
         })
     causes_out = []
     total_step_err = max(1e-9, sum(v[1] for v in cause_acc.values()))
@@ -2246,7 +2492,439 @@ def run_open_loop_windows(
         "top_hp_events": _heap_sorted(top_hp_heap),
         "growth": growth_out,
         "regen_examples": regen_examples,
+        "_raw": {
+            "du": arr_all["du"],
+            "dyaw": arr_all["dyaw"],
+            "dhp": arr_all["dhp"],
+            "dmp": arr_all["dmp"],
+            "dgold": arr_all["dgold"],
+            "dxp": arr_all["dxp"],
+            "dcs": arr_all["dcs"],
+            "slot": slots_a,
+            "window": wins_a,
+            "k": ks_a,
+            "tainted": np.asarray(all_tainted, dtype=bool),
+            "has_order": np.asarray(all_has_order, dtype=bool),
+            "gt_step": np.asarray(all_gt_step, dtype=np.float64),
+        },
     }
+
+
+# ---------------------------------------------------------------------------
+# Combat-log & macro progression audit
+# ---------------------------------------------------------------------------
+
+def _combat_name(trace: D2RepTrace, idx: Any) -> str:
+    j = int(idx)
+    if 0 <= j < len(trace.strings):
+        return trace.strings[j]
+    return ""
+
+
+def _gt_resource_deltas(trace: D2RepTrace, i0: int, i1: int) -> Dict[str, float]:
+    """Ground-truth resource changes over trace tick indices [i0, i1)."""
+    if i1 <= i0 + 1:
+        i1 = min(trace.num_ticks, i0 + 2)
+    i1 = max(i0 + 1, min(i1, trace.num_ticks))
+    h0 = trace.heroes[i0]
+    h1 = trace.heroes[i1 - 1]
+    out: Dict[str, float] = {}
+    for key in ("hp", "mp", "gold", "xp", "cs"):
+        a = h0[key].astype(np.float64)
+        b = h1[key].astype(np.float64)
+        out[f"{key}_delta_sum"] = _round(float(np.sum(b - a)), 3)
+    # Positive per-tick CS gains (last hits over the window).
+    cs = trace.heroes[i0:i1]["cs"].astype(np.int64)
+    if cs.shape[0] > 1:
+        out["cs_gains"] = int(np.maximum(np.diff(cs, axis=0), 0).sum())
+    else:
+        out["cs_gains"] = 0
+    kills = trace.heroes[i0:i1]["kills"].astype(np.int64)
+    out["kills_delta_sum"] = int(kills[-1].sum() - kills[0].sum())
+    return out
+
+
+def compute_combat_macro_audit(
+    trace: D2RepTrace,
+    tf: Optional[Dict[str, Any]],
+    ol_short: Optional[Dict[str, Any]],
+    ol_long: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Parse .d2rep CombatLogRecord[] and cross-check macro progression.
+
+    Summarises combat-log damage/heal/kill/cast/item/gold/xp events, derives
+    creep kills and CS gains, and cross-checks fixed 10 s trace windows plus
+    open-loop rollout windows for ΔHP, ΔMP, Δgold, ΔXP, ΔCS and cast timing
+    between ground truth and the simulated engine.
+    """
+    cl = trace.combat_log
+    ticks = trace.ticks["tick"].astype(np.int64)
+    n = trace.num_ticks
+    if cl.size:
+        cl_tick = cl["tick"].astype(np.int64)
+        cl_type = cl["cl_type"].astype(np.int32)
+        cl_val = cl["value"].astype(np.int64)
+        cl_as = cl["attacker_slot"].astype(np.int32)
+        cl_ts = cl["target_slot"].astype(np.int32)
+        cl_dt = cl["damage_type"].astype(np.int32)
+        atk_names = [_combat_name(trace, v) for v in cl["attacker_name_id"].tolist()]
+        tgt_names = [_combat_name(trace, v) for v in cl["target_name_id"].tolist()]
+        infl_names = [_combat_name(trace, v) for v in cl["inflictor_name_id"].tolist()]
+        tgt_is_creep = np.asarray(["creep" in s for s in tgt_names], dtype=bool)
+    else:
+        cl_tick = np.zeros(0, dtype=np.int64)
+        cl_type = np.zeros(0, dtype=np.int32)
+        cl_val = np.zeros(0, dtype=np.int64)
+        cl_as = np.zeros(0, dtype=np.int32)
+        cl_ts = np.zeros(0, dtype=np.int32)
+        cl_dt = np.zeros(0, dtype=np.int32)
+        atk_names = []
+        tgt_names = []
+        infl_names = []
+        tgt_is_creep = np.zeros(0, dtype=bool)
+
+    def _slot_hist(mask: np.ndarray, slots: np.ndarray,
+                   values: Optional[np.ndarray] = None) -> Dict[str, Dict[str, float]]:
+        out: Dict[str, Dict[str, float]] = {}
+        for s in range(D2_MAX_HEROES):
+            m = mask & (slots == s)
+            if not m.any():
+                continue
+            rec: Dict[str, float] = {"count": int(m.sum())}
+            if values is not None:
+                rec["total"] = float(values[m].sum())
+            out[str(s)] = rec
+        return out
+
+    cl_type_counts = {
+        CL_TYPE_NAMES.get(t, f"TYPE_{t}"): int((cl_type == t).sum())
+        for t in range(10)
+    }
+    dmg_m = cl_type == 1
+    heal_m = cl_type == 2
+    death_m = cl_type == 5
+    ability_m = cl_type == 6
+    item_m = cl_type == 7
+    gold_m = cl_type == 8
+    xp_m = cl_type == 9
+
+    hero_death_m = death_m & (cl_ts >= 0)
+    hero_kill_m = hero_death_m & (cl_as >= 0)
+    creep_death_m = death_m & tgt_is_creep
+    hero_creep_kill_m = creep_death_m & (cl_as >= 0)
+
+    ability_by_slot = _slot_hist(ability_m & (cl_as >= 0), cl_as)
+    item_by_slot = _slot_hist(item_m & (cl_as >= 0), cl_as)
+    dmg_by_attacker = _slot_hist(dmg_m & (cl_as >= 0), cl_as, cl_val)
+    dmg_by_target = _slot_hist(dmg_m & (cl_ts >= 0), cl_ts, cl_val)
+    gold_by_slot = _slot_hist(gold_m & (cl_ts >= 0), cl_ts, cl_val)
+    xp_by_slot = _slot_hist(xp_m & (cl_ts >= 0), cl_ts, cl_val)
+    creep_kills_by_slot = _slot_hist(hero_creep_kill_m, cl_as)
+
+    dmg_types: Dict[str, Dict[str, float]] = {}
+    for dtv in sorted(set(cl_dt[dmg_m].tolist())):
+        m = dmg_m & (cl_dt == dtv)
+        dmg_types[str(int(dtv))] = {
+            "events": int(m.sum()), "total": float(cl_val[m].sum()),
+        }
+    ability_names = Counter(
+        infl_names[i] for i in np.flatnonzero(ability_m & (cl_as >= 0)).tolist()
+        if infl_names[i]
+    )
+    item_names = Counter(
+        infl_names[i] for i in np.flatnonzero(item_m & (cl_as >= 0)).tolist()
+        if infl_names[i]
+    )
+    heal_vals = cl_val[heal_m]
+    kill_events = []
+    for i in np.flatnonzero(hero_death_m).tolist():
+        if len(kill_events) >= 60:
+            break
+        kill_events.append({
+            "tick": int(cl_tick[i]),
+            "attacker_slot": int(cl_as[i]),
+            "target_slot": int(cl_ts[i]),
+            "attacker": atk_names[i],
+            "target": tgt_names[i],
+            "inflictor": infl_names[i],
+            "value": int(cl_val[i]),
+        })
+
+    cs_diff = np.diff(trace.heroes["cs"].astype(np.int64), axis=0)
+    trace_cs_gains_by_slot = {
+        str(s): int(np.maximum(cs_diff[:, s], 0).sum()) for s in range(D2_MAX_HEROES)
+    }
+    trace_kills_by_slot = {
+        str(s): int(trace.heroes[-1, s]["kills"]) - int(trace.heroes[0, s]["kills"])
+        for s in range(D2_MAX_HEROES)
+    }
+    trace_deaths_by_slot = {
+        str(s): int(trace.heroes[-1, s]["deaths"]) - int(trace.heroes[0, s]["deaths"])
+        for s in range(D2_MAX_HEROES)
+    }
+
+    def _combat_counts(lo: int, hi: int) -> Dict[str, int]:
+        m = (cl_tick >= lo) & (cl_tick < hi) if cl.size else np.zeros(0, dtype=bool)
+        return {
+            "damage_events": int((m & dmg_m).sum()),
+            "damage_total": int(cl_val[m & dmg_m].sum()) if cl.size else 0,
+            "heal_events": int((m & heal_m).sum()),
+            "hero_deaths": int((m & hero_death_m).sum()),
+            "hero_kills": int((m & hero_kill_m).sum()),
+            "creep_deaths": int((m & creep_death_m).sum()),
+            "hero_creep_kills": int((m & hero_creep_kill_m).sum()),
+            "ability_casts": int((m & ability_m & (cl_as >= 0)).sum()),
+            "item_uses": int((m & item_m & (cl_as >= 0)).sum()),
+            "gold_events": int((m & gold_m).sum()),
+            "xp_events": int((m & xp_m).sum()),
+        }
+
+    summary = {
+        "cl_type_counts": cl_type_counts,
+        "damage": {
+            "events": int(dmg_m.sum()),
+            "total": int(cl_val[dmg_m].sum()),
+            "mean": _round(float(cl_val[dmg_m].mean()) if dmg_m.any() else 0.0, 3),
+            "max": int(cl_val[dmg_m].max()) if dmg_m.any() else 0,
+            "by_attacker_slot": dmg_by_attacker,
+            "by_target_slot": dmg_by_target,
+            "damage_types": dmg_types,
+        },
+        "heal": {
+            "events": int(heal_m.sum()),
+            "total": int(heal_vals.sum()) if heal_vals.size else 0,
+        },
+        "kills": {
+            "hero_deaths": int(hero_death_m.sum()),
+            "hero_kills_by_hero": int(hero_kill_m.sum()),
+            "creep_deaths": int(creep_death_m.sum()),
+            "hero_creep_kills": int(hero_creep_kill_m.sum()),
+            "creep_kills_by_slot": creep_kills_by_slot,
+            "trace_cs_gains_by_slot": trace_cs_gains_by_slot,
+            "trace_kills_by_slot": trace_kills_by_slot,
+            "trace_deaths_by_slot": trace_deaths_by_slot,
+            "events_sample": kill_events,
+        },
+        "casts": {
+            "ability_events": int((ability_m & (cl_as >= 0)).sum()),
+            "item_events": int((item_m & (cl_as >= 0)).sum()),
+            "ability_by_slot": ability_by_slot,
+            "item_by_slot": item_by_slot,
+            "top_abilities": [
+                {"name": k, "count": int(v)} for k, v in ability_names.most_common(12)
+            ],
+            "top_items": [
+                {"name": k, "count": int(v)} for k, v in item_names.most_common(12)
+            ],
+        },
+        "gold": {
+            "events": int(gold_m.sum()),
+            "total": int(cl_val[gold_m].sum()),
+            "by_slot": gold_by_slot,
+        },
+        "xp": {
+            "events": int(xp_m.sum()),
+            "total": int(cl_val[xp_m].sum()),
+            "by_slot": xp_by_slot,
+        },
+    }
+
+    raw = tf.get("_raw") if isinstance(tf, dict) else None
+    cast_timing = tf.get("cast_timing") if isinstance(tf, dict) else None
+
+    # Fixed 300-tick (10 s) macro progression bins with GT vs TF residuals.
+    macro_windows: List[Dict[str, Any]] = []
+    bin_ticks = 300
+    for i0 in range(0, n, bin_ticks):
+        i1 = min(n, i0 + bin_ticks)
+        if i1 <= i0:
+            continue
+        tick_lo = int(ticks[i0])
+        tick_hi = int(ticks[i1 - 1]) + 1
+        counts = _combat_counts(tick_lo, tick_hi)
+        gt_res = _gt_resource_deltas(trace, i0, i1)
+        blk: Dict[str, Any] = {
+            "idx_start": int(i0),
+            "idx_end": int(i1 - 1),
+            "tick_start": tick_lo,
+            "tick_end": int(ticks[i1 - 1]),
+            "t0_sec": _round(float(trace.ticks["game_time_sec"][i0]), 3),
+            "t1_sec": _round(float(trace.ticks["game_time_sec"][i1 - 1]), 3),
+            "combat": counts,
+            "gt_resource_delta": gt_res,
+        }
+        if raw is not None:
+            idxa = raw["idx"]
+            m = (idxa >= i0) & (idxa < i1)
+            n_t = int(m.sum())
+            blk["tf_hero_ticks"] = n_t
+            for key in ("du", "dyaw", "dhp", "dmp", "dgold", "dxp", "dcs"):
+                blk[f"tf_{key}"] = (
+                    summarize(raw[key][m]) if n_t else summarize(np.array([]))
+                )
+            blk["tf_dpx"] = (
+                summarize(raw["du"][m] / MAP_SCALE) if n_t else summarize(np.array([]))
+            )
+            c0 = int(raw["cast_order_n"][i0:i1].sum())
+            cs = int(raw["cast_sim_n"][i0:i1].sum())
+            cg = int(raw["cast_gt_n"][i0:i1].sum())
+            blk["cast_timing"] = {
+                "cast_orders": c0, "sim_accepted": cs, "gt_cd_started": cg,
+            }
+        macro_windows.append(blk)
+
+    # Open-loop per-window cross-check.
+    ol_crosscheck: List[Dict[str, Any]] = []
+    for series_name, ol in (("short", ol_short), ("long", ol_long)):
+        if ol is None:
+            continue
+        for w in ol["windows"]:
+            i0 = int(w["start_idx"])
+            i1 = min(n, i0 + int(w["ticks"]) + 1)
+            tick_lo = int(ticks[i0])
+            tick_hi = int(ticks[min(n - 1, i1 - 1)]) + 1
+            counts = _combat_counts(tick_lo, tick_hi)
+            gt_res = _gt_resource_deltas(trace, i0, i1)
+            entry: Dict[str, Any] = {
+                "series": series_name,
+                "window": int(w["window"]),
+                "start_idx": i0,
+                "start_tick": int(w["start_tick"]),
+                "end_tick": int(w["end_tick"]),
+                "t0_sec": w["start_game_time_sec"],
+                "ticks": int(w["ticks"]),
+                "combat": counts,
+                "gt_resource_delta": gt_res,
+                "residual": {
+                    "dpx": w["dpx"], "dhp": w["dhp"], "dmp": w["dmp"],
+                    "dgold": w["dgold"], "dxp": w["dxp"], "dcs": w["dcs"],
+                },
+            }
+            if raw is not None:
+                idxa = raw["idx"]
+                m = (idxa >= i0) & (idxa < i1)
+                entry["cast_timing"] = {
+                    "cast_orders": int(raw["cast_order_n"][i0:i1].sum()),
+                    "sim_accepted": int(raw["cast_sim_n"][i0:i1].sum()),
+                    "gt_cd_started": int(raw["cast_gt_n"][i0:i1].sum()),
+                }
+            ol_crosscheck.append(entry)
+
+    return {
+        "combat_log_summary": summary,
+        "macro_windows": macro_windows,
+        "open_loop_windows": ol_crosscheck,
+        "cast_timing": cast_timing,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Multi-trace pooling & per-hero breakdown helpers
+# ---------------------------------------------------------------------------
+
+def _strip_raw(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {k: _strip_raw(v) for k, v in obj.items() if not str(k).startswith("_raw")}
+    if isinstance(obj, list):
+        return [_strip_raw(v) for v in obj]
+    return obj
+
+
+def build_per_hero_breakdown(
+    tf: Optional[Dict[str, Any]],
+    ol_short: Optional[Dict[str, Any]],
+    ol_long: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    if tf is not None:
+        out["teacher_forced"] = [
+            _per_hero_breakdown_entry(ph, "du_u") for ph in tf["per_hero"]
+        ]
+    if ol_short is not None:
+        out["open_loop_short"] = [
+            _per_hero_breakdown_entry(ph, "step_err_u") for ph in ol_short["per_hero"]
+        ]
+    if ol_long is not None:
+        out["open_loop_long"] = [
+            _per_hero_breakdown_entry(ph, "step_err_u") for ph in ol_long["per_hero"]
+        ]
+    return out
+
+
+def pool_teacher_forced(results: Sequence[Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    raws = [r["_raw"] for r in results if r is not None and "_raw" in r]
+    if not raws:
+        return None
+    cat = {k: np.concatenate([r[k] for r in raws]) for k in (
+        "idx", "slot", "du", "dyaw", "dhp", "dmp", "dgold", "dxp", "dcs",
+        "gt_step", "sim_step", "has_order",
+    )}
+    slots_a = cat["slot"]
+    gt_step_a = cat["gt_step"]
+    has_order_a = cat["has_order"]
+    masks = {
+        "all": np.ones(len(slots_a), dtype=bool),
+        "moving": gt_step_a > 0.5,
+        "stationary": gt_step_a <= 0.5,
+        "order_change": has_order_a,
+    }
+    buckets: Dict[str, Any] = {}
+    for bname, m in masks.items():
+        n_b = int(m.sum())
+        blk: Dict[str, Any] = {"n": n_b}
+        for key in ("du", "dyaw", "dhp", "dmp", "dgold", "dxp", "dcs"):
+            blk[key] = summarize(cat[key][m]) if n_b else summarize(np.array([]))
+        blk["dpx"] = (
+            summarize(cat["du"][m] / MAP_SCALE) if n_b else summarize(np.array([]))
+        )
+        if n_b:
+            dpx_vals = cat["du"][m] / MAP_SCALE
+            blk["subpixel_pct_lt_0_25"] = float((dpx_vals < 0.25).mean() * 100.0)
+            blk["subpixel_pct_lt_0_5"] = float((dpx_vals < 0.5).mean() * 100.0)
+            blk["subpixel_pct_lt_1_0"] = float((dpx_vals < 1.0).mean() * 100.0)
+            blk["subpixel_pct_gt_1_0"] = float((dpx_vals > 1.0).mean() * 100.0)
+        buckets[bname] = blk
+    return {
+        "n_traces": len(raws),
+        "eligible_hero_ticks": int(len(slots_a)),
+        "buckets": buckets,
+    }
+
+
+def pool_open_loop(results: Sequence[Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    raws = [r["_raw"] for r in results if r is not None and "_raw" in r]
+    if not raws:
+        return None
+    cat = {k: np.concatenate([r[k] for r in raws]) for k in (
+        "du", "dyaw", "dhp", "dmp", "dgold", "dxp", "dcs",
+    )}
+    tainted = np.concatenate([r["tainted"] for r in raws])
+    clean_mask = ~tainted
+
+    def _agg(mask: np.ndarray) -> Dict[str, Any]:
+        def sm(key: str, scale: float = 1.0) -> Dict[str, Any]:
+            if int(mask.sum()) == 0:
+                return summarize(np.array([]))
+            return summarize(cat[key][mask] / scale)
+        return {
+            "hero_ticks": int(mask.sum()),
+            "du": sm("du"), "dpx": sm("du", MAP_SCALE), "dyaw": sm("dyaw"),
+            "dhp": sm("dhp"), "dmp": sm("dmp"),
+            "dgold": sm("dgold"), "dxp": sm("dxp"), "dcs": sm("dcs"),
+        }
+
+    clean = _agg(clean_mask)
+    clean.update({
+        "n_traces": len(raws),
+        "tainted_hero_ticks": int((~clean_mask).sum()),
+        "desync_events": int(sum(
+            (r.get("aggregate") or {}).get("desync_events", 0)
+            for r in results if r is not None
+        )),
+    })
+    raw = _agg(np.ones(len(tainted), dtype=bool))
+    raw["n_traces"] = len(raws)
+    return {"n_traces": len(raws), "aggregate": clean, "aggregate_raw": raw}
 
 
 # ---------------------------------------------------------------------------
@@ -2671,6 +3349,7 @@ def build_report(
     speed_audit: Dict[str, Any],
     ghost: Optional[Dict[str, Any]],
     gates: List[Dict[str, Any]],
+    combat_audit: Optional[Dict[str, Any]] = None,
 ) -> str:
     L: List[str] = []
     scale = float(map_meta.get("scale", MAP_SCALE))
@@ -2811,23 +3490,31 @@ def build_report(
             rows,
         ))
         L.append("")
-        L.append("### 2.3 Per-hero teacher-forced residuals")
+        L.append("### 2.3 Per-Hero Parity Breakdown — teacher-forced (all 10 slots)")
         L.append("")
         rows = []
         for ph in tf["per_hero"]:
+            dom = ph.get("dominant_cause") or "n/a"
+            if ph.get("dominant_cause_share_pct") is not None:
+                dom = f"{dom} ({_fmt(ph['dominant_cause_share_pct'], 1)}%)"
             rows.append([
                 ph["slot"], ph["hero"], f"{ph['n']:,}",
-                _fmt(ph["dpx"]["median"], 4), _fmt(ph["dpx"]["p95"], 4), _fmt(ph["dpx"]["p99"], 4),
-                _fmt(ph["du"]["median"], 3), _fmt(ph["du"]["p95"], 3), _fmt(ph["du"]["max"], 3),
+                _fmt(ph["dpx"]["median"], 4), _fmt(ph["dpx"]["p95"], 4),
+                _fmt(ph["dpx"]["max"], 4),
                 _fmt(ph["dyaw"]["median"], 2), _fmt(ph["dyaw"]["p95"], 2),
-                _fmt(ph["dhp"]["p95"], 2), _fmt(ph["dmp"]["p95"], 2),
+                _fmt(ph["dyaw"]["max"], 2),
+                _fmt(ph["dhp"]["median"], 2), _fmt(ph["dhp"]["p95"], 2),
+                _fmt(ph["dhp"]["max"], 2),
+                _fmt(ph["dmp"]["p95"], 2),
                 _fmt(ph["dgold"]["max"], 2), _fmt(ph["dxp"]["max"], 2),
+                dom,
             ])
         L.extend(_table(
-            ["Slot", "Hero", "Hero-ticks", "Δpx med", "p95", "p99",
-             "Δpos_u med", "p95", "max", "Δyaw° med", "p95",
-             "ΔHP p95", "ΔMP p95", "ΔGold max", "ΔXP max"],
-            ["---:", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"],
+            ["Slot", "Hero", "Hero-ticks", "Δpx med", "p95", "max",
+             "Δyaw° med", "p95", "max", "ΔHP med", "p95", "max",
+             "ΔMP p95", "ΔGold max", "ΔXP max", "Dominant cause"],
+            ["---:", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:",
+             "---:", "---:", "---:", "---:", "---:", "---:", "---"],
             rows,
         ))
         L.append("")
@@ -2897,20 +3584,32 @@ def build_report(
                  f"max {_fmt(raw['dpx']['max'], 3)}; ΔHP p95 {_fmt(raw['dhp']['p95'], 2)}; "
                  f"ΔMP p95 {_fmt(raw['dmp']['p95'], 2)}.")
         L.append("")
-        # Per-hero aggregate table
+        # Per-hero aggregate table (all 10 hero slots).
+        L.append(f"#### Per-Hero Parity Breakdown — open-loop {ol['window_len_ticks']} ticks (all 10 slots)")
+        L.append("")
         rows = []
         for ph in ol["per_hero"]:
+            dom = ph.get("dominant_cause") or "n/a"
+            if ph.get("dominant_cause_share_pct") is not None:
+                dom = f"{dom} ({_fmt(ph['dominant_cause_share_pct'], 1)}%)"
             rows.append([
                 ph["slot"], ph["hero"], f"{ph['n']:,}",
                 _fmt(ph["dpx"]["median"], 3), _fmt(ph["dpx"]["p95"], 3),
-                _fmt(ph["du"]["median"], 2), _fmt(ph["du"]["p95"], 2),
+                _fmt(ph["dpx"]["max"], 3),
                 _fmt(ph["dyaw"]["median"], 2), _fmt(ph["dyaw"]["p95"], 2),
-                _fmt(ph["dhp"]["p95"], 2), _fmt(ph["dmp"]["p95"], 2),
+                _fmt(ph["dyaw"]["max"], 2),
+                _fmt(ph["dhp"]["median"], 2), _fmt(ph["dhp"]["p95"], 2),
+                _fmt(ph["dhp"]["max"], 2),
+                _fmt(ph["dmp"]["p95"], 2),
+                _fmt(ph["du"]["p95"], 2),
+                dom,
             ])
         L.extend(_table(
-            ["Slot", "Hero", "Clean hero-ticks", "Δpx med", "p95",
-             "Δpos_u med", "p95", "Δyaw° med", "p95", "ΔHP p95", "ΔMP p95"],
-            ["---:", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"],
+            ["Slot", "Hero", "Clean hero-ticks", "Δpx med", "p95", "max",
+             "Δyaw° med", "p95", "max", "ΔHP med", "p95", "max",
+             "ΔMP p95", "Δpos_u p95", "Dominant cause"],
+            ["---:", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:",
+             "---:", "---:", "---:", "---:", "---:", "---"],
             rows,
         ))
         L.append("")
@@ -3162,8 +3861,142 @@ def build_report(
                 for e in tf["top_hp_events"][:4]
             ) + ".")
             L.append("")
+    # ---- Combat-log & macro progression audit ---------------------------
+    if combat_audit is not None:
+        L.append("## 6. Combat-Log & Macro Progression Audit")
+        L.append("")
+        csum = combat_audit["combat_log_summary"]
+        cc = csum["cl_type_counts"]
+        L.append("- **CombatLogRecord[] by type:** " + ", ".join(
+            f"`{k}`={v:,}" for k, v in cc.items() if v
+        ) + ".")
+        dmg = csum["damage"]
+        kills = csum["kills"]
+        casts = csum["casts"]
+        L.append(f"- **Damage:** {dmg['events']:,} events, total {dmg['total']:,} "
+                 f"(mean {_fmt(dmg.get('mean'), 2)}, max {dmg['max']}); damage types "
+                 + ", ".join(f"type {k}={v['events']:,}" for k, v in dmg["damage_types"].items())
+                 + ". Heal events: " + f"{csum['heal']['events']:,} (total {csum['heal']['total']:,}).")
+        L.append(f"- **Kills & creep kills:** {kills['hero_deaths']:,} hero deaths "
+                 f"({kills['hero_kills_by_hero']:,} credited to heroes), "
+                 f"{kills['creep_deaths']:,} creep deaths ({kills['hero_creep_kills']:,} last-hit/deny by heroes); "
+                 f"trace CS gains by hero: "
+                 + ", ".join(f"{s}:{v}" for s, v in kills["trace_cs_gains_by_slot"].items())
+                 + "; trace kills by hero: "
+                 + ", ".join(f"{s}:{v}" for s, v in kills["trace_kills_by_slot"].items()) + ".")
+        L.append(f"- **Casts & items:** {casts['ability_events']:,} hero ability events, "
+                 f"{casts['item_events']:,} hero item events; top abilities: "
+                 + ", ".join(f"`{a['name']}`×{a['count']}" for a in casts["top_abilities"][:6])
+                 + "; top items: "
+                 + ", ".join(f"`{a['name']}`×{a['count']}" for a in casts["top_items"][:6]) + ".")
+        L.append(f"- **Gold/XP:** {csum['gold']['events']:,} gold events (total {csum['gold']['total']:,}), "
+                 f"{csum['xp']['events']:,} XP events (total {csum['xp']['total']:,}).")
+        ct = combat_audit.get("cast_timing")
+        if ct:
+            L.append(f"- **Cast timing cross-check (teacher-forced):** "
+                     f"{ct['cast_orders']:,} mapped CAST_* orders, engine accepted "
+                     f"{ct['sim_accepted']:,}, ground-truth cooldown started "
+                     f"{ct['gt_cd_started']:,}; matched {ct['matched_both']:,} both / "
+                     f"{ct['matched_neither']:,} neither, mismatch {ct['mismatch']:,} "
+                     f"({_fmt(ct.get('match_pct'), 1)}% timing match).")
+        L.append("")
+        L.append("### 6.1 Per-window macro progression & residual cross-check (300-tick / 10 s bins)")
+        L.append("")
+        rows = []
+        for w in combat_audit["macro_windows"]:
+            c = w["combat"]
+            g = w["gt_resource_delta"]
+            tf_dpx = w.get("tf_dpx")
+            tf_dhp = w.get("tf_dhp")
+            tf_dmp = w.get("tf_dmp")
+            tf_dgold = w.get("tf_dgold")
+            tf_dxp = w.get("tf_dxp")
+            tf_dcs = w.get("tf_dcs")
+            cst = w.get("cast_timing") or {}
+            rows.append([
+                f"{_fmt(w['t0_sec'], 1)}–{_fmt(w['t1_sec'], 1)}",
+                f"{c['damage_events']:,}", f"{c['damage_total']:,}",
+                f"{c['hero_deaths']:,}", f"{c['hero_creep_kills']:,}",
+                f"{c['ability_casts']:,}", f"{c['item_uses']:,}",
+                f"{g['hp_delta_sum']:+.0f}", f"{g['mp_delta_sum']:+.0f}",
+                f"{g['gold_delta_sum']:+.0f}", f"{g['xp_delta_sum']:+.0f}",
+                f"{g['cs_gains']:,}",
+                _fmt(tf_dpx["median"] if tf_dpx else None, 3),
+                _fmt(tf_dpx["p95"] if tf_dpx else None, 3),
+                _fmt(tf_dhp["p95"] if tf_dhp else None, 2),
+                _fmt(tf_dmp["p95"] if tf_dmp else None, 2),
+                _fmt(tf_dgold["p95"] if tf_dgold else None, 2),
+                _fmt(tf_dxp["p95"] if tf_dxp else None, 2),
+                _fmt(tf_dcs["p95"] if tf_dcs else None, 2),
+                (f"{cst.get('cast_orders', 0)}/{cst.get('sim_accepted', 0)}/"
+                 f"{cst.get('gt_cd_started', 0)}" if cst else "n/a"),
+            ])
+        L.extend(_table(
+            ["Window (s)", "Dmg ev", "Dmg total", "Hero deaths", "Hero creep kills",
+             "Casts", "Items", "GT ΔHP", "GT ΔMP", "GT Δgold", "GT ΔXP", "GT CS gains",
+             "TF Δpx med", "TF Δpx p95", "TF ΔHP p95", "TF ΔMP p95",
+             "TF Δgold p95", "TF ΔXP p95", "TF ΔCS p95", "Cast ord/sim/gt"],
+            ["---"] + ["---:"] * 19,
+            rows,
+        ))
+        L.append("")
+        L.append("`Cast ord/sim/gt` = trace CAST_* orders / engine accepted casts / "
+                 "ground-truth ability cooldown starts in the bin.")
+        L.append("")
+        ol_cc = combat_audit.get("open_loop_windows") or []
+        if ol_cc:
+            L.append("### 6.2 Open-loop rollout windows — combat-log & resource cross-check")
+            L.append("")
+            rows = []
+            for w in ol_cc:
+                c = w["combat"]
+                g = w["gt_resource_delta"]
+                r = w["residual"]
+                cst = w.get("cast_timing") or {}
+                rows.append([
+                    w["series"], w["window"], _fmt(w["t0_sec"], 1),
+                    f"{w['ticks']}", f"{c['damage_events']:,}", f"{c['hero_deaths']:,}",
+                    f"{c['hero_creep_kills']:,}", f"{c['ability_casts']:,}",
+                    f"{g['gold_delta_sum']:+.0f}", f"{g['cs_gains']:,}",
+                    _fmt(r["dpx"]["median"], 3), _fmt(r["dpx"]["p95"], 3),
+                    _fmt(r["dhp"]["p95"], 2), _fmt(r["dmp"]["p95"], 2),
+                    _fmt(r["dgold"]["p95"], 2), _fmt(r["dxp"]["p95"], 2),
+                    _fmt(r["dcs"]["p95"], 2),
+                    (f"{cst.get('cast_orders', 0)}/{cst.get('sim_accepted', 0)}"
+                     if cst else "n/a"),
+                ])
+            L.extend(_table(
+                ["Series", "#", "t0 (s)", "Ticks", "Dmg ev", "Hero deaths",
+                 "Creep kills", "Casts", "GT Δgold", "GT CS gains",
+                 "Δpx med", "Δpx p95", "ΔHP p95", "ΔMP p95",
+                 "Δgold p95", "ΔXP p95", "ΔCS p95", "Cast ord/sim"],
+                ["---", "---:", "---:", "---:", "---:", "---:", "---:", "---:",
+                 "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:",
+                 "---:", "---:"],
+                rows,
+            ))
+            L.append("")
+        if ct and ct.get("mismatch_examples"):
+            L.append("#### Cast-timing mismatch examples")
+            L.append("")
+            rows = []
+            for e in ct["mismatch_examples"][:10]:
+                rows.append([
+                    e["tick"], _fmt(e["game_time_sec"], 1), e["hero"],
+                    e["ability_cmd"], "yes" if e["sim_accepted"] else "no",
+                    "yes" if e["gt_cd_started"] else "no",
+                    _fmt(e.get("sim_cd"), 2), _fmt(e.get("gt_cd"), 2),
+                ])
+            L.extend(_table(
+                ["Tick", "t (s)", "Hero", "Cmd", "Sim accepted", "GT cd started",
+                 "Sim cd", "GT cd"],
+                ["---:", "---:", "---", "---", "---", "---", "---:", "---:"],
+                rows,
+            ))
+            L.append("")
+
     # ---- Movement speed audit -------------------------------------------
-    L.append("## 6. Movement-Speed Calibration Audit (real Δpos/tick vs ms/30)")
+    L.append("## 7. Movement-Speed Calibration Audit (real Δpos/tick vs ms/30)")
     L.append("")
     L.append("Ground-truth moving ticks = alive in both ticks, `0.5 u < Δpos/tick ≤ 50 u` "
              "(teleports/blink smear excluded). `ms` is the trace `m_iMoveSpeed` field; `ms/30` is the engine's "
@@ -3226,7 +4059,7 @@ def build_report(
 
     # ---- Ghost export ----------------------------------------------------
     if ghost is not None:
-        L.append("## 7. Ghost-Overlay Export")
+        L.append("## 8. Ghost-Overlay Export")
         L.append("")
         rel = ghost["path"]
         if Path(rel).is_relative_to(REPO_ROOT):
@@ -3248,7 +4081,7 @@ def build_report(
         L.append("")
 
     # ---- Gates -----------------------------------------------------------
-    L.append("## 8. Parity Gate Status (`--strict`)")
+    L.append("## 9. Parity Gate Status (`--strict`)")
     L.append("")
     rows = []
     failures = 0
@@ -3271,7 +4104,7 @@ def build_report(
     L.append("")
 
     # ---- Findings --------------------------------------------------------
-    L.append("## 9. Prioritized Calibration Findings")
+    L.append("## 10. Prioritized Calibration Findings")
     L.append("")
     tf_all = tf["buckets"]["all"] if tf else None
     ol3 = ol_short["aggregate"] if ol_short else None
@@ -3319,7 +4152,7 @@ def build_report(
                 if tf else "n/a")
              + " Calibrate with GridNav A\\* waypoint following + hull radius (24u hero) and creep-block.")
     L.append("3. **Move-speed modifiers absent from synced state.** Real displacement shows `×1.25`-like pre-game/"
-             "haste segments and flat `+45 u/s` boots steps not present in trace `m_iMoveSpeed` (see §6); ability "
+             "haste segments and flat `+45 u/s` boots steps not present in trace `m_iMoveSpeed` (see §7); ability "
              "leaps (Techies Blast Off! tick 32861–32879 at 44 u/tick = 1320 u/s, Warlock 15 u/tick) are unmodeled. "
              f"Clean open-loop `speed_scale_mismatch`: {int(speed_stats[0]):,} hero-ticks, "
              f"{speed_stats[1]:.0f} u summed step error. Calibrate: copy effective move speed (base + flat "
@@ -3371,6 +4204,224 @@ def build_report(
     return "\n".join(L) + "\n"
 
 
+def _per_hero_breakdown_rows(entries: Optional[Sequence[Dict[str, Any]]]) -> List[List[Any]]:
+    rows: List[List[Any]] = []
+    if not entries:
+        return rows
+    for ph in entries:
+        dpx = ph.get("dpx") or {}
+        dyaw = ph.get("dyaw") or {}
+        dhp = ph.get("dhp") or {}
+        dom = ph.get("dominant_cause") or "n/a"
+        if ph.get("dominant_cause_share_pct") is not None:
+            dom = f"{dom} ({_fmt(ph['dominant_cause_share_pct'], 1)}%)"
+        rows.append([
+            ph["slot"], ph["hero"], f"{ph['n']:,}",
+            _fmt(dpx.get("median"), 4), _fmt(dpx.get("p95"), 4), _fmt(dpx.get("max"), 4),
+            _fmt(dyaw.get("median"), 2), _fmt(dyaw.get("p95"), 2), _fmt(dyaw.get("max"), 2),
+            _fmt(dhp.get("median"), 2), _fmt(dhp.get("p95"), 2), _fmt(dhp.get("max"), 2),
+            dom,
+        ])
+    return rows
+
+
+def build_multi_report(
+    *,
+    summary_rows: List[Dict[str, Any]],
+    aggregate: Dict[str, Any],
+    trace_entries: List[Dict[str, Any]],
+    map_meta: Dict[str, Any],
+) -> str:
+    L: List[str] = []
+    scale = float(map_meta.get("scale", MAP_SCALE))
+    L.append(f"# Multi-Trace 30 Hz Replay Parity Report — {len(trace_entries)} traces")
+    L.append("")
+    L.append("Generated by `python3 src/tools/verify_replay_parity.py --traces ...` for Patch 7.42. "
+             f"`Δpx = Δpos_u / {scale:.1f}`.")
+    L.append("")
+    L.append("## 1. Cross-Match Unified Summary")
+    L.append("")
+    rows = []
+    for r in summary_rows:
+        rows.append([
+            r["name"], r["match_id"],
+            f"{_fmt(r['first_sec'], 1)}..{_fmt(r['last_sec'], 1)}",
+            f"{r['num_ticks']:,}",
+            _fmt(r.get("tf_dpx_median"), 4), _fmt(r.get("tf_dpx_p95"), 4),
+            _fmt(r.get("tf_dyaw_median"), 2), _fmt(r.get("tf_dhp_p95"), 2),
+            _fmt(r.get("ol3_dpx_median"), 3), _fmt(r.get("ol3_dpx_p95"), 3),
+            _fmt(r.get("ol10_dpx_median"), 3), _fmt(r.get("ol10_dpx_p95"), 3),
+            f"{r['gates_pass']}/{r['gates_total']}",
+        ])
+    agg_tf = (aggregate or {}).get("teacher_forced")
+    agg_o3 = (aggregate or {}).get("open_loop_short")
+    agg_o10 = (aggregate or {}).get("open_loop_long")
+    if agg_tf:
+        b = agg_tf["buckets"]["all"]
+        rows.append([
+            "**pooled aggregate**", "-", "-",
+            f"-", f"**{_fmt(b['dpx']['median'], 4)}**", f"**{_fmt(b['dpx']['p95'], 4)}**",
+            f"**{_fmt(b['dyaw']['median'], 2)}**", f"**{_fmt(b['dhp']['p95'], 2)}**",
+            (f"**{_fmt(agg_o3['aggregate']['dpx']['median'], 3)}**" if agg_o3 else "n/a"),
+            (f"**{_fmt(agg_o3['aggregate']['dpx']['p95'], 3)}**" if agg_o3 else "n/a"),
+            (f"**{_fmt(agg_o10['aggregate']['dpx']['median'], 3)}**" if agg_o10 else "n/a"),
+            (f"**{_fmt(agg_o10['aggregate']['dpx']['p95'], 3)}**" if agg_o10 else "n/a"),
+            "-",
+        ])
+    L.extend(_table(
+        ["Trace", "Match", "Game time (s)", "Ticks",
+         "TF Δpx med", "TF Δpx p95", "TF Δyaw° med", "TF ΔHP p95",
+         "OL3 Δpx med", "OL3 p95", "OL10 Δpx med", "OL10 p95", "Gates"],
+        ["---", "---:", "---:", "---:", "---:", "---:", "---:", "---:",
+         "---:", "---:", "---:", "---:", "---:"],
+        rows,
+    ))
+    L.append("")
+    L.append("## 2. Pooled Aggregate (all traces)")
+    L.append("")
+    if agg_tf:
+        b = agg_tf["buckets"]["all"]
+        mv = agg_tf["buckets"]["moving"]
+        st = agg_tf["buckets"]["stationary"]
+        oc = agg_tf["buckets"]["order_change"]
+        L.append(f"- **Teacher-forced pooled** ({agg_tf['eligible_hero_ticks']:,} hero-ticks across "
+                 f"{agg_tf['n_traces']} traces): Δpx median **{_fmt(b['dpx']['median'], 4)}**, "
+                 f"mean {_fmt(b['dpx']['mean'], 4)}, p95 **{_fmt(b['dpx']['p95'], 4)}**, "
+                 f"p99 {_fmt(b['dpx']['p99'], 4)}, max {_fmt(b['dpx']['max'], 4)}; "
+                 f"moving Δpx median {_fmt(mv['dpx']['median'], 4)} / p95 {_fmt(mv['dpx']['p95'], 4)}; "
+                 f"stationary median {_fmt(st['dpx']['median'], 4)}; order-change median {_fmt(oc['dpx']['median'], 4)}; "
+                 f"Δyaw median {_fmt(b['dyaw']['median'], 2)}° / p95 {_fmt(b['dyaw']['p95'], 2)}°; "
+                 f"ΔHP p95 {_fmt(b['dhp']['p95'], 2)}; ΔMP p95 {_fmt(b['dmp']['p95'], 2)}; "
+                 f"Δgold p95 {_fmt(b['dgold']['p95'], 2)}; ΔXP p95 {_fmt(b['dxp']['p95'], 2)}; "
+                 f"ΔCS p95 {_fmt(b['dcs']['p95'], 2)}.")
+    if agg_o3:
+        a = agg_o3["aggregate"]
+        ar = agg_o3["aggregate_raw"]
+        L.append(f"- **Open-loop 3 s pooled (clean)** ({a['hero_ticks']:,} clean / {a.get('tainted_hero_ticks', 0):,} tainted): "
+                 f"Δpx median **{_fmt(a['dpx']['median'], 3)}**, p95 **{_fmt(a['dpx']['p95'], 3)}**, "
+                 f"max {_fmt(a['dpx']['max'], 3)}; ΔHP p95 {_fmt(a['dhp']['p95'], 2)}, "
+                 f"ΔMP p95 {_fmt(a['dmp']['p95'], 2)}, Δgold p95 {_fmt(a['dgold']['p95'], 2)}, "
+                 f"ΔXP p95 {_fmt(a['dxp']['p95'], 2)}, ΔCS p95 {_fmt(a['dcs']['p95'], 2)}; "
+                 f"raw Δpx p95 {_fmt(ar['dpx']['p95'], 3)} / max {_fmt(ar['dpx']['max'], 3)}.")
+    if agg_o10:
+        a = agg_o10["aggregate"]
+        ar = agg_o10["aggregate_raw"]
+        L.append(f"- **Open-loop 10 s pooled (clean)** ({a['hero_ticks']:,} clean / {a.get('tainted_hero_ticks', 0):,} tainted): "
+                 f"Δpx median **{_fmt(a['dpx']['median'], 3)}**, p95 **{_fmt(a['dpx']['p95'], 3)}**, "
+                 f"max {_fmt(a['dpx']['max'], 3)}; ΔHP p95 {_fmt(a['dhp']['p95'], 2)}, "
+                 f"ΔMP p95 {_fmt(a['dmp']['p95'], 2)}, Δgold p95 {_fmt(a['dgold']['p95'], 2)}, "
+                 f"ΔXP p95 {_fmt(a['dxp']['p95'], 2)}, ΔCS p95 {_fmt(a['dcs']['p95'], 2)}; "
+                 f"raw Δpx p95 {_fmt(ar['dpx']['p95'], 3)} / max {_fmt(ar['dpx']['max'], 3)}.")
+    L.append("")
+    L.append("## 3. Per-Hero Parity Breakdown (all 10 hero slots)")
+    L.append("")
+    for entry in trace_entries:
+        name = entry["summary"]["name"]
+        L.append(f"### {name} (match {entry['summary']['match_id']})")
+        L.append("")
+        phb = entry.get("per_hero_breakdown") or {}
+        for key, label in (
+            ("teacher_forced", "Teacher-forced 1-tick"),
+            ("open_loop_short", "Open-loop 3 s"),
+            ("open_loop_long", "Open-loop 10 s"),
+        ):
+            if key not in phb:
+                continue
+            L.append(f"#### {label} — all 10 slots")
+            L.append("")
+            L.extend(_table(
+                ["Slot", "Hero", "Hero-ticks", "Δpx med", "p95", "max",
+                 "Δyaw° med", "p95", "max", "ΔHP med", "p95", "max", "Dominant cause"],
+                ["---:", "---", "---:", "---:", "---:", "---:", "---:", "---:", "---:",
+                 "---:", "---:", "---:", "---"],
+                _per_hero_breakdown_rows(phb[key]),
+            ))
+            L.append("")
+    L.append("## 4. Combat-Log & Macro Progression Audit")
+    L.append("")
+    for entry in trace_entries:
+        name = entry["summary"]["name"]
+        ca = entry.get("combat_audit") or {}
+        csum = ca.get("combat_log_summary") or {}
+        L.append(f"### {name} (match {entry['summary']['match_id']})")
+        L.append("")
+        if csum:
+            dmg = csum["damage"]
+            kills = csum["kills"]
+            casts = csum["casts"]
+            L.append(f"- Combat log: damage {dmg['events']:,} events / {dmg['total']:,} total; "
+                     f"hero deaths {kills['hero_deaths']:,} (hero kills {kills['hero_kills_by_hero']:,}), "
+                     f"creep deaths {kills['creep_deaths']:,} (hero creep kills {kills['hero_creep_kills']:,}); "
+                     f"ability casts {casts['ability_events']:,}, item uses {casts['item_events']:,}; "
+                     f"gold events {csum['gold']['events']:,}, XP events {csum['xp']['events']:,}.")
+        ct = ca.get("cast_timing")
+        if ct:
+            L.append(f"- Cast timing (TF): {ct['cast_orders']:,} cast orders, engine accepted "
+                     f"{ct['sim_accepted']:,}, GT cd started {ct['gt_cd_started']:,}, "
+                     f"match {_fmt(ct.get('match_pct'), 1)}%, mismatch {ct['mismatch']:,}.")
+        L.append("")
+        macro_rows = []
+        for w in ca.get("macro_windows", []):
+            c = w["combat"]
+            g = w["gt_resource_delta"]
+            cast = w.get("cast_timing") or {}
+            dpx = w.get("tf_dpx")
+            macro_rows.append([
+                f"{_fmt(w['t0_sec'], 1)}–{_fmt(w['t1_sec'], 1)}",
+                f"{c['damage_events']:,}", f"{c['hero_deaths']:,}",
+                f"{c['hero_creep_kills']:,}", f"{c['ability_casts']:,}",
+                f"{g['gold_delta_sum']:+.0f}", f"{g['cs_gains']:,}",
+                _fmt(dpx['median'] if dpx else None, 3),
+                _fmt(dpx['p95'] if dpx else None, 3),
+                _fmt(w['tf_dhp']['p95'] if w.get('tf_dhp') else None, 2),
+                _fmt(w['tf_dmp']['p95'] if w.get('tf_dmp') else None, 2),
+                _fmt(w['tf_dgold']['p95'] if w.get('tf_dgold') else None, 2),
+                _fmt(w['tf_dxp']['p95'] if w.get('tf_dxp') else None, 2),
+                _fmt(w['tf_dcs']['p95'] if w.get('tf_dcs') else None, 2),
+                (f"{cast.get('cast_orders', 0)}/{cast.get('sim_accepted', 0)}"
+                 if cast else "n/a"),
+            ])
+        if macro_rows:
+            L.extend(_table(
+                ["Window (s)", "Dmg ev", "Hero deaths", "Creep kills", "Casts",
+                 "GT Δgold", "GT CS gains", "TF Δpx med", "TF Δpx p95",
+                 "TF ΔHP p95", "TF ΔMP p95", "TF Δgold p95", "TF ΔXP p95",
+                 "TF ΔCS p95", "Cast ord/sim"],
+                ["---"] + ["---:"] * 14,
+                macro_rows,
+            ))
+            L.append("")
+    L.append("## 5. Gate Status (per trace)")
+    L.append("")
+    rows = []
+    for entry in trace_entries:
+        fail = 0
+        for g in entry["gates"]:
+            if g["status"] == "FAIL":
+                fail += 1
+            meas = _fmt(g["measured"], 3) if g["measured"] is not None else "n/a"
+            rows.append([
+                entry["summary"]["name"], g["name"],
+                f"{g['op']} {_fmt(g['threshold'], 3)} {g['unit']}",
+                meas, g["status"],
+            ])
+    L.extend(_table(
+        ["Trace", "Gate", "Threshold", "Measured", "Status"],
+        ["---", "---", "---:", "---:", ":---:"],
+        rows,
+    ))
+    L.append("")
+    L.append("## 6. Inputs")
+    L.append("")
+    for entry in trace_entries:
+        s = entry["summary"]
+        L.append(f"- `{s['trace']}` — match {s['match_id']}, {s['num_ticks']:,} ticks, "
+                 f"{s['num_orders']:,} orders, {s['num_combat_events']:,} combat-log entries, "
+                 f"game time {_fmt(s['first_sec'], 3)}..{_fmt(s['last_sec'], 3)} s.")
+    L.append("")
+    return "\n".join(L) + "\n"
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -3381,6 +4432,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     p.add_argument("--trace", type=Path, default=DEFAULT_TRACE,
                    help="Input .d2rep v1 trace (default: build/replays/9145684445_laning_30hz.d2rep)")
+    p.add_argument("--traces", nargs="+", type=Path, default=None,
+                   help="Multi-trace batch mode: two or more .d2rep traces to verify and aggregate")
+    p.add_argument("--trace-dir", type=Path, default=None,
+                   help="Multi-trace batch mode: directory of .d2rep traces (uses --trace-glob)")
+    p.add_argument("--trace-glob", default="*.d2rep",
+                   help="Glob pattern for --trace-dir (default: *.d2rep)")
     p.add_argument("--lib", type=Path, default=DEFAULT_LIB,
                    help="Engine shared library (default: build/libdota2_cpu.so)")
     p.add_argument("--map", type=Path, default=DEFAULT_MAP,
@@ -3414,11 +4471,243 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _trace_metrics_dict(
+    trace: D2RepTrace,
+    mapper: OrderMapper,
+    map_meta: Dict[str, Any],
+    speed_audit: Dict[str, Any],
+    tf: Optional[Dict[str, Any]],
+    ol_short: Optional[Dict[str, Any]],
+    ol_long: Optional[Dict[str, Any]],
+    ghost: Optional[Dict[str, Any]],
+    gates: List[Dict[str, Any]],
+    combat_audit: Dict[str, Any],
+    per_hero_breakdown: Dict[str, Any],
+) -> Dict[str, Any]:
+    return {
+        "tool": "src/tools/verify_replay_parity.py",
+        "trace": {
+            "path": str(trace.path),
+            "match_id": trace.match_id,
+            "tick_rate": trace.tick_rate,
+            "num_ticks": trace.num_ticks,
+            "num_creeps": trace.num_creeps,
+            "num_orders": trace.num_orders,
+            "num_combat_events": trace.num_combat_events,
+            "start_tick": int(trace.ticks["tick"][0]),
+            "end_tick": int(trace.ticks["tick"][-1]),
+            "first_game_time_sec": float(trace.ticks["game_time_sec"][0]),
+            "last_game_time_sec": float(trace.ticks["game_time_sec"][-1]),
+            "load_time_ms": _round(trace.load_time_ms, 3),
+            "heroes": [
+                {
+                    "slot": s, "hero_id": trace.hero_ids[s],
+                    "npc_name": trace.hero_names[s], "team": trace.hero_teams[s],
+                }
+                for s in range(D2_MAX_HEROES)
+            ],
+            "raw_order_type_counts": {
+                str(k): int(v) for k, v in trace.raw_order_type_counts.items()
+            },
+            "order_mapping_runtime": dict(mapper.counts),
+        },
+        "map": {k: map_meta.get(k) for k in ("width", "height", "pos_x", "pos_y", "scale")},
+        "speed_audit": speed_audit,
+        "teacher_forced": _strip_raw(tf),
+        "open_loop_short": _strip_raw(ol_short),
+        "open_loop_long": _strip_raw(ol_long),
+        "ghost_export": ghost,
+        "per_hero_breakdown": per_hero_breakdown,
+        "combat_macro_audit": _strip_raw(combat_audit),
+        "gates": gates,
+    }
+
+
+def _run_multi_trace(
+    args: argparse.Namespace,
+    paths: List[Path],
+    map_meta: Dict[str, Any],
+    t_start: float,
+) -> int:
+    entries: List[Dict[str, Any]] = []
+    summary_rows: List[Dict[str, Any]] = []
+    trace_entries: List[Dict[str, Any]] = []
+    tf_list: List[Optional[Dict[str, Any]]] = []
+    ols_list: List[Optional[Dict[str, Any]]] = []
+    oll_list: List[Optional[Dict[str, Any]]] = []
+    total_fail = 0
+
+    for path in paths:
+        trace = D2RepTrace(path)
+        engine = ParityEngine(trace, args.lib, args.map)
+        mapper = OrderMapper(trace)
+        speed_audit = compute_speed_audit(trace, engine)
+        tf = ol_short = ol_long = ghost = None
+        g0 = trace.game_time_zero_idx
+        min_start_idx = int(np.searchsorted(
+            trace.ticks["game_time_sec"],
+            float(args.window_start_min_sec),
+            side="left",
+        )) if args.mode != "teacher-forced" else g0
+        if min_start_idx < 0:
+            min_start_idx = g0
+        try:
+            if args.mode in ("all", "teacher-forced"):
+                tf = run_teacher_forced(
+                    trace, engine, stride=max(1, int(args.stride)),
+                    max_ticks=args.max_ticks,
+                )
+            if args.mode in ("all", "open-loop"):
+                ol_short = run_open_loop_windows(
+                    trace, engine, mapper,
+                    window_len=int(args.open_loop_ticks),
+                    n_windows=int(args.open_loop_windows),
+                    start_min_idx=min_start_idx,
+                )
+                if int(args.open_loop_long_ticks) != int(args.open_loop_ticks):
+                    ol_long = run_open_loop_windows(
+                        trace, engine, mapper,
+                        window_len=int(args.open_loop_long_ticks),
+                        n_windows=int(args.open_loop_windows),
+                        start_min_idx=min_start_idx,
+                    )
+            if args.export_ghost_json is not None and len(paths) == 1:
+                ghost = export_ghost_overlay(
+                    trace, engine, mapper, args.export_ghost_json,
+                    start_idx=args.ghost_start_idx,
+                    num_frames=int(args.ghost_ticks),
+                )
+        finally:
+            engine.destroy()
+
+        gates = evaluate_gates(trace, tf, ol_short, ol_long)
+        combat_audit = compute_combat_macro_audit(trace, tf, ol_short, ol_long)
+        per_hero_breakdown = build_per_hero_breakdown(tf, ol_short, ol_long)
+        entries.append(_trace_metrics_dict(
+            trace, mapper, map_meta, speed_audit, tf, ol_short, ol_long,
+            ghost, gates, combat_audit, per_hero_breakdown,
+        ))
+        tf_list.append(tf)
+        ols_list.append(ol_short)
+        oll_list.append(ol_long)
+
+        b_tf = tf["buckets"]["all"] if tf is not None else None
+        a3 = ol_short["aggregate"] if ol_short is not None else None
+        a10 = ol_long["aggregate"] if ol_long is not None else None
+        fails = sum(1 for g in gates if g["status"] == "FAIL")
+        total_fail += fails
+        summary = {
+            "name": path.name,
+            "trace": str(path),
+            "match_id": trace.match_id,
+            "num_ticks": trace.num_ticks,
+            "num_orders": trace.num_orders,
+            "num_combat_events": trace.num_combat_events,
+            "first_sec": float(trace.ticks["game_time_sec"][0]),
+            "last_sec": float(trace.ticks["game_time_sec"][-1]),
+            "tf_hero_ticks": b_tf["n"] if b_tf else None,
+            "tf_dpx_median": _round(b_tf["dpx"]["median"], 4) if b_tf else None,
+            "tf_dpx_p95": _round(b_tf["dpx"]["p95"], 4) if b_tf else None,
+            "tf_dyaw_median": _round(b_tf["dyaw"]["median"], 3) if b_tf else None,
+            "tf_dhp_p95": _round(b_tf["dhp"]["p95"], 3) if b_tf else None,
+            "ol3_hero_ticks": a3["hero_ticks"] if a3 else None,
+            "ol3_dpx_median": _round(a3["dpx"]["median"], 4) if a3 else None,
+            "ol3_dpx_p95": _round(a3["dpx"]["p95"], 4) if a3 else None,
+            "ol10_hero_ticks": a10["hero_ticks"] if a10 else None,
+            "ol10_dpx_median": _round(a10["dpx"]["median"], 4) if a10 else None,
+            "ol10_dpx_p95": _round(a10["dpx"]["p95"], 4) if a10 else None,
+            "gates_pass": len(gates) - fails,
+            "gates_total": len(gates),
+            "gates_fail": fails,
+        }
+        summary_rows.append(summary)
+        trace_entries.append({
+            "summary": summary,
+            "per_hero_breakdown": per_hero_breakdown,
+            "combat_audit": _strip_raw(combat_audit),
+            "gates": gates,
+        })
+        print(f"[trace] {path.name} match={trace.match_id} ticks={trace.num_ticks} "
+              f"t={summary['first_sec']:.1f}..{summary['last_sec']:.1f}s | "
+              f"TF Δpx med {_fmt(summary['tf_dpx_median'], 4)} p95 {_fmt(summary['tf_dpx_p95'], 4)} | "
+              f"OL3 med {_fmt(summary['ol3_dpx_median'], 3)} p95 {_fmt(summary['ol3_dpx_p95'], 3)} | "
+              f"OL10 med {_fmt(summary['ol10_dpx_median'], 3)} p95 {_fmt(summary['ol10_dpx_p95'], 3)} | "
+              f"gates {summary['gates_pass']}/{summary['gates_total']}")
+        trace.close()
+
+    aggregate = {
+        "n_traces": len(paths),
+        "teacher_forced": pool_teacher_forced(tf_list),
+        "open_loop_short": pool_open_loop(ols_list),
+        "open_loop_long": pool_open_loop(oll_list),
+    }
+    metrics: Dict[str, Any] = {
+        "tool": "src/tools/verify_replay_parity.py",
+        "multi_trace": True,
+        "map": {k: map_meta.get(k) for k in ("width", "height", "pos_x", "pos_y", "scale")},
+        "summary_table": summary_rows,
+        "aggregate": aggregate,
+        "traces": entries,
+        "gates": {
+            "n_traces": len(paths),
+            "fail_total": total_fail,
+            "all_pass": total_fail == 0,
+        },
+        "total_elapsed_sec": _round(time.perf_counter() - t_start, 3),
+    }
+
+    if args.out is not None:
+        report = build_multi_report(
+            summary_rows=summary_rows, aggregate=aggregate,
+            trace_entries=trace_entries, map_meta=map_meta,
+        )
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(report, encoding="utf-8")
+        print(f"[report] wrote {args.out}")
+
+    if args.json is not None:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(metrics, f, indent=1)
+        print(f"[json] wrote {args.json}")
+
+    agg_tf = aggregate.get("teacher_forced")
+    if agg_tf:
+        b = agg_tf["buckets"]["all"]
+        print(f"[pooled teacher-forced] {b['n']:,} hero-ticks | "
+              f"Δpx med {_fmt(b['dpx']['median'], 4)} p95 {_fmt(b['dpx']['p95'], 4)} "
+              f"max {_fmt(b['dpx']['max'], 4)} | Δyaw° med {_fmt(b['dyaw']['median'], 2)} "
+              f"p95 {_fmt(b['dyaw']['p95'], 2)} | ΔHP p95 {_fmt(b['dhp']['p95'], 2)}")
+    for label, key in (("open-loop 3s", "open_loop_short"), ("open-loop 10s", "open_loop_long")):
+        pooled = aggregate.get(key)
+        if not pooled:
+            continue
+        a = pooled["aggregate"]
+        print(f"[pooled {label}] {a['hero_ticks']:,} clean hero-ticks | "
+              f"Δpx med {_fmt(a['dpx']['median'], 3)} p95 {_fmt(a['dpx']['p95'], 3)} "
+              f"max {_fmt(a['dpx']['max'], 3)} | Δyaw° med {_fmt(a['dyaw']['median'], 2)} "
+              f"p95 {_fmt(a['dyaw']['p95'], 2)} | ΔHP p95 {_fmt(a['dhp']['p95'], 2)}")
+    print(f"[multi gates] {len(paths)} traces, {total_fail} failing gates | "
+          f"total {time.perf_counter() - t_start:.2f}s")
+    if args.strict and total_fail > 0:
+        return 1
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     t_start = time.perf_counter()
-    trace = D2RepTrace(args.trace)
     map_meta = _read_json_if_exists(DEFAULT_MAP_META) or DEFAULT_MAP_META_DICT
+    if args.traces is not None or args.trace_dir is not None:
+        if args.traces is not None:
+            paths = [Path(p) for p in args.traces]
+        else:
+            paths = sorted(Path(args.trace_dir).glob(args.trace_glob))
+        if not paths:
+            print("[error] no .d2rep traces matched for multi-trace mode", file=sys.stderr)
+            return 2
+        return _run_multi_trace(args, paths, map_meta, t_start)
+    trace = D2RepTrace(args.trace)
     engine = ParityEngine(trace, args.lib, args.map)
     mapper = OrderMapper(trace)
 
@@ -3467,43 +4756,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         engine.destroy()
 
     gates = evaluate_gates(trace, tf, ol_short, ol_long)
+    combat_audit = compute_combat_macro_audit(trace, tf, ol_short, ol_long)
+    per_hero_breakdown = build_per_hero_breakdown(tf, ol_short, ol_long)
 
-    metrics: Dict[str, Any] = {
-        "tool": "src/tools/verify_replay_parity.py",
-        "trace": {
-            "path": str(trace.path),
-            "match_id": trace.match_id,
-            "tick_rate": trace.tick_rate,
-            "num_ticks": trace.num_ticks,
-            "num_creeps": trace.num_creeps,
-            "num_orders": trace.num_orders,
-            "num_combat_events": trace.num_combat_events,
-            "start_tick": int(trace.ticks["tick"][0]),
-            "end_tick": int(trace.ticks["tick"][-1]),
-            "first_game_time_sec": float(trace.ticks["game_time_sec"][0]),
-            "last_game_time_sec": float(trace.ticks["game_time_sec"][-1]),
-            "load_time_ms": _round(trace.load_time_ms, 3),
-            "heroes": [
-                {
-                    "slot": s, "hero_id": trace.hero_ids[s],
-                    "npc_name": trace.hero_names[s], "team": trace.hero_teams[s],
-                }
-                for s in range(D2_MAX_HEROES)
-            ],
-            "raw_order_type_counts": {
-                str(k): int(v) for k, v in trace.raw_order_type_counts.items()
-            },
-            "order_mapping_runtime": dict(mapper.counts),
-        },
-        "map": {k: map_meta.get(k) for k in ("width", "height", "pos_x", "pos_y", "scale")},
-        "speed_audit": speed_audit,
-        "teacher_forced": tf,
-        "open_loop_short": ol_short,
-        "open_loop_long": ol_long,
-        "ghost_export": ghost,
-        "gates": gates,
-        "total_elapsed_sec": _round(time.perf_counter() - t_start, 3),
-    }
+    metrics: Dict[str, Any] = _trace_metrics_dict(
+        trace, mapper, map_meta, speed_audit, tf, ol_short, ol_long,
+        ghost, gates, combat_audit, per_hero_breakdown,
+    )
+    metrics["total_elapsed_sec"] = _round(time.perf_counter() - t_start, 3)
 
     out_path = args.out
     if out_path is None and args.mode == "all":
@@ -3513,6 +4773,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             trace=trace, engine=engine, mapper=mapper, map_meta=map_meta,
             tf=tf, ol_short=ol_short, ol_long=ol_long,
             speed_audit=speed_audit, ghost=ghost, gates=gates,
+            combat_audit=combat_audit,
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(report, encoding="utf-8")
