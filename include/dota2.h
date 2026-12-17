@@ -30,6 +30,10 @@ extern "C" {
 #define D2_MAX_TREES        2048
 #define D2_MAX_WARDS        16         /* Observer (1600u vision) & Sentry (1000u true sight) */
 #define D2_MAX_CAMPS        18         /* 9 Radiant + 9 Dire neutral jungle camps */
+#define D2_MAX_BARRACKS     12         /* 2 teams x 3 lanes x (melee + ranged) */
+#define D2_MAX_DROPS        8          /* Roshan drops: Aegis, Cheese, Refresher Shard */
+
+#include "dota2_ext.h"
 
 /* Game modes */
 #define D2_MODE_1V1_SF      0
@@ -52,6 +56,10 @@ enum D2CmdType {
     D2_CMD_BUYBACK      = 12,  /* instant respawn at fountain if dead & buyback ready */
     D2_CMD_PLACE_WARD   = 13,  /* target_idx: 0=Observer, 1=Sentry at (tx, ty) */
     D2_CMD_ATTACK_ROSHAN = 14, /* attack Roshan inside Roshan pit */
+    D2_CMD_LEVEL_UP    = 15,   /* target_idx: 0=Q, 1=W, 2=E, 3=R, 4=all-stats */
+    D2_CMD_TP_SCROLL   = 16,   /* channel 3.0s to nearest allied alive tower/fountain near (tx, ty) */
+    D2_CMD_GLYPH       = 17,   /* activate team Glyph of Fortification (300s CD, 7s active) */
+    D2_CMD_COURIER     = 18,   /* target_idx: 0=deliver, 1=return, 2=speed burst, 3=go secret shop */
 };
 
 /* Compact per-hero action passed at 7.5 Hz */
@@ -135,6 +143,22 @@ typedef struct {
     uint8_t  lane;             /* 0=top, 1=mid, 2=bot */
     uint8_t  has_aegis;        /* 1 if carrying Aegis of the Immortal */
     uint8_t  _pad_s3[2];
+    /* Stage 4: Full 1:1 macro core inventory, level-up, TP, Aegis/Cheese/Shard */
+    int32_t  inv_items[6];     /* 6-slot inventory using extended item IDs 1..66 (0=empty) */
+    float    inv_cd[6];        /* per-slot active item cooldowns */
+    int32_t  inv_charges[6];   /* charges for Bottle/Wand/BKB uses/etc */
+    int32_t  stash_items[6];   /* 6-slot fountain stash when buying away from shop */
+    int32_t  skill_points;     /* earned +1 per level-up, starts at 1 at level 1 */
+    float    tp_cd;            /* Town Portal Scroll cooldown (80s) */
+    float    tp_channel;       /* >0 while channeling TP (3.0s) */
+    float    tp_tx;
+    float    tp_ty;
+    float    aegis_reincarnate_timer; /* >0 during 5.0s Aegis resurrection in place */
+    int32_t  stat_bonus_pts;   /* bonus +2 all stats per all-stats level-up */
+    uint8_t  has_cheese;
+    uint8_t  has_refresher_shard;
+    uint8_t  invis;
+    uint8_t  revealed;
 } D2Hero;
 
 typedef struct {
@@ -215,6 +239,41 @@ typedef struct {
     uint8_t  _pad;
 } D2Ward;
 
+typedef struct {
+    float    x, y, z;
+    float    hp, max_hp;
+    float    move_speed;
+    float    respawn_timer;
+    float    burst_cd;
+    float    burst_timer;
+    float    target_x, target_y;
+    int32_t  cargo[6];
+    uint8_t  alive;
+    uint8_t  team;
+    uint8_t  flying;
+    uint8_t  state;            /* 0=idle fountain, 1=deliver, 2=return, 3=go secret shop */
+    uint8_t  owner_slot;
+    uint8_t  _pad[3];
+} D2Courier;
+
+typedef struct {
+    float    x, y, z;
+    float    hp, max_hp;
+    float    armor;
+    uint8_t  alive;
+    uint8_t  team;
+    uint8_t  lane;
+    uint8_t  is_ranged;
+} D2Barracks;
+
+typedef struct {
+    float    x, y;
+    float    timer;
+    int32_t  item_kind;        /* 1=Aegis, 2=Cheese, 3=Refresher Shard */
+    uint8_t  active;
+    uint8_t  _pad[3];
+} D2DroppedItem;
+
 /* Fixed-size observation tensor per active hero in 1v1 / 5v5:
  *   Self (24) + Enemy Hero (20, FoW-masked!) + 2 Towers (10) + 12 nearest Creeps (12*8=96) + 2 Runes (6) + Global (4) = 160 floats */
 #define D2_OBS_DIM          160
@@ -245,6 +304,15 @@ typedef struct {
     D2Ward       wards[D2_MAX_WARDS];
     float        camp_respawn[D2_MAX_CAMPS];
     int32_t      lineup[D2_MAX_HEROES]; /* 0 = default lineup, else hero_id per slot */
+    /* Stage 4: 10 couriers, 12 barracks, Roshan drops, Glyph, Mega Creeps, ext banks */
+    D2Courier    couriers[D2_MAX_HEROES];
+    D2Barracks   barracks[D2_MAX_BARRACKS];
+    D2DroppedItem drops[D2_MAX_DROPS];
+    float        glyph_cd[2];
+    float        glyph_timer[2];
+    uint8_t      mega_creeps[2];       /* bitmask per lane + bit 3 = all 6 mega creeps */
+    uint8_t      _pad_m[2];
+    D2HeroExtState ext;
 } D2EnvState;
 
 /* Opaque batch handle (CPU or CUDA backend) */
