@@ -435,6 +435,27 @@ fn get_world_pos(e: &Entity) -> Option<(f32, f32, f32)> {
     Some((x, y, z))
 }
 
+/// Wandering Waters (7.38+) map streams: the current adds up to +150 flat
+/// movement speed while moving downstream in a flooded rim segment. The two
+/// rim stream segments reachable in laning are along x+y ~ +3800 (flowing
+/// (-1,+1)) and x+y ~ -3900 (flowing (+1,-1)); going upstream gives no bonus.
+fn stream_flow_dir(x: f32, y: f32) -> Option<(f32, f32)> {
+    let s = x + y;
+    if (3050.0..=4600.0).contains(&s)
+        && (-2300.0..=750.0).contains(&x)
+        && (2800.0..=6200.0).contains(&y)
+    {
+        return Some((-1.0, 1.0));
+    }
+    if (-5750.0..=-3200.0).contains(&s)
+        && (-1100.0..=4200.0).contains(&x)
+        && (-7700.0..=-2900.0).contains(&y)
+    {
+        return Some((1.0, -1.0));
+    }
+    None
+}
+
 fn get_yaw_rad(e: &Entity) -> f32 {
     let Some(ang) = eq_vec3(e, "CBodyComponent.m_angRotation") else {
         return 0.0;
@@ -781,6 +802,7 @@ impl ReplayExtract {
         ctx: &Context,
         cl_type: u8,
         slot: usize,
+        attacker_slot: i8,
         inflictor_name: &str,
     ) {
         if cl_type == 5 {
@@ -792,23 +814,44 @@ impl ReplayExtract {
             return;
         }
         if cl_type == 3 {
+            let caster_slot = if attacker_slot >= 0 {
+                attacker_slot as usize
+            } else {
+                slot
+            };
             let level = match inflictor_name {
                 "modifier_bounty_hunter_wind_walk" => {
-                    self.hero_ability_level_by_suffix(ctx, slot, "bounty_hunter_wind_walk")
+                    self.hero_ability_level_by_suffix(
+                        ctx,
+                        caster_slot,
+                        "bounty_hunter_wind_walk",
+                    )
                 }
                 "modifier_queenofpain_shadow_strike" => {
-                    self.hero_ability_level_by_suffix(ctx, slot, "queenofpain_shadow_strike")
+                    self.hero_ability_level_by_suffix(
+                        ctx,
+                        caster_slot,
+                        "queenofpain_shadow_strike",
+                    )
                 }
                 "modifier_sand_king_scorpion_strike_slow" => {
-                    self.hero_ability_level_by_suffix(ctx, slot, "sandking_scorpion_strike")
+                    self.hero_ability_level_by_suffix(
+                        ctx,
+                        caster_slot,
+                        "sandking_scorpion_strike",
+                    )
                 }
                 "modifier_techies_sticky_bomb_slow"
                 | "modifier_techies_sticky_bomb_slow_secondary"
                 | "modifier_techies_sticky_bomb_secondary" => {
-                    self.hero_ability_level_by_suffix(ctx, slot, "techies_sticky_bomb")
+                    self.hero_ability_level_by_suffix(ctx, caster_slot, "techies_sticky_bomb")
                 }
                 "modifier_windrunner_powershot_slow" => {
-                    self.hero_ability_level_by_suffix(ctx, slot, "windrunner_powershot")
+                    self.hero_ability_level_by_suffix(
+                        ctx,
+                        caster_slot,
+                        "windrunner_powershot",
+                    )
                 }
                 _ => 1,
             };
@@ -1063,16 +1106,15 @@ impl ReplayExtract {
             game_state,
             ..Default::default()
         };
+        let prev_xy: Option<[[f32; 2]; NUM_HEROES]> =
+            self.snapshots.last().map(|prev| {
+                let mut out = [[0.0f32; 2]; NUM_HEROES];
+                for (s, h) in prev.heroes.iter().enumerate() {
+                    out[s] = [h.x, h.y];
+                }
+                out
+            });
 
-        if std::env::var_os("REPLAY_DEBUG").is_some() && (game_time_sec + 29.95).abs() < 0.05 {
-            let mut classes: HashMap<String, u32> = HashMap::new();
-            for e in ctx.entities().iter() {
-                *classes.entry(e.class().name().to_string()).or_insert(0) += 1;
-            }
-            let mut keys: Vec<String> = classes.keys().cloned().collect();
-            keys.sort();
-            println!("ALLCLASSES {}", keys.join(" | "));
-        }
         let pr = ctx.entities().get_by_class_name("CDOTA_PlayerResource").ok();
         let data_rad = ctx.entities().get_by_class_name("CDOTA_DataRadiant").ok();
         let data_dire = ctx.entities().get_by_class_name("CDOTA_DataDire").ok();
@@ -1134,13 +1176,25 @@ impl ReplayExtract {
                         self.speed_modifier_pct(slot, game_time_sec, melee);
                     let mut eff_ms =
                         (base_ms + flat_items) * (1.0 + pct_items + pct_mods);
-                    let cap = if has_path || has_windrun { 600.0 } else { 550.0 };
+                    let mut stream_flat = 0.0f32;
                     if has_path {
-                        let path_ms = (base_ms + flat_items) * (1.0 + pct_items) * 1.5;
-                        if path_ms.min(cap) > eff_ms {
-                            eff_ms = path_ms.min(cap);
+                        if let Some(prev) = prev_xy {
+                            let (fx, fy) = (ht.x - prev[slot][0], ht.y - prev[slot][1]);
+                            if fx * fx + fy * fy > 1.0 {
+                                if let Some((sx, sy)) = stream_flow_dir(ht.x, ht.y) {
+                                    if fx * sx + fy * sy > 0.0 {
+                                        stream_flat = 150.0;
+                                    }
+                                }
+                            }
                         }
                     }
+                    eff_ms += stream_flat;
+                    let cap = if stream_flat > 0.0 || has_windrun {
+                        600.0
+                    } else {
+                        550.0
+                    };
                     ht.move_speed = eff_ms.clamp(100.0, cap);
                     ht.level = eq_i32(&hero, "m_iCurrentLevel").unwrap_or(1).max(0) as u32;
                     ht.xp = eq_i32(&hero, "m_iCurrentXP").unwrap_or(0).max(0) as u32;
@@ -1625,13 +1679,13 @@ impl ReplayExtract {
             .map(|&s| s as i8)
             .unwrap_or(-1);
         if matches!(cl_type, 3 | 4 | 5) && target_slot >= 0 {
-            if std::env::var_os("REPLAY_DEBUG").is_some() {
-                println!(
-                    "MODEV tick={} t={:.2} type={} slot={} mod={}",
-                    tick, self.cur_game_time, cl_type, target_slot, inflictor_name
-                );
-            }
-            self.apply_speed_mod_event(ctx, cl_type, target_slot as usize, inflictor_name);
+            self.apply_speed_mod_event(
+                ctx,
+                cl_type,
+                target_slot as usize,
+                attacker_slot,
+                inflictor_name,
+            );
         }
         if !self.current_tick_in_window {
             return Ok(());
