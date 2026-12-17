@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  cpu-build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check no Valve proprietary assets committed
+        run: |
+          BAD=$(git ls-files '*.vpk' '*.gnv' '*.d2map' '*.vents_c' '*.vtex_c' '*.vmdl_c' '*.vsnd_c')
+          if [ -n "$BAD" ]; then
+            echo "ERROR: Proprietary or compiled map artifacts tracked in git:"
+            echo "$BAD"
+            exit 1
+          fi
+
+      - name: Build CPU library, tests, and benchmark (zero warnings)
+        run: |
+          make cpu test bench
+          ./build/test_sim
+          ./build/bench_cpu
+
+      - name: Check C99 VDF header compiles cleanly
+        run: |
+          echo '#include "include/dota2_vdf_gen.h"' | gcc -std=c99 -Wall -Wextra -Werror -x c -fsyntax-only -
+
+      - name: Cross-check CUDA backend syntax against real dota_sim.cuh
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, tempfile
+          stub = tempfile.mkdtemp(prefix="d2_cuda_stub_")
+          with open(os.path.join(stub, "cuda_runtime.h"), "w") as f:
+              f.write(r"""
+          #pragma once
+          #include <stddef.h>
+          #include <stdint.h>
+          #define __host__
+          #define __device__
+          #define __global__
+          #define __launch_bounds__(...)
+          #define __restrict__ __restrict
+          typedef int cudaError_t;
+          enum { cudaSuccess = 0 };
+          enum cudaMemcpyKind { cudaMemcpyHostToDevice = 1, cudaMemcpyDeviceToHost = 2, cudaMemcpyDeviceToDevice = 3 };
+          typedef struct CUstream_st *cudaStream_t;
+          typedef struct CUevent_st *cudaEvent_t;
+          struct dim3 { unsigned int x, y, z; dim3(unsigned int a=1, unsigned int b=1, unsigned int c=1):x(a),y(b),z(c){} };
+          struct uint3 { unsigned int x, y, z; };
+          extern uint3 blockIdx, blockDim, threadIdx;
+          static inline const char* cudaGetErrorString(cudaError_t) { return "ok"; }
+          static inline cudaError_t cudaStreamCreateWithFlags(cudaStream_t*, unsigned int) { return 0; }
+          static inline cudaError_t cudaStreamDestroy(cudaStream_t) { return 0; }
+          static inline cudaError_t cudaStreamSynchronize(cudaStream_t) { return 0; }
+          static inline cudaError_t cudaDeviceSynchronize() { return 0; }
+          static inline cudaError_t cudaGetLastError() { return 0; }
+          static inline cudaError_t cudaMalloc(void**, size_t) { return 0; }
+          static inline cudaError_t cudaFree(void*) { return 0; }
+          static inline cudaError_t cudaMemsetAsync(void*, int, size_t, cudaStream_t) { return 0; }
+          static inline cudaError_t cudaMemcpyAsync(void*, const void*, size_t, cudaMemcpyKind, cudaStream_t) { return 0; }
+          static inline cudaError_t cudaMemcpy(void*, const void*, size_t, cudaMemcpyKind) { return 0; }
+          static inline cudaError_t cudaEventCreate(cudaEvent_t*) { return 0; }
+          static inline cudaError_t cudaEventDestroy(cudaEvent_t) { return 0; }
+          static inline cudaError_t cudaEventRecord(cudaEvent_t, cudaStream_t=0) { return 0; }
+          static inline cudaError_t cudaEventSynchronize(cudaEvent_t) { return 0; }
+          static inline cudaError_t cudaEventElapsedTime(float*, cudaEvent_t, cudaEvent_t) { return 0; }
+          struct cudaDeviceProp { char name[256]; int major, minor, multiProcessorCount; size_t totalGlobalMem; };
+          static inline cudaError_t cudaGetDevice(int*) { return 0; }
+          static inline cudaError_t cudaGetDeviceProperties(cudaDeviceProp*, int) { return 0; }
+          #define cudaStreamNonBlocking 1
+          """)
+          for src in ["src/cuda/dota_cuda.cu", "src/cuda/cuda_bench.cu"]:
+              code = open(src).read()
+              patched = re.sub(r'<<<[^;]+?>>>', '', code)
+              tmp = os.path.join(stub, os.path.basename(src) + ".cpp")
+              open(tmp, "w").write(patched)
+              r = subprocess.run(["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-fsyntax-only",
+                                  f"-I{stub}", "-Iinclude", "-Isrc/sim", tmp])
+              assert r.returncode == 0, f"CUDA check failed on {src}"
+          print("CUDA contract syntax check passed.")
+          PY
+
+      - name: Python & RL wrapper smoke test
+        run: |
+          python3 -m pip install --quiet numpy
+          python3 -m py_compile src/tools/compile_map.py src/tools/compile_vdf.py rl/env_wrapper.py rl/train_ppo_sf.py web/play_server.py
+          python3 src/tools/compile_map.py --synthetic-742 --out build/synth_ci.d2map
+          python3 - <<'PY'
+          import sys, numpy as np
+          sys.path.insert(0, "rl")
+          import env_wrapper as ew
+          env = ew.Dota2VecEnv(num_envs=8, mode=0, map_path="build/synth_ci.d2map", seed=7)
+          obs = env.reset()
+          for _ in range(100):
+              d0 = ew.scripted_sf_policy(obs[:, 0, :], player=0)
+              d1 = ew.scripted_sf_policy(obs[:, 1, :], player=1)
+              acts = ew.decode_actions_numpy(
+                  np.concatenate([d0["cmd"], d1["cmd"]], axis=1),
+                  np.concatenate([d0["aim"], d1["aim"]], axis=1),
+                  np.concatenate([d0["target_idx"], d1["target_idx"]], axis=1),
+                  obs,
+              )
+              obs, rew, done = env.step(acts)
+          assert not np.isnan(obs).any(), "NaN in observations"
+          env.close()
+          print("Python VecEnv smoke test passed.")
+          PY
