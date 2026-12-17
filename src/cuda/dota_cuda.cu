@@ -378,6 +378,8 @@ struct D2Batch {
     D2Action *d_actions;     /* [num_envs, agents_per_env] device staging */
     uint32_t *d_epochs;      /* [num_envs] per-env reset epoch */
     uint8_t *d_reset_mask;   /* [num_envs] staging for d2_reset_batch */
+    int32_t lineup[D2_MAX_HEROES];
+    int32_t *d_lineup;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -552,6 +554,8 @@ extern "C" D2Batch *d2_create_batch(int num_envs, int mode, const D2MapData *map
     b->d_actions = nullptr;
     b->d_epochs = nullptr;
     b->d_reset_mask = nullptr;
+    b->d_lineup = nullptr;
+    for (int k = 0; k < D2_MAX_HEROES; ++k) b->lineup[k] = 0;
 
     D2MapData *local_map = nullptr;
     const D2MapData *src_map = map;
@@ -579,6 +583,8 @@ extern "C" D2Batch *d2_create_batch(int num_envs, int mode, const D2MapData *map
     if (ok) ok = D2_CUDA_TRY(cudaMalloc((void **)&b->d_actions, n_envs * n_agents * sizeof(D2Action)));
     if (ok) ok = D2_CUDA_TRY(cudaMalloc((void **)&b->d_epochs, n_envs * sizeof(uint32_t)));
     if (ok) ok = D2_CUDA_TRY(cudaMalloc((void **)&b->d_reset_mask, n_envs * sizeof(uint8_t)));
+    if (ok) ok = D2_CUDA_TRY(cudaMalloc((void **)&b->d_lineup, (size_t)D2_MAX_HEROES * sizeof(int32_t)));
+    if (ok) ok = D2_CUDA_TRY(cudaMemsetAsync(b->d_lineup, 0, (size_t)D2_MAX_HEROES * sizeof(int32_t), b->stream));
 
     if (ok) {
         ok = D2_CUDA_TRY(cudaMemcpyAsync(b->d_map, src_map, sizeof(D2MapData),
@@ -604,6 +610,7 @@ extern "C" D2Batch *d2_create_batch(int num_envs, int mode, const D2MapData *map
         if (b->d_actions) (void)cudaFree(b->d_actions);
         if (b->d_epochs) (void)cudaFree(b->d_epochs);
         if (b->d_reset_mask) (void)cudaFree(b->d_reset_mask);
+        if (b->d_lineup) (void)cudaFree(b->d_lineup);
         delete local_map;
         delete b;
         return nullptr;
@@ -636,7 +643,34 @@ extern "C" void d2_destroy_batch(D2Batch *batch) {
     if (batch->d_actions) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_actions));
     if (batch->d_epochs) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_epochs));
     if (batch->d_reset_mask) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_reset_mask));
+    if (batch->d_lineup) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_lineup));
     delete batch;
+}
+
+__global__ void d2_kernel_set_lineup(
+    D2EnvState * __restrict__ envs,
+    const int32_t * __restrict__ lineup,
+    int num_envs)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= num_envs) return;
+    for (int k = 0; k < D2_MAX_HEROES; ++k) {
+        envs[i].lineup[k] = lineup[k];
+    }
+}
+
+extern "C" void d2_set_lineup(D2Batch *batch, const int32_t hero_ids[D2_MAX_HEROES]) {
+    if (!batch || !hero_ids) return;
+    for (int k = 0; k < D2_MAX_HEROES; ++k) batch->lineup[k] = hero_ids[k];
+    if (!batch->d_lineup) return;
+    D2_CUDA_CHECK(cudaMemcpyAsync(batch->d_lineup, batch->lineup,
+                                  (size_t)D2_MAX_HEROES * sizeof(int32_t),
+                                  cudaMemcpyHostToDevice, batch->stream));
+    const int block = batch->block_size;
+    const int grid = d2_grid_size(batch->num_envs, block);
+    d2_kernel_set_lineup<<<grid, block, 0, batch->stream>>>(batch->d_envs, batch->d_lineup, batch->num_envs);
+    D2_CUDA_CHECK(cudaGetLastError());
+    D2_CUDA_CHECK(cudaStreamSynchronize(batch->stream));
 }
 
 extern "C" void d2_reset_batch(D2Batch *batch, const uint8_t *reset_mask) {

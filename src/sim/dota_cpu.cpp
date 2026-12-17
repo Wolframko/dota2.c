@@ -17,6 +17,7 @@ struct D2Batch {
     float    *obs;
     float    *rew;
     uint8_t  *done;
+    int32_t   lineup[D2_MAX_HEROES];
 };
 
 extern "C" {
@@ -85,6 +86,7 @@ D2Batch *d2_create_batch(int num_envs, int mode, const D2MapData *map, uint32_t 
         uint32_t s = seed + (uint32_t)i * 2654435761u;
         if (s == 0u) s = 0x1F123BB5u;
         b->seeds[i] = s;
+        for (int k = 0; k < D2_MAX_HEROES; ++k) b->envs[i].lineup[k] = b->lineup[k];
         d2_sim_reset_env(&b->envs[i], &b->map, b->mode, s);
         d2_sim_build_obs(&b->envs[i], &b->map,
                          b->obs + (size_t)i * (size_t)b->agents_per_env * D2_OBS_DIM);
@@ -106,10 +108,23 @@ void d2_destroy_batch(D2Batch *batch) {
     free(batch);
 }
 
+void d2_set_lineup(D2Batch *batch, const int32_t hero_ids[D2_MAX_HEROES]) {
+    if (!batch || !hero_ids) return;
+    for (int k = 0; k < D2_MAX_HEROES; ++k) {
+        batch->lineup[k] = hero_ids[k];
+    }
+    for (int i = 0; i < batch->num_envs; ++i) {
+        for (int k = 0; k < D2_MAX_HEROES; ++k) {
+            batch->envs[i].lineup[k] = hero_ids[k];
+        }
+    }
+}
+
 void d2_reset_batch(D2Batch *batch, const uint8_t *reset_mask) {
     if (!batch) return;
     for (int i = 0; i < batch->num_envs; ++i) {
         if (reset_mask && !reset_mask[i]) continue;
+        for (int k = 0; k < D2_MAX_HEROES; ++k) batch->envs[i].lineup[k] = batch->lineup[k];
         d2_sim_reset_env(&batch->envs[i], &batch->map, batch->mode, batch->seeds[i]);
         d2_sim_build_obs(&batch->envs[i], &batch->map,
                          batch->obs + (size_t)i * (size_t)batch->agents_per_env * D2_OBS_DIM);

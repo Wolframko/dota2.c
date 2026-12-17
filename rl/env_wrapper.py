@@ -43,6 +43,8 @@ D2_MAX_TOWERS = 24
 D2_MAX_PROJ = 64
 D2_MAX_RUNES = 4
 D2_MAX_TREES = 2048
+D2_MAX_WARDS = 16
+D2_MAX_CAMPS = 18
 D2_OBS_DIM = 160
 
 D2_MODE_1V1_SF = 0
@@ -60,7 +62,10 @@ CMD_CAST_E = 8
 CMD_CAST_R = 9
 CMD_USE_ITEM = 10
 CMD_BUY_ITEM = 11
-NUM_CMD = 12
+CMD_BUYBACK = 12
+CMD_PLACE_WARD = 13
+CMD_ATTACK_ROSHAN = 14
+NUM_CMD = 12  # 1v1 SF policy head size (5v5 adds 12..14)
 
 ITEM_SALVE = 0
 ITEM_MANGO = 1
@@ -167,6 +172,21 @@ class D2Hero(ctypes.Structure):
         ("alive", ctypes.c_uint8),
         ("team", ctypes.c_uint8),
         ("vis_mask", ctypes.c_uint8),
+        ("hero_id", ctypes.c_int32),
+        ("stun_timer", ctypes.c_float),
+        ("slow_timer", ctypes.c_float),
+        ("slow_pct", ctypes.c_float),
+        ("silence_timer", ctypes.c_float),
+        ("bkb_timer", ctypes.c_float),
+        ("buyback_cd", ctypes.c_float),
+        ("magic_resist", ctypes.c_float),
+        ("attack_point", ctypes.c_float),
+        ("bat", ctypes.c_float),
+        ("proj_speed", ctypes.c_float),
+        ("turn_rate", ctypes.c_float),
+        ("lane", ctypes.c_uint8),
+        ("has_aegis", ctypes.c_uint8),
+        ("_pad_s3", ctypes.c_uint8 * 2),
     ]
 
 
@@ -187,6 +207,10 @@ class D2Creep(ctypes.Structure):
         ("team", ctypes.c_uint8),
         ("is_ranged", ctypes.c_uint8),
         ("vis_mask", ctypes.c_uint8),
+        ("lane", ctypes.c_uint8),
+        ("wp_idx", ctypes.c_uint8),
+        ("camp_id", ctypes.c_uint8),
+        ("is_neutral", ctypes.c_uint8),
     ]
 
 
@@ -206,7 +230,7 @@ class D2Tower(ctypes.Structure):
         ("alive", ctypes.c_uint8),
         ("team", ctypes.c_uint8),
         ("tier", ctypes.c_uint8),
-        ("_pad", ctypes.c_uint8),
+        ("lane", ctypes.c_uint8),
     ]
 
 
@@ -237,6 +261,36 @@ class D2Rune(ctypes.Structure):
     ]
 
 
+class D2Roshan(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_float),
+        ("y", ctypes.c_float),
+        ("hp", ctypes.c_float),
+        ("max_hp", ctypes.c_float),
+        ("dmg", ctypes.c_float),
+        ("armor", ctypes.c_float),
+        ("attack_cd", ctypes.c_float),
+        ("respawn_timer", ctypes.c_float),
+        ("death_count", ctypes.c_int32),
+        ("aegis_carrier", ctypes.c_int32),
+        ("aegis_timer", ctypes.c_float),
+        ("alive", ctypes.c_uint8),
+        ("_pad", ctypes.c_uint8 * 3),
+    ]
+
+
+class D2Ward(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_float),
+        ("y", ctypes.c_float),
+        ("timer", ctypes.c_float),
+        ("team", ctypes.c_uint8),
+        ("ward_type", ctypes.c_uint8),
+        ("active", ctypes.c_uint8),
+        ("_pad", ctypes.c_uint8),
+    ]
+
+
 class D2EnvState(ctypes.Structure):
     _fields_ = [
         ("rng_state", ctypes.c_uint32),
@@ -256,15 +310,21 @@ class D2EnvState(ctypes.Structure):
         ("raze_fx_x", ctypes.c_float * 2),
         ("raze_fx_y", ctypes.c_float * 2),
         ("raze_fx_timer", ctypes.c_float * 2),
+        ("roshan", D2Roshan),
+        ("wards", D2Ward * D2_MAX_WARDS),
+        ("camp_respawn", ctypes.c_float * D2_MAX_CAMPS),
+        ("lineup", ctypes.c_int32 * D2_MAX_HEROES),
     ]
 
 
-assert ctypes.sizeof(D2Hero) == 176
-assert ctypes.sizeof(D2Creep) == 48
+assert ctypes.sizeof(D2Hero) == 228
+assert ctypes.sizeof(D2Creep) == 52
 assert ctypes.sizeof(D2Tower) == 48
 assert ctypes.sizeof(D2Projectile) == 36
 assert ctypes.sizeof(D2Rune) == 12
-assert ctypes.sizeof(D2EnvState) == 8400
+assert ctypes.sizeof(D2Roshan) == 48
+assert ctypes.sizeof(D2Ward) == 16
+assert ctypes.sizeof(D2EnvState) == 9592
 
 # ---------------------------------------------------------------------------
 # Observation layout constants (mirror d2_sim_build_obs in src/sim/dota_sim.cuh)
@@ -370,6 +430,11 @@ def load_library(use_cuda: bool = False, lib_dir: Optional[str] = None) -> ctype
     lib.d2_destroy_batch.restype = None
     lib.d2_reset_batch.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8)]
     lib.d2_reset_batch.restype = None
+    try:
+        lib.d2_set_lineup.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int32)]
+        lib.d2_set_lineup.restype = None
+    except AttributeError:
+        pass
     lib.d2_step_batch.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.d2_step_batch.restype = None
     lib.d2_batch_is_cuda.argtypes = [ctypes.c_void_p]
