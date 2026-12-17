@@ -10,6 +10,10 @@ Usage:
     python3 src/tools/verify_oracle.py [--strict] [--out docs/ORACLE_PARITY.md]
                                        [--lib build/libdota2_cpu.so]
                                        [--oracle-dir PATH]
+    python3 src/tools/verify_oracle.py --all-127 [--strict]
+                                       [--out-127 docs/ORACLE_PARITY_127.md]
+                                       [--lib build/libdota2_cpu.so]
+                                       [--oracle-dir PATH]
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -26,10 +31,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_LIB = REPO_ROOT / "build" / "libdota2_cpu.so"
 DEFAULT_ORACLE_DIR = Path("/home/ubuntu/dota2-sandbox/tools/live/out")
 HEADER_PATH = REPO_ROOT / "include" / "dota2_vdf_gen.h"
+HEROES_HEADER_PATH = REPO_ROOT / "include" / "dota2_heroes_742.h"
+DEFAULT_OUT_127 = REPO_ROOT / "docs" / "ORACLE_PARITY_127.md"
 
 D2_CMD_CAST_Q = 6
 D2_CMD_NOOP = 0
 D2_MODE_1V1_SF = 0
+D2_MODE_5V5 = 1
 
 # metric key -> (display label, tolerance for PASS)
 METRICS: List[Tuple[str, str, float]] = [
@@ -335,6 +343,143 @@ def load_oracle(oracle_dir: Optional[Path]) -> Tuple[Dict[str, float], str]:
 
 
 # ---------------------------------------------------------------------------
+# Patch 7.42 all-127 heroes
+# ---------------------------------------------------------------------------
+
+ALL127_METRICS: List[Tuple[str, str, str, float]] = [
+    # oracle key, display label, D2Hero field, tolerance for PASS
+    ("hp", "Max HP", "max_hp", 0.5),
+    ("mana", "Max MP", "max_mp", 0.5),
+    ("armor", "Armor", "armor", 0.01),
+    ("ms", "Move Speed", "move_speed", 0.5),
+    ("range", "Attack Range", "attack_range", 0.5),
+    ("dmgAvg", "Base Damage", "base_dmg", 0.5),
+    ("mr", "Magic Resist", "magic_resist", 0.005),
+]
+
+
+def load_heroes_header(header_path: Path = HEROES_HEADER_PATH) -> List[Dict]:
+    """Parse the clean-room Patch 7.42 127-hero table from dota2_heroes_742.h."""
+    text = header_path.read_text(encoding="utf-8")
+    marker = "D2_ALL_HEROES_742[D2_ALL_HEROES_742_COUNT]"
+    start = text.find(marker)
+    if start < 0:
+        raise KeyError(f"D2_ALL_HEROES_742 table not found in {header_path}")
+    body = text[text.find("{", start) + 1:]
+    entries = re.findall(
+        r'\{\s*(\d+),\s*"([^"]+)",\s*(\d+),\s*(\d+),\s*\{\s*0\s*,\s*0\s*\},\s*(.*?)\s*\},',
+        body,
+        re.S,
+    )
+    heroes: List[Dict] = []
+    for hid, short_name, primary_attr, is_ranged, rest in entries:
+        nums = [float(x.rstrip("f")) for x in re.findall(r"-?\d+(?:\.\d+)?", rest)]
+        if len(nums) != 22:
+            raise ValueError(f"unexpected field count for {short_name}: {len(nums)}")
+        heroes.append({
+            "hero_id": int(hid),
+            "short_name": short_name,
+            "primary_attr": int(primary_attr),
+            "is_ranged": int(is_ranged),
+            "base_hp": nums[0], "base_hp_regen": nums[1],
+            "base_mp": nums[2], "base_mp_regen": nums[3],
+            "base_armor": nums[4], "base_mr": nums[5],
+            "base_dmg_min": nums[6], "base_dmg_max": nums[7],
+            "base_str": nums[8], "base_agi": nums[9], "base_int": nums[10],
+            "str_gain": nums[11], "agi_gain": nums[12], "int_gain": nums[13],
+            "attack_range": nums[14], "bat": nums[15], "move_speed": nums[16],
+            "turn_rate": nums[17], "attack_point": nums[18],
+            "proj_speed": nums[19], "day_vision": nums[20],
+            "night_vision": nums[21],
+        })
+    if len(heroes) != 127:
+        raise ValueError(f"expected 127 heroes in {header_path}, parsed {len(heroes)}")
+    return heroes
+
+
+def load_oracle_all_live(oracle_dir: Path) -> Tuple[Dict[str, Dict[str, float]], str]:
+    """Read all 127 Patch 7.42 lvl-1 hero stat lines from static_live.json."""
+    static_path = oracle_dir / "static_live.json"
+    if not static_path.is_file():
+        raise FileNotFoundError(static_path)
+    with open(static_path, "r", encoding="utf-8") as f:
+        static = json.load(f)
+    out: Dict[str, Dict[str, float]] = {}
+    for key, val in static.items():
+        if not key.startswith("npc_dota_hero_") or not isinstance(val, dict):
+            continue
+        short = key[len("npc_dota_hero_"):]
+        stats = val.get("stats")
+        if not stats:
+            continue
+        lvl1 = stats[0]
+        row: Dict[str, float] = {}
+        for out_key, live_key in (
+            ("hp", "hp"), ("mana", "mana"), ("armor", "armor"),
+            ("ms", "ms"), ("range", "range"), ("dmgAvg", "dmgAvg"),
+        ):
+            v = _float_at(lvl1, live_key)
+            if v is not None:
+                row[out_key] = v
+        mr_pct = _float_at(lvl1, "mrBase")
+        if mr_pct is not None:
+            row["mr"] = mr_pct / 100.0
+        out[short] = row
+    return out, f"live dump `{static_path}`"
+
+
+def load_oracle_all_header(
+    heroes: List[Dict], header_path: Path = HEROES_HEADER_PATH
+) -> Tuple[Dict[str, Dict[str, float]], str]:
+    """Self-contained CI fallback: derive 7.42 lvl-1 stats from dota2_heroes_742.h."""
+    out: Dict[str, Dict[str, float]] = {}
+    for h in heroes:
+        bstr, bagi, bint = h["base_str"], h["base_agi"], h["base_int"]
+        attr = h["primary_attr"]
+        if attr == 0:
+            bonus = bstr
+        elif attr == 1:
+            bonus = bagi
+        elif attr == 2:
+            bonus = bint
+        else:
+            bonus = 0.45 * (bstr + bagi + bint)
+        bonus = math.floor(bonus + 1e-6)
+        mana = (
+            0.0 if h["hero_id"] == 59
+            else (h["base_mp"] + 6.0 * bstr if h["hero_id"] == 84 else h["base_mp"] + 12.0 * bint)
+        )
+        out[h["short_name"]] = {
+            "hp": h["base_hp"] + 20.0 * bstr,
+            "mana": mana,
+            "armor": h["base_armor"] + bagi / 6.0,
+            "ms": h["move_speed"],
+            "range": h["attack_range"],
+            "dmgAvg": math.floor(
+                0.5 * (h["base_dmg_min"] + h["base_dmg_max"]) + 1e-6
+            ) + bonus,
+            "mr": h["base_mr"] / 100.0 + 0.00125 * bint,
+        }
+    return out, f"clean-room header `{header_path}`"
+
+
+def load_oracle_all(
+    heroes: List[Dict], oracle_dir: Optional[Path]
+) -> Tuple[Dict[str, Dict[str, float]], str]:
+    if oracle_dir is not None:
+        try:
+            return load_oracle_all_live(oracle_dir)
+        except (FileNotFoundError, KeyError, json.JSONDecodeError):
+            pass
+    else:
+        try:
+            return load_oracle_all_live(DEFAULT_ORACLE_DIR)
+        except (FileNotFoundError, KeyError, json.JSONDecodeError):
+            pass
+    return load_oracle_all_header(heroes)
+
+
+# ---------------------------------------------------------------------------
 # Engine probing
 # ---------------------------------------------------------------------------
 
@@ -433,6 +578,57 @@ def probe_engine(lib_path: Path) -> Tuple[Dict[str, float], Dict[str, float]]:
         lib.d2_destroy_batch(batch)
 
 
+def probe_all_127(lib_path: Path, heroes: List[Dict]) -> Dict[str, Dict[str, float]]:
+    """Probe all 127 heroes in 5v5 mode via d2_set_lineup + d2_reset_batch (batches of 10)."""
+    D2Action, D2EnvState, D2MapData, LibErr = _load_abi()
+    if not lib_path.is_file():
+        raise LibErr(f"engine library not found: {lib_path}")
+    lib = ctypes.CDLL(str(lib_path))
+    lib.d2_create_batch.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(D2MapData), ctypes.c_uint32]
+    lib.d2_create_batch.restype = ctypes.c_void_p
+    lib.d2_destroy_batch.argtypes = [ctypes.c_void_p]
+    lib.d2_get_env_ptr.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.d2_get_env_ptr.restype = ctypes.POINTER(D2EnvState)
+    if not hasattr(lib, "d2_set_lineup"):
+        raise LibErr("engine library lacks d2_set_lineup (Stage 3 ABI required)")
+    lib.d2_set_lineup.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int32)]
+    lib.d2_set_lineup.restype = None
+    lib.d2_reset_batch.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8)]
+    lib.d2_reset_batch.restype = None
+
+    batch = lib.d2_create_batch(1, D2_MODE_5V5, None, 1337)
+    if not batch:
+        raise LibErr("d2_create_batch returned NULL")
+    out: Dict[str, Dict[str, float]] = {}
+    try:
+        env_ptr = lib.d2_get_env_ptr(batch, 0)
+        if not env_ptr:
+            raise LibErr("d2_get_env_ptr returned NULL")
+        for start in range(0, len(heroes), 10):
+            chunk = heroes[start:start + 10]
+            ids = (ctypes.c_int32 * 10)()
+            for k in range(10):
+                ids[k] = chunk[k]["hero_id"] if k < len(chunk) else chunk[0]["hero_id"]
+            lib.d2_set_lineup(batch, ids)
+            lib.d2_reset_batch(batch, None)
+            env = env_ptr.contents
+            for k, hd in enumerate(chunk):
+                h = env.heroes[k]
+                out[hd["short_name"]] = {
+                    "hero_id": hd["hero_id"],
+                    "max_hp": float(h.max_hp),
+                    "max_mp": float(h.max_mp),
+                    "armor": float(h.armor),
+                    "move_speed": float(h.move_speed),
+                    "attack_range": float(h.attack_range),
+                    "base_dmg": float(h.base_dmg),
+                    "magic_resist": float(h.magic_resist),
+                }
+    finally:
+        lib.d2_destroy_batch(batch)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -469,17 +665,136 @@ def build_table(oracle: Dict[str, float], reset: Dict[str, float], post: Dict[st
     return rows, fails
 
 
+def run_all_127(lib_path: Path, oracle_dir: Optional[Path], out_path: Path, strict: bool) -> int:
+    heroes = load_heroes_header()
+    oracle, oracle_src = load_oracle_all(heroes, oracle_dir)
+    engine = probe_all_127(lib_path, heroes)
+
+    per_metric_fail = {label: 0 for _, label, _, _ in ALL127_METRICS}
+    hero_rows: List[Dict] = []
+    mismatches: List[Tuple[str, str, float, float, float]] = []
+    n_pass = 0
+    for hd in heroes:
+        short = hd["short_name"]
+        o = oracle.get(short, {})
+        e = engine.get(short, {})
+        failed_fields: List[str] = []
+        cells: Dict[str, Tuple[Optional[float], Optional[float], bool]] = {}
+        for okey, label, field, tol in ALL127_METRICS:
+            ov = o.get(okey)
+            ev = e.get(field)
+            if ov is None or ev is None:
+                failed_fields.append(label)
+                per_metric_fail[label] += 1
+                mismatches.append((short, label, float("nan") if ov is None else ov,
+                                   float("nan") if ev is None else ev, float("nan")))
+                cells[okey] = (ov, ev, False)
+                continue
+            delta = ev - ov
+            ok = abs(delta) <= tol + 1e-6
+            if not ok:
+                failed_fields.append(label)
+                per_metric_fail[label] += 1
+                mismatches.append((short, label, ov, ev, delta))
+            cells[okey] = (ov, ev, ok)
+        if not failed_fields:
+            n_pass += 1
+        hero_rows.append({
+            "short": short,
+            "id": hd["hero_id"],
+            "cells": cells,
+            "ok": not failed_fields,
+            "failed": failed_fields,
+        })
+
+    n_total = len(heroes)
+    n_fail = n_total - n_pass
+    lines = [
+        "# Patch 7.42 All-127 Hero Oracle Parity",
+        "",
+        f"- Oracle source: {oracle_src}",
+        f"- Engine library: `{lib_path}`",
+        f"- Heroes checked: {n_total} (Patch 7.42 `include/dota2_heroes_742.h`)",
+        "- Engine probe: `D2_MODE_5V5`, `d2_set_lineup` + `d2_reset_batch` in batches of 10",
+        "- Metrics: `max_hp`, `max_mp`, `armor`, `move_speed`, `attack_range`, `base_dmg`, `magic_resist`",
+        f"- Result: **{n_pass}/{n_total} heroes PASS** ({n_fail} mismatched, {len(mismatches)} field mismatches)",
+        "",
+        "| Hero | ID | Max HP | Max MP | Armor | Move Speed | Attack Range | Base Damage | Magic Resist | Status |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|:---:|",
+    ]
+    for r in hero_rows:
+        cells_out = []
+        for okey, label, field, tol in ALL127_METRICS:
+            ov, ev, ok = r["cells"][okey]
+            if ev is None:
+                cells_out.append("n/a")
+            elif ok:
+                cells_out.append(_fmt(ev))
+            else:
+                cells_out.append(f"**{_fmt(ev)}** (≠ {_fmt(ov)})")
+        status = "PASS" if r["ok"] else "FAIL"
+        lines.append(
+            f"| {r['short']} | {r['id']} | " + " | ".join(cells_out) + f" | {status} |"
+        )
+    if mismatches:
+        lines += [
+            "",
+            "## Mismatches",
+            "",
+            "| Hero | Field | 7.42 Oracle | dota2.c | Delta |",
+            "|---|---|---:|---:|---:|",
+        ]
+        for short, label, ov, ev, delta in mismatches:
+            dstr = f"{delta:+.3f}" if math.isfinite(delta) else "n/a"
+            lines.append(f"| {short} | {label} | {_fmt(ov)} | {_fmt(ev)} | {dstr} |")
+    else:
+        lines += ["", f"All {n_total} heroes match the 7.42 oracle on all 7 lvl-1 metrics."]
+    report = "\n".join(lines) + "\n"
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(report, encoding="utf-8")
+
+    if n_fail == 0:
+        sys.stdout.write(
+            f"all-127 oracle parity: {n_pass}/{n_total} heroes PASS ({oracle_src})\n"
+        )
+    else:
+        sys.stdout.write(
+            f"all-127 oracle parity: {n_pass}/{n_total} heroes PASS "
+            f"({n_fail} mismatched, {len(mismatches)} field mismatches)\n"
+        )
+        field_summary = ", ".join(
+            f"{label}: {count}" for label, count in per_metric_fail.items() if count
+        )
+        if field_summary:
+            sys.stdout.write(f"  mismatches by field: {field_summary}\n")
+        for r in hero_rows:
+            if not r["ok"]:
+                sys.stdout.write(f"  FAIL {r['short']}: {', '.join(r['failed'])}\n")
+    sys.stdout.write(f"report: {out_path}\n")
+    if strict and n_fail > 0:
+        return 1
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Verify live D2EnvState SF stats against the 7.42 oracle.")
     ap.add_argument("--lib", default=str(DEFAULT_LIB), help="Path to libdota2_cpu.so")
     ap.add_argument("--oracle-dir", default=None, help="Directory with static_live.json / values_live.json")
     ap.add_argument("--strict", action="store_true", help="Exit non-zero on any metric mismatch")
     ap.add_argument("--out", default=None, help="Write Markdown report to this path")
+    ap.add_argument("--all-127", action="store_true",
+                    help="Verify all 127 Patch 7.42 heroes in 5v5 mode")
+    ap.add_argument("--out-127", default=str(DEFAULT_OUT_127),
+                    help="Markdown report path for --all-127")
     args = ap.parse_args(argv)
 
     oracle_dir = Path(args.oracle_dir) if args.oracle_dir else None
-    oracle, oracle_src = load_oracle(oracle_dir)
     lib_path = Path(args.lib)
+    if args.all_127:
+        return run_all_127(lib_path, oracle_dir, Path(args.out_127), args.strict)
+
+    oracle, oracle_src = load_oracle(oracle_dir)
     reset, post = probe_engine(lib_path)
 
     rows, fails = build_table(oracle, reset, post)
