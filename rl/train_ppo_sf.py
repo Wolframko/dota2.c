@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""High-throughput Self-Play PPO trainer for 1v1 Mid Shadow Fiend (dota2.c).
+"""High-throughput Self-Play PPO trainer for 1v1 Shadow Fiend & 5v5 Dota (dota2.c).
 
 * ActorCriticSF: ~1.5M-param residual MLP with factored action heads
-  (cmd categorical 12 + aim 8-dir categorical & continuous 2D refine + target categorical 16).
+  (cmd categorical 12 / 19 in 5v5 + aim 8-dir categorical & continuous 2D
+  refine + target categorical 16 / 67 in 5v5 covering items 0..66,
+  towers/barracks 0..35 and creeps 0..63).
 * Zero-copy vectorized engine via `Dota2VecEnv` (CPU or CUDA, 4096+ parallel envs).
-* League / opponent pool: 80% latest self-play + 20% past checkpoints & Scripted SF Bot.
-* Every update + eval winrate vs Scripted SF Bot is logged to MLflow
+* Optional Behavioral Cloning warmup from `rl/export_bc_dataset.py` `.npz`
+  datasets (`--bc-dataset PATH.npz --bc-epochs N`) before self-play PPO.
+* League / opponent pool: 80% latest self-play + 20% past checkpoints & Scripted Bot.
+* Every update + eval winrate vs Scripted Bot is logged to MLflow
   (http://127.0.0.1:18930/api/2.0/mlflow, experiment `dota2-c-rl`), and the best
   checkpoint is auto-uploaded to Hugging Face (`wolframko/dota-world-model`).
 
 Examples:
   python3 rl/train_ppo_sf.py --smoke-cpu
+  python3 rl/train_ppo_sf.py --mode 5v5 --bc-dataset build/replays/bc_dataset.npz --bc-epochs 3
   python3 rl/train_ppo_sf.py --device cpu --num-envs 8 --rollout-steps 16 --updates 2 --smoke
   python3 rl/train_ppo_sf.py --device cuda --num-envs 4096 --rollout-steps 64 --updates 2000
 """
@@ -43,11 +48,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "rl"))
 import env_wrapper as ew  # noqa: E402
 
-NUM_CMD = ew.NUM_CMD  # 12
-NUM_CMD_5V5 = ew.NUM_CMD_5V5  # 15
+NUM_CMD = ew.NUM_CMD  # 12 (1v1 checkpoint compatibility)
+NUM_CMD_5V5 = ew.NUM_CMD_5V5  # 19 commands (0..18)
 NUM_AIM8 = 8
 NUM_TARGET = 16
-NUM_TARGET_5V5 = 64
+NUM_TARGET_5V5 = 67  # 0..66 items, 0..35 towers/barracks, 0..63 creeps
 
 
 # ---------------------------------------------------------------------------
@@ -203,20 +208,24 @@ def policy_outputs_to_env_tuple(
     is_buy = cmd == ew.CMD_BUY_ITEM
     is_tower = cmd == ew.CMD_ATTACK_TOWER
     is_creep = cmd == ew.CMD_ATTACK_CREEP
+    is_level = cmd == ew.CMD_LEVEL_UP
+    is_ward = cmd == ew.CMD_PLACE_WARD
+    is_courier = cmd == ew.CMD_COURIER
     tgt = tcl.clone()
     is_5v5 = (mode == ew.D2_MODE_5V5) or (agent_count == 10) or (slot_offset > 0)
     if is_5v5:
         slots = (slot_offset + torch.arange(agent_count, device=dev, dtype=torch.long)).view(1, -1)
         enemy_slots = torch.where(slots < 5, 5 + (tcl % 5), tcl % 5)
+        zero = torch.zeros_like(tcl)
+        tgt = zero
         tgt = torch.where(is_hero, enemy_slots, tgt)
-        tgt = torch.where(is_item, tcl % 6, tgt)
-        tgt = torch.where(is_buy, tcl % 6, tgt)
-        tgt = torch.where(is_tower, tcl % 24, tgt)
-        tgt = torch.where(is_creep, tcl % 64, tgt)
-        zero_cmds = (cmd == ew.CMD_PLACE_WARD) | (cmd == ew.CMD_ATTACK_ROSHAN) | (cmd == ew.CMD_BUYBACK)
-        known = is_hero | is_item | is_buy | is_tower | is_creep | zero_cmds
-        tgt = torch.where(known, tgt, torch.zeros_like(tcl))
-        tgt = torch.where(zero_cmds, torch.zeros_like(tgt), tgt)
+        tgt = torch.where(is_item, tcl % 8, tgt)       # inv slots 0..5 + Roshan drops 6/7
+        tgt = torch.where(is_buy, tcl % 67, tgt)       # item IDs 0..66 (0 = no-op)
+        tgt = torch.where(is_level, tcl % 5, tgt)      # Q/W/E/R/all-stats
+        tgt = torch.where(is_ward, tcl % 2, tgt)       # observer/sentry
+        tgt = torch.where(is_courier, tcl % 4, tgt)    # deliver/return/burst/secret
+        tgt = torch.where(is_tower, tcl % 36, tgt)     # towers 0..23 + barracks 24..35
+        tgt = torch.where(is_creep, tcl % 64, tgt)     # creeps 0..63
     else:
         hero_slot = torch.tensor([5 if i == 0 else 0 for i in range(agent_count)], device=dev, dtype=torch.long)
         tgt = torch.where(is_hero, hero_slot.view(1, -1).expand(N, -1), tgt)
@@ -482,10 +491,213 @@ def evaluate_vs_scripted(
 
 
 # ---------------------------------------------------------------------------
+# Behavioral Cloning warmup from rl/export_bc_dataset.py .npz datasets
+# ---------------------------------------------------------------------------
+def load_bc_dataset(path: str, obs_dim: int) -> Dict[str, Optional[np.ndarray]]:
+    with np.load(path, allow_pickle=False) as z:
+        if "obs" not in z.files or "cmd" not in z.files:
+            raise ValueError(f"{path}: BC dataset must contain at least obs and cmd arrays")
+        obs_raw = z["obs"].astype(np.float32)
+        obs = obs_raw.reshape(-1, obs_raw.shape[-1])
+        if obs.shape[-1] != int(obs_dim):
+            raise ValueError(f"{path}: obs dim {obs.shape[-1]} != model obs_dim {obs_dim}")
+        n = obs.shape[0]
+        cmd = z["cmd"].reshape(-1).astype(np.int64) if z["cmd"].size == n else z["cmd"].reshape(-1)[:n].astype(np.int64)
+        aim_bin = (z["aim_bin_8"].reshape(-1).astype(np.int64)
+                   if "aim_bin_8" in z.files else np.zeros(n, dtype=np.int64))
+        aim_dx = (z["aim_dx"].reshape(-1).astype(np.float32)
+                  if "aim_dx" in z.files else None)
+        aim_dy = (z["aim_dy"].reshape(-1).astype(np.float32)
+                  if "aim_dy" in z.files else None)
+        target_idx = (z["target_idx"].reshape(-1).astype(np.int64)
+                      if "target_idx" in z.files else np.zeros(n, dtype=np.int64))
+        has_order = (z["has_order"].reshape(-1).astype(bool)
+                     if "has_order" in z.files else np.ones(n, dtype=bool))
+        alive = (z["alive"].reshape(-1).astype(bool)
+                 if "alive" in z.files else np.ones(n, dtype=bool))
+        value_target = (z["value_target"].astype(np.float32)
+                        if "value_target" in z.files else None)
+    if value_target is not None:
+        value_target = value_target.reshape(n) if value_target.size == n else None
+    return {
+        "obs": obs,
+        "cmd": cmd,
+        "aim_bin_8": aim_bin,
+        "aim_dx": aim_dx,
+        "aim_dy": aim_dy,
+        "target_idx": target_idx,
+        "has_order": has_order,
+        "alive": alive,
+        "value_target": value_target,
+    }
+
+
+def run_bc_warmup(
+    model: ActorCriticSF,
+    opt: torch.optim.Optimizer,
+    dataset_path: str,
+    epochs: int,
+    batch_size: int,
+    device,
+    amp_ctx,
+    mlf: "MLflowLogger",
+    max_grad_norm: float = 0.5,
+) -> Dict[str, float]:
+    """Warm up ActorCriticSF with BC cross-entropy + aim regression before PPO."""
+    data = load_bc_dataset(dataset_path, model.obs_dim)
+    obs_np = data["obs"]
+    cmd_np = data["cmd"]
+    alive = data["alive"]
+    finite = np.isfinite(obs_np).all(axis=1)
+    cmd_valid = (cmd_np >= 0) & (cmd_np < model.num_cmd)
+    keep = alive & finite & cmd_valid
+    if not keep.any():
+        raise SystemExit(f"BC dataset {dataset_path} has no valid alive samples for this model")
+    idx = np.where(keep)[0]
+    n = int(idx.shape[0])
+
+    obs_t = torch.from_numpy(obs_np[idx]).float().to(device)
+    cmd_t = torch.from_numpy(cmd_np[idx]).long().to(device)
+
+    aim_bin_np = data["aim_bin_8"][idx]
+    aim_bin_ok = (aim_bin_np >= 0) & (aim_bin_np < NUM_AIM8)
+    has_order = data["has_order"][idx].astype(bool)
+    aim_valid_np = has_order & aim_bin_ok
+    aim_bin_safe = np.where(aim_bin_ok, aim_bin_np, 0).astype(np.int64)
+    aim_mask_t = torch.from_numpy(aim_valid_np).to(device)
+    aim_bin_t = torch.from_numpy(aim_bin_safe).long().to(device)
+
+    dirs_np = np.asarray(ew.AIM_DIRS, dtype=np.float32)
+    if data["aim_dx"] is not None and data["aim_dy"] is not None:
+        aim_xy_np = np.stack([data["aim_dx"][idx], data["aim_dy"][idx]], axis=-1).astype(np.float32)
+        bad = ~np.isfinite(aim_xy_np).all(axis=1)
+        if bad.any():
+            aim_xy_np[bad] = dirs_np[aim_bin_safe[bad]]
+    else:
+        aim_xy_np = dirs_np[aim_bin_safe]
+    aim_xy_t = torch.from_numpy(aim_xy_np).float().to(device)
+    dirs_t = torch.as_tensor(dirs_np, dtype=torch.float32, device=device)
+
+    tgt_np = data["target_idx"][idx]
+    tgt_valid_np = (has_order & aim_bin_ok & (tgt_np >= 0) & (tgt_np < model.num_target))
+    tgt_mask_t = torch.from_numpy(tgt_valid_np).to(device)
+    tgt_t = torch.from_numpy(np.where(tgt_valid_np, tgt_np, 0)).long().to(device)
+
+    val_t = None
+    val_mask_t = None
+    if data["value_target"] is not None:
+        val_np = data["value_target"][idx].astype(np.float32)
+        val_mask_np = np.isfinite(val_np)
+        val_t = torch.from_numpy(np.where(val_mask_np, val_np, 0.0)).float().to(device)
+        val_mask_t = torch.from_numpy(val_mask_np).to(device)
+
+    batch_size = max(1, min(int(batch_size), n))
+    model.train()
+    last_metrics: Dict[str, float] = {}
+    print(
+        f"[bc] dataset={dataset_path} samples={n:,} epochs={epochs} batch={batch_size} "
+        f"cmd={model.num_cmd} target={model.num_target}",
+        flush=True,
+    )
+    for epoch in range(1, max(0, int(epochs)) + 1):
+        perm = torch.randperm(n, device=device)
+        sum_loss = sum_cmd_l = sum_aim_l = sum_ref_l = sum_tgt_l = sum_val_l = 0.0
+        sum_cmd_ok = sum_aim_ok = sum_tgt_ok = sum_top1_ok = 0.0
+        aim_total = 0.0
+        tgt_total = 0.0
+        for s in range(0, n, batch_size):
+            ii = perm[s : s + batch_size]
+            nb = int(ii.shape[0])
+            with amp_ctx():
+                out = model(obs_t[ii])
+                cmd_logits = out["cmd_logits"].float()
+                loss_cmd = F.cross_entropy(cmd_logits, cmd_t[ii])
+                pred_cmd = cmd_logits.argmax(dim=-1)
+                cmd_ok = (pred_cmd == cmd_t[ii]).float()
+
+                am = aim_mask_t[ii]
+                aim_ok = torch.ones_like(cmd_ok)
+                loss_aim = cmd_logits.sum() * 0.0
+                loss_ref = cmd_logits.sum() * 0.0
+                if bool(am.any().item()):
+                    aim_logits = out["aim8_logits"].float()[am]
+                    loss_aim = F.cross_entropy(aim_logits, aim_bin_t[ii][am])
+                    aim_ok[am] = (aim_logits.argmax(dim=-1) == aim_bin_t[ii][am]).float()
+                    base = dirs_t[aim_bin_t[ii][am]]
+                    residual = ((aim_xy_t[ii][am] - base) / 0.25).clamp(-1.0, 1.0)
+                    ref_pred = out["ref_mean"].float()[am]
+                    loss_ref = F.mse_loss(ref_pred, residual)
+
+                tm = tgt_mask_t[ii]
+                tgt_ok = torch.ones_like(cmd_ok)
+                loss_tgt = cmd_logits.sum() * 0.0
+                if bool(tm.any().item()):
+                    tgt_logits = out["target_logits"].float()[tm]
+                    loss_tgt = F.cross_entropy(tgt_logits, tgt_t[ii][tm])
+                    tgt_ok[tm] = (tgt_logits.argmax(dim=-1) == tgt_t[ii][tm]).float()
+
+                loss_val = cmd_logits.sum() * 0.0
+                if val_t is not None and val_mask_t is not None:
+                    vm = val_mask_t[ii]
+                    if bool(vm.any().item()):
+                        loss_val = F.mse_loss(out["value"].float()[vm], val_t[ii][vm])
+
+                loss = loss_cmd + 0.5 * loss_aim + loss_ref + 0.5 * loss_tgt + 0.1 * loss_val
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
+            opt.step()
+            with torch.no_grad():
+                top1_ok = cmd_ok * aim_ok * tgt_ok
+                sum_loss += float(loss.item()) * nb
+                sum_cmd_l += float(loss_cmd.item()) * nb
+                sum_aim_l += float(loss_aim.item()) * nb
+                sum_ref_l += float(loss_ref.item()) * nb
+                sum_tgt_l += float(loss_tgt.item()) * nb
+                sum_val_l += float(loss_val.item()) * nb
+                sum_cmd_ok += float(cmd_ok.sum().item())
+                sum_top1_ok += float(top1_ok.sum().item())
+                n_am = int(am.sum().item())
+                n_tm = int(tm.sum().item())
+                if n_am > 0:
+                    sum_aim_ok += float(aim_ok[am].sum().item())
+                    aim_total += n_am
+                if n_tm > 0:
+                    sum_tgt_ok += float(tgt_ok[tm].sum().item())
+                    tgt_total += n_tm
+        metrics = {
+            "bc/loss": sum_loss / max(n, 1),
+            "bc/cmd_loss": sum_cmd_l / max(n, 1),
+            "bc/aim_loss": sum_aim_l / max(n, 1),
+            "bc/ref_loss": sum_ref_l / max(n, 1),
+            "bc/target_loss": sum_tgt_l / max(n, 1),
+            "bc/value_loss": sum_val_l / max(n, 1),
+            "bc/cmd_acc": sum_cmd_ok / max(n, 1),
+            "bc/aim_acc": sum_aim_ok / max(aim_total, 1.0),
+            "bc/target_acc": sum_tgt_ok / max(tgt_total, 1.0),
+            "bc/top1_action_acc": sum_top1_ok / max(n, 1),
+            "bc/top1_acc": sum_top1_ok / max(n, 1),
+        }
+        last_metrics = metrics
+        print(
+            f"[bc {epoch:3d}/{epochs}] loss={metrics['bc/loss']:.4f} "
+            f"cmd_l={metrics['bc/cmd_loss']:.4f} aim_l={metrics['bc/aim_loss']:.4f} "
+            f"ref_l={metrics['bc/ref_loss']:.4f} tgt_l={metrics['bc/target_loss']:.4f} "
+            f"cmd_acc={metrics['bc/cmd_acc']:.3f} aim_acc={metrics['bc/aim_acc']:.3f} "
+            f"tgt_acc={metrics['bc/target_acc']:.3f} "
+            f"top1_acc={metrics['bc/top1_action_acc']:.3f}",
+            flush=True,
+        )
+        mlf.log_metrics(metrics, epoch)
+    model.eval()
+    return last_metrics
+
+
+# ---------------------------------------------------------------------------
 # Main PPO training loop
 # ---------------------------------------------------------------------------
 def parse_args():
-    p = argparse.ArgumentParser(description="Self-Play PPO trainer for 1v1 Shadow Fiend (dota2.c)")
+    p = argparse.ArgumentParser(description="Self-Play PPO trainer for 1v1 Shadow Fiend / 5v5 Dota (dota2.c)")
     p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     p.add_argument("--num-envs", type=int, default=None, help="parallel envs (default 8 cpu / 4096 cuda)")
     p.add_argument("--rollout-steps", type=int, default=None, help="env steps per update (default 16 cpu / 64 cuda)")
@@ -518,6 +730,11 @@ def parse_args():
     p.add_argument("--hf-repo", type=str, default="wolframko/dota-world-model")
     p.add_argument("--hf-path", type=str, default="checkpoints/dota2c_sf_ppo_best.pt")
     p.add_argument("--no-hf", action="store_true")
+    p.add_argument("--bc-dataset", type=str, default=None,
+                   help="optional .npz Behavioral Cloning dataset from rl/export_bc_dataset.py")
+    p.add_argument("--bc-epochs", type=int, default=3,
+                   help="BC warmup epochs before self-play PPO (used with --bc-dataset)")
+    p.add_argument("--bc-batch-size", type=int, default=4096)
     p.add_argument("--smoke", action="store_true", help="fast smoke test (tiny rollout, 1 eval env, 1 update)")
     p.add_argument("--smoke-cpu", action="store_true",
                    help="2 fast CPU PPO updates with num_envs=4, rollout_steps=16, graceful without MLflow/HF")
@@ -608,9 +825,6 @@ def main():
     if int(env.agents_per_env) != A:
         raise SystemExit(f"env agents_per_env={env.agents_per_env} does not match expected {A} for mode {args.mode}")
 
-    league = LeaguePool(model_kwargs, device, max_models=3)
-    league.add_snapshot(model)  # initial frozen copy
-
     ckpt_dir = Path(args.checkpoint_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     if mode_int == ew.D2_MODE_5V5:
@@ -636,12 +850,16 @@ def main():
         "lam": args.lam,
         "clip": args.clip,
         "n_params": n_params,
+        "num_cmd": model.num_cmd,
+        "num_target": model.num_target,
         "obs_dim": ew.D2_OBS_DIM,
         "hidden": model_kwargs["hidden"],
         "blocks": model_kwargs["blocks"],
         "league_frac": args.league_frac,
         "seed": args.seed,
         "map_path": args.map_path or "synthetic_mid",
+        "bc_dataset": args.bc_dataset or "",
+        "bc_epochs": int(args.bc_epochs) if args.bc_dataset else 0,
         "smoke_cpu": bool(args.smoke_cpu),
     }
     mlf_timeout = 2.0 if args.smoke_cpu else 5.0
@@ -650,6 +868,21 @@ def main():
         f"sf-ppo-{time.strftime('%Y%m%d-%H%M%S')}", run_params, timeout=mlf_timeout,
     )
     hf = HFUploader(None if args.no_hf else args.hf_repo)
+    amp_ctx = (lambda: torch.autocast(device_type="cuda", dtype=torch.bfloat16)) if (use_cuda and args.bf16) else (lambda: _NullCtx())
+
+    # Optional Behavioral Cloning warmup BEFORE self-play PPO / league snapshot.
+    if args.bc_dataset:
+        if int(args.bc_epochs) <= 0:
+            raise SystemExit("--bc-epochs must be > 0 when --bc-dataset is provided")
+        if not Path(args.bc_dataset).exists():
+            raise SystemExit(f"BC dataset not found: {args.bc_dataset}")
+        run_bc_warmup(
+            model, opt, args.bc_dataset, int(args.bc_epochs), int(args.bc_batch_size),
+            device, amp_ctx, mlf, max_grad_norm=float(args.max_grad_norm),
+        )
+
+    league = LeaguePool(model_kwargs, device, max_models=3)
+    league.add_snapshot(model)  # initial frozen copy (post-BC when BC warmup ran)
 
     # Per-env league assignment: 80% self-play (both agents from latest policy), 20% league
     n_league = int(round(N * args.league_frac))
@@ -678,7 +911,6 @@ def main():
     done_buf = torch.zeros((T, N), dtype=torch.float32, device=device)
     valid_buf = torch.zeros((T, N, A), dtype=torch.float32, device=device)
 
-    amp_ctx = (lambda: torch.autocast(device_type="cuda", dtype=torch.bfloat16)) if (use_cuda and args.bf16) else (lambda: _NullCtx())
     best_metric = -1e9
     best_winrate = -1.0
     global_step = 0
