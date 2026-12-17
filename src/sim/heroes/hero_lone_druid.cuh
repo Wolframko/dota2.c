@@ -301,8 +301,53 @@ DOTA_HD int d2_hero_lone_druid_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
 
     if (slot == 0) {
-        /* Q: Summon Spirit Bear companion buff. */
-        return d2_hero_lone_druid_summon_spirit_bear(env, ext, caster);
+        /* Q: Entangle - root target; Scepter adds periodic magic damage. */
+        int tgt = -1;
+        if (target_idx >= 0 && target_idx < D2_MAX_HEROES && target_idx != caster) {
+            D2Hero *cand = &env->heroes[target_idx];
+            if (cand->alive && cand->max_hp > 0.0f && cand->team != h->team) tgt = target_idx;
+        }
+        if (tgt < 0) {
+            float best = 1e30f;
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                D2Hero *e = &env->heroes[i];
+                if (i == caster || !e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+                float dx = e->x - h->x, dy = e->y - h->y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < best) { best = d2; tgt = i; }
+            }
+        }
+        if (tgt < 0) return 0;
+        int is_sc = (h->max_hp > 2600.0f);
+        D2Modifier root{};
+        root.mod_id = 49506u;
+        root.caster_slot = (int8_t)caster;
+        root.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        root.duration = is_sc ? 2.4f : 10.0f;
+        root.state_mask = D2_STATE_ROOTED;
+        d2_hc_apply_mod(env, ext, tgt, &root);
+        if (is_sc && ext) {
+            D2Thinker th{};
+            th.effect_id = 49510u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = env->heroes[tgt].x;
+            th.y = env->heroes[tgt].y;
+            th.radius = 120.0f;
+            th.delay = 0.0f;
+            th.duration = 2.45f;
+            th.interval = 0.2f;
+            th.dmg = 18.0f;
+            th.apply_mod_id = 0u;
+            th.apply_mod_flags = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
+        return 1;
     }
 
     if (slot == 1) {

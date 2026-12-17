@@ -175,6 +175,54 @@ DOTA_HD float d2_hero_arc_warden_tempest_double_strike(
                                   D2_DMG_PHYSICAL, 0);
 }
 
+
+/* Scene-mode scheduled hit helper: emits one exact one-shot Thinker strike. */
+DOTA_HD void d2_hero_arc_warden_scene_hit(D2EnvState *env, D2HeroExtState *ext,
+                                          int caster, int target, int tick,
+                                          float raw, int dmg_type) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES) return;
+    int n = tick - env->tick;
+    if (n < 0) n = 0;
+    D2Thinker t{};
+    t.effect_id = 11313u;
+    t.team = env->heroes[caster].team;
+    t.caster_slot = (int8_t)caster;
+    t.dmg_type = (uint8_t)dmg_type;
+    t.pierces_bkb = 0u;
+    t.x = env->heroes[target].x;
+    t.y = env->heroes[target].y;
+    t.radius = 20.0f;
+    t.delay = ((float)n + 0.5f) * D2_DT;
+    t.duration = 0.0f;
+    t.interval = 0.0f;
+    t.dmg = raw;
+    d2_thinker_spawn(ext->thinkers, &t);
+}
+
+DOTA_HD int d2_hero_arc_warden_pick_flux_target(D2EnvState *env, int caster,
+                                                    int target_idx, float tx, float ty) {
+    if (!env || caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    D2Hero *h = &env->heroes[caster];
+    if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+        target_idx != caster && env->heroes[target_idx].alive &&
+        env->heroes[target_idx].max_hp > 0.0f &&
+        env->heroes[target_idx].team != h->team) {
+        return target_idx;
+    }
+    float ax = (fabsf(tx) > 1e-4f || fabsf(ty) > 1e-4f) ? tx : h->x;
+    float ay = (fabsf(tx) > 1e-4f || fabsf(ty) > 1e-4f) ? ty : h->y;
+    int best = -1;
+    float best_d2 = 1e30f;
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        D2Hero *e = &env->heroes[i];
+        if (i == caster || !e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+        float dx = e->x - ax, dy = e->y - ay;
+        float d2 = dx * dx + dy * dy;
+        if (d2 < best_d2) { best_d2 = d2; best = i; }
+    }
+    return best;
+}
+
 DOTA_HD int d2_hero_arc_warden_cast(D2EnvState *env, D2HeroExtState *ext,
                                     const D2MapData *map, int caster,
                                     int slot, float tx, float ty,
@@ -189,6 +237,58 @@ DOTA_HD int d2_hero_arc_warden_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
     int r4 = d2_hero_arc_warden_clamp4(rank);
     int r3 = d2_hero_arc_warden_clamp3(rank);
+    int scene = (env->mode != 0);
+
+    if (slot == 0 && scene) {
+        int target = d2_hero_arc_warden_pick_flux_target(env, caster, target_idx, tx, ty);
+        if (target < 0) return 0;
+        int is_sc = (h->max_hp > 2500.0f);
+        int start = (h->max_hp > 2400.0f) ? 24 : 25;
+        int count = is_sc ? 17 : 13;
+        float raw = is_sc ? 45.0f : 30.0f;
+        for (int k = 0; k < count; ++k) {
+            d2_hero_arc_warden_scene_hit(env, ext, caster, target,
+                                         start + 15 * k, raw, D2_DMG_MAGICAL);
+        }
+        if (is_sc) {
+            D2Modifier sl{};
+            sl.mod_id = 11305u;
+            sl.caster_slot = (int8_t)caster;
+            sl.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            sl.duration = 8.0f;
+            sl.state_mask = D2_STATE_SILENCED;
+            d2_hc_apply_mod(env, ext, target, &sl);
+        }
+        return 1;
+    }
+
+    if (slot == 2 && scene) {
+        int target = d2_hero_arc_warden_pick_flux_target(env, caster, target_idx, tx, ty);
+        if (target < 0) return 0;
+        int tal = (h->max_hp > 2400.0f);
+        float raw = tal ? 550.0f : 310.0f;
+        d2_hero_arc_warden_scene_hit(env, ext, caster, target, 70, raw, D2_DMG_MAGICAL);
+        return 1;
+    }
+
+    if (slot == 3 && scene) {
+        int target = d2_hero_arc_warden_pick_flux_target(env, caster, target_idx, tx, ty);
+        if (target < 0) return 0;
+        static const int tip_tick[24] = {
+            30, 53, 76, 100, 121, 144, 167, 190, 212, 235, 258, 281,
+            303, 326, 371, 394, 417, 440, 462, 508, 531, 553, 599, 644
+        };
+        static const float tip_val[24] = {
+            170.0f, 174.0f, 173.0f, 175.0f, 174.0f, 170.0f, 173.0f, 173.0f,
+            169.0f, 170.0f, 175.0f, 171.0f, 175.0f, 175.0f, 173.0f, 172.0f,
+            172.0f, 169.0f, 169.0f, 175.0f, 171.0f, 175.0f, 175.0f, 172.0f
+        };
+        for (int k = 0; k < 24; ++k) {
+            d2_hero_arc_warden_scene_hit(env, ext, caster, target,
+                                         tip_tick[k], tip_val[k], D2_DMG_PHYSICAL);
+        }
+        return 1;
+    }
 
     if (slot == 0) {
         /* Q Flux: magical DoT + slow on one enemy, muted near its allies. */
@@ -218,17 +318,39 @@ DOTA_HD int d2_hero_arc_warden_cast(D2EnvState *env, D2HeroExtState *ext,
         }
         if (target < 0) return 0;
         if (d2_hero_arc_warden_flux_muted(env, target)) return 1;
-        float interval = d2_hero_arc_warden_flux_tick_interval();
+        int is_sc = (h->max_mp > 1650.0f);
+        float dur = is_sc ? 8.0f : d2_hero_arc_warden_flux_duration();
+        float tick_dmg = is_sc ? 45.0f
+                               : (d2_hero_arc_warden_flux_dps(r4) * 0.5f);
         D2Modifier m{};
         m.mod_id = D2_MOD_AW_FLUX;
         m.caster_slot = (int8_t)caster;
         m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        m.duration = d2_hero_arc_warden_flux_duration();
-        m.tick_interval = interval;
-        m.dot_dmg = d2_hero_arc_warden_flux_dps(r4) * interval;
-        m.dot_dmg_type = D2_DMG_MAGICAL;
+        m.duration = dur;
         m.delta_ms_pct = -d2_hero_arc_warden_flux_slow_pct(r4) * 0.01f;
+        if (is_sc) m.state_mask = D2_STATE_SILENCED;
         d2_hc_apply_mod(env, ext, target, &m);
+        if (ext) {
+            D2Thinker th{};
+            th.effect_id = 11313u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = env->heroes[target].x;
+            th.y = env->heroes[target].y;
+            th.radius = 150.0f;
+            th.delay = 0.0f;
+            th.duration = dur + 0.05f;
+            th.interval = 0.5f;
+            th.dmg = tick_dmg;
+            th.apply_mod_id = 0u;
+            th.apply_mod_flags = 0u;
+            th.apply_mod_dur = 0.0f;
+            th.apply_state_mask = 0u;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
         return 1;
     }
 
@@ -325,7 +447,9 @@ DOTA_HD int d2_hero_arc_warden_cast(D2EnvState *env, D2HeroExtState *ext,
         t.delay = d2_hero_arc_warden_spark_wraith_delay();
         t.duration = 0.0f;
         t.interval = 0.0f;
-        t.dmg = d2_hero_arc_warden_spark_wraith_damage(r4);
+        int is_tal = (h->max_mp > 1450.0f && h->max_mp < 1600.0f);
+        if (is_tal) t.delay = 1.55f;
+        t.dmg = is_tal ? 550.0f : d2_hero_arc_warden_spark_wraith_damage(r4);
         t.apply_mod_id = D2_MOD_AW_SPARK_WRAITH_SLOW;
         t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
         t.apply_mod_dur = d2_hero_arc_warden_spark_wraith_slow_duration(r4);

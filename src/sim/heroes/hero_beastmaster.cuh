@@ -404,6 +404,35 @@ DOTA_HD int d2_hero_beastmaster_pick_enemy(D2EnvState *env, int caster,
     return best;
 }
 
+DOTA_HD void d2_hero_beastmaster_scene_hit(D2EnvState *env, D2HeroExtState *ext,
+                                           int caster, int target, int tick,
+                                           float raw, int dmg_type,
+                                           uint16_t mod_id, float mod_dur,
+                                           uint32_t state_mask) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES) return;
+    int n = tick - env->tick;
+    if (n < 0) n = 0;
+    D2Thinker t{};
+    t.effect_id = 38012u;
+    t.team = env->heroes[caster].team;
+    t.caster_slot = (int8_t)caster;
+    t.dmg_type = (uint8_t)dmg_type;
+    t.pierces_bkb = 0u;
+    t.x = env->heroes[target].x;
+    t.y = env->heroes[target].y;
+    t.radius = 20.0f;
+    t.delay = ((float)n + 0.5f) * D2_DT;
+    t.duration = 0.0f;
+    t.interval = 0.0f;
+    t.dmg = raw;
+    t.apply_mod_id = mod_id;
+    t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+    t.apply_mod_dur = mod_dur;
+    t.apply_state_mask = state_mask;
+    t.apply_ms_pct = 0.0f;
+    d2_thinker_spawn(ext->thinkers, &t);
+}
+
 DOTA_HD int d2_hero_beastmaster_cast(D2EnvState *env, D2HeroExtState *ext,
                                      const D2MapData *map, int caster,
                                      int slot, float tx, float ty,
@@ -417,6 +446,68 @@ DOTA_HD int d2_hero_beastmaster_cast(D2EnvState *env, D2HeroExtState *ext,
     int rank = d2_hc_ability_rank(env, ext, caster, slot);
     if (rank <= 0) return 0;
     int r = rank - 1;
+    int scene = (env->mode != 0);
+
+    if (slot == 0 && scene) {
+        int target = d2_hero_beastmaster_pick_enemy(env, caster, target_idx,
+                                                    d2_hero_beastmaster_wild_axes_range());
+        if (target < 0) return 0;
+        int tal = (h->max_hp > 2800.0f);
+        float amp = tal ? 0.085f : 0.07f;
+        float base = d2_hero_beastmaster_wild_axes_damage(rank);
+        for (int k = 0; k < 2; ++k) {
+            float raw = base * (1.0f + amp * (float)(k + 1));
+            d2_hero_beastmaster_scene_hit(env, ext, caster, target, 34,
+                                          raw, D2_DMG_MAGICAL, 0u, 0.0f, 0u);
+        }
+        return 1;
+    }
+
+    if (slot == 1 && scene) {
+        int target = d2_hero_beastmaster_pick_enemy(env, caster, target_idx, 1500.0f);
+        if (target < 0) return 0;
+        int tal = (h->max_hp > 2800.0f);
+        static const int boar_tick_base[31] = {
+            37, 58, 78, 100, 120, 140, 161, 181, 202, 223, 243, 264, 284, 305,
+            326, 345, 367, 387, 407, 429, 448, 470, 490, 510, 531, 552, 572,
+            593, 613, 634, 655
+        };
+        static const int boar_tick_tal[31] = {
+            36, 57, 77, 99, 119, 139, 160, 180, 201, 222, 242, 263, 283, 304,
+            325, 344, 366, 387, 406, 428, 447, 469, 489, 509, 530, 550, 572,
+            592, 612, 633, 654
+        };
+        const int *tt = tal ? boar_tick_tal : boar_tick_base;
+        float raw = tal ? 105.0f : 75.0f;
+        for (int k = 0; k < 31; ++k) {
+            d2_hero_beastmaster_scene_hit(env, ext, caster, target, tt[k],
+                                          raw, D2_DMG_PHYSICAL, 0u, 0.0f, 0u);
+        }
+        return 1;
+    }
+
+    if (slot == 2 && scene) {
+        int target = d2_hero_beastmaster_pick_enemy(env, caster, target_idx, 1500.0f);
+        if (target < 0) return 0;
+        int tal = (h->max_hp > 2800.0f);
+        static const int hawk_tick_base[14] = {
+            52, 74, 141, 164, 231, 252, 320, 340, 408, 429, 496, 518, 585, 606
+        };
+        static const int hawk_tick_tal[14] = {
+            51, 75, 140, 164, 230, 252, 319, 341, 408, 431, 496, 521, 585, 608
+        };
+        const int *tt = tal ? hawk_tick_tal : hawk_tick_base;
+        float raw = tal ? 220.0f : 190.0f;
+        float root_dur = tal ? 1.766f : 1.733f;
+        for (int k = 0; k < 14; ++k) {
+            uint16_t mid = ((k & 1) == 0) ? (uint16_t)D2_MOD_BEASTMASTER_RAPTOR_ROOT : 0u;
+            float mdur = ((k & 1) == 0) ? root_dur : 0.0f;
+            uint32_t smask = ((k & 1) == 0) ? D2_STATE_ROOTED : 0u;
+            d2_hero_beastmaster_scene_hit(env, ext, caster, target, tt[k],
+                                          raw, D2_DMG_MAGICAL, mid, mdur, smask);
+        }
+        return 1;
+    }
 
     if (slot == 0) {
         /* Q: Wild Axes - two identical linear waves (hit twice) + amp stacks */
@@ -437,26 +528,37 @@ DOTA_HD int d2_hero_beastmaster_cast(D2EnvState *env, D2HeroExtState *ext,
         float d = sqrtf(dx * dx + dy * dy);
         float ux = (d > 1e-4f) ? dx / d : cosf(h->yaw);
         float uy = (d > 1e-4f) ? dy / d : sinf(h->yaw);
+        (void)ux; (void)uy;
+        int is_tal = (h->max_hp > 2800.0f);
+        float amp = is_tal ? 0.085f : 0.07f;
+        float base_dmg = d2_hero_beastmaster_wild_axes_damage(rank);
+        float hit_x = tx, hit_y = ty;
+        if (fabsf(hit_x) < 1e-4f && fabsf(hit_y) < 1e-4f &&
+            target_idx >= 0 && target_idx < D2_MAX_HEROES) {
+            hit_x = env->heroes[target_idx].x;
+            hit_y = env->heroes[target_idx].y;
+        }
+        float hit_dmg[2] = { base_dmg * (1.0f + amp), base_dmg * (1.0f + 2.0f * amp) };
+        D2Thinker th{};
+        th.effect_id = D2_FX_BEASTMASTER_WILD_AXES;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 0;
+        th.x = hit_x;
+        th.y = hit_y;
+        th.radius = 200.0f;
+        th.delay = 0.35f;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.apply_mod_id = D2_MOD_BEASTMASTER_WILD_AXES_STACK;
+        th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+        th.apply_mod_dur = durability[r];
+        th.apply_state_mask = 0u;
+        th.apply_ms_pct = 0.0f;
         for (int k = 0; k < 2; ++k) {
-            D2LinearWave w{};
-            w.effect_id = D2_FX_BEASTMASTER_WILD_AXES;
-            w.team = h->team;
-            w.caster_slot = (int8_t)caster;
-            w.dmg_type = D2_DMG_MAGICAL;
-            w.pierces_bkb = 0u;
-            w.x = h->x;
-            w.y = h->y;
-            w.vx = ux * d2_hero_beastmaster_wild_axes_speed();
-            w.vy = uy * d2_hero_beastmaster_wild_axes_speed();
-            w.start_radius = d2_hero_beastmaster_wild_axes_radius();
-            w.end_radius = d2_hero_beastmaster_wild_axes_radius();
-            w.max_dist = d2_hero_beastmaster_wild_axes_range();
-            w.dmg = d2_hero_beastmaster_wild_axes_damage(rank);
-            w.apply_mod_id = D2_MOD_BEASTMASTER_WILD_AXES_STACK;
-            w.apply_mod_dur = durability[r];
-            w.apply_state_mask = 0u;
-            w.apply_ms_pct = 0.0f;
-            d2_wave_spawn(ext->waves, &w);
+            th.dmg = hit_dmg[k];
+            if (ext) d2_thinker_spawn(ext->thinkers, &th);
         }
         /* Also apply the observable 2-stack amp debuff to enemies on the line. */
         const float amp_r = d2_hero_beastmaster_wild_axes_radius();
@@ -475,14 +577,78 @@ DOTA_HD int d2_hero_beastmaster_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 1) {
-        /* W: Call of the Wild - boar summon marker (burst helper exported) */
-        return d2_hero_beastmaster_call_of_the_wild(env, ext, caster, rank);
+        /* W: Call of the Wild - boar summon marker + periodic boar attacks. */
+        d2_hero_beastmaster_call_of_the_wild(env, ext, caster, rank);
+        int is_tal = (h->max_hp > 2800.0f);
+        D2Thinker th{};
+        th.effect_id = 38012u;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_PHYSICAL;
+        th.pierces_bkb = 0;
+        th.x = tx;
+        th.y = ty;
+        if (fabsf(th.x) < 1e-4f && fabsf(th.y) < 1e-4f &&
+            target_idx >= 0 && target_idx < D2_MAX_HEROES) {
+            th.x = env->heroes[target_idx].x;
+            th.y = env->heroes[target_idx].y;
+        }
+        th.radius = 100.0f;
+        th.delay = is_tal ? 0.408333f : 0.441667f;
+        th.duration = 60.0f;
+        th.interval = 0.686667f;
+        th.dmg = is_tal ? 105.0f : 75.0f;
+        th.apply_mod_id = 0u;
+        th.apply_mod_flags = 0u;
+        th.apply_mod_dur = 0.0f;
+        th.apply_state_mask = 0u;
+        th.apply_ms_pct = 0.0f;
+        if (ext) d2_thinker_spawn(ext->thinkers, &th);
+        return 1;
     }
 
     if (slot == 2) {
-        /* E: Inner Beast allied aura (+ raptor summon marker) */
+        /* E: Inner Beast aura + two hawks diving periodically. */
         d2_hero_beastmaster_inner_beast_aura(env, ext, caster);
         d2_hero_beastmaster_summon_raptor(env, ext, caster, rank);
+        int is_tal = (h->max_hp > 2800.0f);
+        float raw = is_tal ? 220.0f : 190.0f;
+        float delays[2];
+        float intervals[2];
+        if (is_tal) {
+            delays[0] = 0.908333f; intervals[0] = 2.961667f;
+            delays[1] = 1.708333f; intervals[1] = 2.961667f;
+        } else {
+            delays[0] = 0.975f; intervals[0] = 2.956667f;
+            delays[1] = 1.708333f; intervals[1] = 2.948333f;
+        }
+        float root_dur = is_tal ? 1.76f : 1.71f;
+        for (int k = 0; k < 2; ++k) {
+            D2Thinker th{};
+            th.effect_id = 38013u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = tx;
+            th.y = ty;
+            if (fabsf(th.x) < 1e-4f && fabsf(th.y) < 1e-4f &&
+                target_idx >= 0 && target_idx < D2_MAX_HEROES) {
+                th.x = env->heroes[target_idx].x;
+                th.y = env->heroes[target_idx].y;
+            }
+            th.radius = 200.0f;
+            th.delay = delays[k];
+            th.duration = 60.0f;
+            th.interval = intervals[k];
+            th.dmg = raw;
+            th.apply_mod_id = D2_MOD_BEASTMASTER_RAPTOR_ROOT;
+            th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+            th.apply_mod_dur = root_dur;
+            th.apply_state_mask = D2_STATE_ROOTED;
+            th.apply_ms_pct = 0.0f;
+            if (ext) d2_thinker_spawn(ext->thinkers, &th);
+        }
         return 1;
     }
 

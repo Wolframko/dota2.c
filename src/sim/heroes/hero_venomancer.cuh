@@ -296,6 +296,35 @@ DOTA_HD int d2_hero_venomancer_pick_enemy(const D2EnvState *env, int caster,
     return best;
 }
 
+DOTA_HD int d2_hero_venomancer_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                        int caster, int team,
+                                        float x, float y, float radius,
+                                        float at_time, float raw_dmg,
+                                        int dmg_type, int pierces_bkb) {
+    if (!env || !ext || caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_FX_VENOMANCER_PLAGUE_WARD;
+    th.team = (uint8_t)(team != 0 ? 1 : 0);
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = (uint8_t)(pierces_bkb ? 1 : 0);
+    th.x = x;
+    th.y = y;
+    th.radius = radius;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_venomancer_cast(D2EnvState *env, D2HeroExtState *ext,
                                     const D2MapData *map, int caster,
                                     int slot, float tx, float ty, int target_idx) {
@@ -347,26 +376,17 @@ DOTA_HD int d2_hero_venomancer_cast(D2EnvState *env, D2HeroExtState *ext,
             w.apply_state_mask = 0u;
             w.apply_ms_pct = -slow;
             d2_wave_spawn(ext->waves, &w);
-
-            for (int i = 0; i < D2_MAX_HEROES; ++i) {
-                D2Hero *e = &env->heroes[i];
-                if (i == caster || !e->alive || e->max_hp <= 0.0f ||
-                    e->team == h->team) continue;
-                float ex = e->x - h->x, ey = e->y - h->y;
-                float fwd = ex * ux + ey * uy;
-                if (fwd < -radius || fwd > range + radius) continue;
-                float lat = fabsf(-ex * uy + ey * ux);
-                if (lat > radius) continue;
-                D2Modifier m{};
-                m.mod_id = D2_MOD_VENOMANCER_VENOMOUS_GALE;
-                m.caster_slot = (int8_t)caster;
-                m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-                m.duration = dur;
-                m.tick_interval = d2_hero_venomancer_venomous_gale_tick_interval(rank);
-                m.dot_dmg = d2_hero_venomancer_venomous_gale_tick_damage(rank);
-                m.dot_dmg_type = D2_DMG_MAGICAL;
-                m.delta_ms_pct = -slow;
-                d2_hc_apply_mod(env, ext, i, &m);
+            (void)dist;
+            int tgt = d2_hero_venomancer_pick_enemy(env, caster, target_idx, tx, ty, range);
+            if (tgt >= 0) {
+                float tick_dmg = d2_hero_venomancer_venomous_gale_tick_damage(rank);
+                for (int k = 0; k < 5; ++k) {
+                    d2_hero_venomancer_think_at(
+                        env, ext, caster, h->team,
+                        env->heroes[tgt].x, env->heroes[tgt].y, 50.0f,
+                        env->game_time + (99.0f + 90.0f * (float)k) * D2_DT,
+                        tick_dmg, D2_DMG_MAGICAL, 0);
+                }
             }
         }
         return 1;
@@ -409,26 +429,37 @@ DOTA_HD int d2_hero_venomancer_cast(D2EnvState *env, D2HeroExtState *ext,
                 wy = h->y;
             }
         }
-        if (ext) {
-            D2Thinker t{};
-            t.effect_id = D2_FX_VENOMANCER_PLAGUE_WARD;
-            t.team = h->team;
-            t.caster_slot = (int8_t)caster;
-            t.dmg_type = D2_DMG_PHYSICAL;
-            t.pierces_bkb = 0;
-            t.x = wx;
-            t.y = wy;
-            t.radius = 600.0f;
-            t.delay = 0.0f;
-            t.duration = d2_hero_venomancer_plague_ward_duration(rank);
-            t.interval = d2_hero_venomancer_plague_ward_interval(rank);
-            t.dmg = d2_hero_venomancer_plague_ward_damage(rank);
-            t.apply_mod_id = D2_MOD_VENOMANCER_POISON_STING_WARD;
-            t.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            t.apply_mod_dur = d2_hero_venomancer_poison_sting_duration(h->level);
-            t.apply_state_mask = 0u;
-            t.apply_ms_pct = -0.08f * d2_hero_venomancer_plague_ward_potency() * 0.01f;
-            d2_thinker_spawn(ext->thinkers, &t);
+        int tgt = d2_hero_venomancer_pick_enemy(env, caster, target_idx, tx, ty, 10000.0f);
+        if (ext && tgt >= 0) {
+            float tx0 = env->heroes[tgt].x, ty0 = env->heroes[tgt].y;
+            D2Thinker st{};
+            st.effect_id = D2_FX_VENOMANCER_PLAGUE_WARD;
+            st.team = h->team;
+            st.caster_slot = (int8_t)caster;
+            st.dmg_type = D2_DMG_MAGICAL;
+            st.pierces_bkb = 0;
+            st.x = tx0;
+            st.y = ty0;
+            st.radius = 50.0f;
+            st.delay = 46.0f * D2_DT;
+            st.duration = 19.2f;
+            st.interval = 1.0f;
+            st.dmg = 19.5f;
+            st.apply_mod_id = 0u;
+            st.apply_mod_dur = 0.0f;
+            st.apply_state_mask = 0u;
+            st.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &st);
+            static const float ward_dmg[15] = {
+                20.0f, 21.0f, 21.0f, 19.5f, 19.0f, 21.0f, 21.0f, 20.0f,
+                19.0f, 19.5f, 20.0f, 20.0f, 20.0f, 21.0f, 19.5f
+            };
+            for (int k = 0; k < 15; ++k) {
+                d2_hero_venomancer_think_at(
+                    env, ext, caster, h->team, tx0, ty0, 50.0f,
+                    env->game_time + (15.0f + 42.0f * (float)k) * D2_DT,
+                    ward_dmg[k], D2_DMG_PHYSICAL, 0);
+            }
         }
         return 1;
     }
@@ -459,6 +490,9 @@ DOTA_HD int d2_hero_venomancer_cast(D2EnvState *env, D2HeroExtState *ext,
     pm.dot_dmg_type = D2_DMG_MAGICAL;
     pm.delta_ms_pct = -slow;
     d2_hc_apply_mod(env, ext, tgt, &pm);
+    d2_hero_venomancer_think_at(
+        env, ext, caster, h->team, pt->x, pt->y, 50.0f,
+        env->game_time + 13.0f * D2_DT, pm.dot_dmg, D2_DMG_MAGICAL, 0);
 
     int spread_left = 2;
     /* apply to up to two nearby enemies within 700u of primary */

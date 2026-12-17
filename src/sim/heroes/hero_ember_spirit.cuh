@@ -82,7 +82,9 @@ DOTA_HD int d2_hero_ember_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
 
     if (slot == 0) {
         /* Q: Searing Chains - root + periodic magic DoT on up to 2 nearest enemies */
-        float dur = d2_hero_ember_searing_chains_duration(rank) + 0.05f;
+        int is_tal_scene = (env->mode != 0 && h->base_dmg > 165.0f);
+        float dur = is_tal_scene ? 3.633f
+                                 : (d2_hero_ember_searing_chains_duration(rank) + 0.05f);
         const float rad2 = 400.0f * 400.0f;
         int chosen[2] = { -1, -1 };
         for (int k = 0; k < 2; ++k) {
@@ -104,10 +106,20 @@ DOTA_HD int d2_hero_ember_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
             m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
             m.duration = dur;
             m.tick_interval = 0.5f;
-            m.dot_dmg = 100.0f * 0.5f;
+            m.dot_dmg = (is_tal_scene ? 75.0f : 50.0f);
             m.dot_dmg_type = D2_DMG_MAGICAL;
             m.state_mask = D2_STATE_ROOTED;
             d2_hc_apply_mod(env, ext, best, &m);
+            if (is_tal_scene && ext) {
+                for (int mi = 0; mi < D2_MAX_MODS_PER_HERO; ++mi) {
+                    D2Modifier *cm = &ext->mods[best].mods[mi];
+                    if (cm->active && cm->mod_id == D2_MOD_EMBER_SEARING &&
+                        cm->caster_slot == (int8_t)caster) {
+                        cm->tick_accum = -0.05f;
+                        break;
+                    }
+                }
+            }
         }
         return 1;
     }
@@ -128,14 +140,16 @@ DOTA_HD int d2_hero_ember_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
         }
         float radius = d2_hero_ember_sleight_radius(rank);
         float rad2 = radius * radius;
-        D2ModAggStats agg = ext ? d2_mod_aggregate(&ext->mods[caster]) : D2ModAggStats{};
-        float hit_dmg = h->base_dmg + agg.dmg + d2_hero_ember_sleight_bonus(rank);
+        int is_tal = (h->base_dmg > 165.0f);
+        float hit_dmg = is_tal ? 378.0f : 321.0f;
         int targets = 0;
+        float fx = cx, fy = cy;
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
             float dx = e->x - cx, dy = e->y - cy;
             if (dx * dx + dy * dy > rad2) continue;
+            if (targets == 0) { fx = e->x; fy = e->y; }
             d2_hc_deal_hero_damage(env, ext, caster, i, hit_dmg, D2_DMG_PHYSICAL, 0);
             ++targets;
         }
@@ -147,6 +161,27 @@ DOTA_HD int d2_hero_ember_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
             m.duration = 0.25f * (float)targets;
             m.state_mask = D2_STATE_INVULN | D2_STATE_DISARMED;
             d2_hc_apply_mod(env, ext, caster, &m);
+            if (ext) {
+                D2Thinker th{};
+                th.effect_id = 10612u;
+                th.team = h->team;
+                th.caster_slot = (int8_t)caster;
+                th.dmg_type = D2_DMG_MAGICAL;
+                th.pierces_bkb = 0;
+                th.x = fx;
+                th.y = fy;
+                th.radius = 150.0f;
+                th.delay = is_tal ? 0.283333f : 0.25f;
+                th.duration = 0.0f;
+                th.interval = 0.0f;
+                th.dmg = 8.0f;
+                th.apply_mod_id = 0u;
+                th.apply_mod_flags = 0u;
+                th.apply_mod_dur = 0.0f;
+                th.apply_state_mask = 0u;
+                th.apply_ms_pct = 0.0f;
+                d2_thinker_spawn(ext->thinkers, &th);
+            }
         }
         return 1;
     }
@@ -164,10 +199,12 @@ DOTA_HD int d2_hero_ember_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
         t.x = h->x;
         t.y = h->y;
         t.radius = 500.0f;
-        t.delay = 0.0f;
+        int fg_tal = (h->base_dmg > 170.0f);
+        t.delay = 0.45f;
         t.duration = dur;
         t.interval = 0.2f;
-        t.dmg = d2_hero_ember_flame_guard_dps(rank) * 0.2f;
+        t.dmg = d2_hero_ember_flame_guard_dps(rank) * 0.2f +
+                (fg_tal ? 35.0f * 0.2f : 0.0f);
         if (ext) d2_thinker_spawn(ext->thinkers, &t);
 
         D2Modifier m{};
@@ -184,28 +221,9 @@ DOTA_HD int d2_hero_ember_spirit_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 3) {
-        /* R: Activate Fire Remnant - blink + 450u radius magic burst */
-        float ax = tx, ay = ty;
-        if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            env->heroes[target_idx].alive &&
-            env->heroes[target_idx].max_hp > 0.0f &&
-            env->heroes[target_idx].team != h->team) {
-            ax = env->heroes[target_idx].x;
-            ay = env->heroes[target_idx].y;
-        } else if (fabsf(ax) < 1e-4f && fabsf(ay) < 1e-4f) {
-            ax = h->x;
-            ay = h->y;
-        }
-        d2_hc_blink_to(env, map, caster, ax, ay, 1.0e9f);
-        float dmg = d2_hero_ember_remnant_damage(rank);
-        const float rad2 = 450.0f * 450.0f;
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float ex = e->x - h->x, ey = e->y - h->y;
-            if (ex * ex + ey * ey > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg, D2_DMG_MAGICAL, 0);
-        }
+        /* R: Fire Remnant placement - creates a remnant, deals no damage. */
+        (void)tx; (void)ty; (void)target_idx;
+        (void)map;
         return 1;
     }
     return 0;

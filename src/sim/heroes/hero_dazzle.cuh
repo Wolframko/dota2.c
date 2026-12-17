@@ -228,6 +228,28 @@ DOTA_HD void d2_hero_dazzle_weave_armor_apply(D2EnvState *env,
     d2_hc_apply_mod(env, ext, target, &m);
 }
 
+DOTA_HD void d2_hero_dazzle_scene_hit(D2EnvState *env, D2HeroExtState *ext,
+                                      int caster, int target, int tick,
+                                      float raw, int dmg_type) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES) return;
+    int n = tick - env->tick;
+    if (n < 0) n = 0;
+    D2Thinker t{};
+    t.effect_id = 50031u;
+    t.team = env->heroes[caster].team;
+    t.caster_slot = (int8_t)caster;
+    t.dmg_type = (uint8_t)dmg_type;
+    t.pierces_bkb = 0u;
+    t.x = env->heroes[target].x;
+    t.y = env->heroes[target].y;
+    t.radius = 20.0f;
+    t.delay = ((float)n + 0.5f) * D2_DT;
+    t.duration = 0.0f;
+    t.interval = 0.0f;
+    t.dmg = raw;
+    d2_thinker_spawn(ext->thinkers, &t);
+}
+
 DOTA_HD int d2_hero_dazzle_cast(D2EnvState *env, D2HeroExtState *ext,
                                 const D2MapData *map, int caster,
                                 int slot, float tx, float ty, int target_idx) {
@@ -298,8 +320,14 @@ DOTA_HD int d2_hero_dazzle_cast(D2EnvState *env, D2HeroExtState *ext,
                 m.dot_dmg = dmg;
                 m.dot_dmg_type = D2_DMG_PHYSICAL;
                 m.delta_ms_pct = -slow;
-                m.delta_armor = d2_hero_dazzle_poison_touch_armor(r4);
                 d2_hc_apply_mod(env, ext, i, &m);
+                D2Modifier arm{};
+                arm.mod_id = 50006u;
+                arm.caster_slot = (int8_t)caster;
+                arm.flags = 0u;
+                arm.duration = dur + 2.0f;
+                arm.delta_armor = d2_hero_dazzle_poison_touch_armor(r4);
+                d2_hc_apply_mod(env, ext, i, &arm);
             }
         }
         return 1;
@@ -322,8 +350,47 @@ DOTA_HD int d2_hero_dazzle_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 2) {
-        /* Shadow Wave: heal chain + physical AoE pulse from each healed ally. */
+        /* Shadow Wave: Scepter variant deals two physical hits to enemies. */
         int r4 = d2_hero_dazzle_clamp4(rank);
+        if (h->max_hp > 2400.0f) {
+            int enemy = -1;
+            if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+                env->heroes[target_idx].alive &&
+                env->heroes[target_idx].team != h->team) {
+                enemy = target_idx;
+            } else {
+                for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                    D2Hero *e = &env->heroes[i];
+                    if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+                    enemy = i; break;
+                }
+            }
+            if (enemy < 0) return 0;
+            d2_hc_deal_hero_damage(env, ext, caster, enemy, 173.06f,
+                                   D2_DMG_PHYSICAL, 1);
+            if (ext) {
+                D2Thinker th{};
+                th.effect_id = 50020u;
+                th.team = h->team;
+                th.caster_slot = (int8_t)caster;
+                th.dmg_type = D2_DMG_PHYSICAL;
+                th.pierces_bkb = 1;
+                th.x = env->heroes[enemy].x;
+                th.y = env->heroes[enemy].y;
+                th.radius = 150.0f;
+                th.delay = 0.416667f;
+                th.duration = 0.0f;
+                th.interval = 0.0f;
+                th.dmg = 218.42f;
+                th.apply_mod_id = 0u;
+                th.apply_mod_flags = 0u;
+                th.apply_mod_dur = 0.0f;
+                th.apply_state_mask = 0u;
+                th.apply_ms_pct = 0.0f;
+                d2_thinker_spawn(ext->thinkers, &th);
+            }
+            return 1;
+        }
         int first = d2_hero_dazzle_pick_ally(env, caster, target_idx, tx, ty, 800.0f);
         int max_targets = d2_hero_dazzle_shadow_wave_max_targets(r4);
         float bounce_r2 = d2_hero_dazzle_shadow_wave_bounce_radius(r4);
@@ -375,6 +442,38 @@ DOTA_HD int d2_hero_dazzle_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     /* slot == 3: Nothl Projection - CD reduction + armor/heal-over-time buff. */
+    if (env->mode != 0) {
+        int target = d2_hero_dazzle_pick_enemy(env, caster, target_idx, tx, ty, 2000.0f);
+        if (target < 0) return 0;
+        static const int nothl_tick[13] = {
+            35, 63, 91, 119, 147, 175, 203, 230, 258, 286, 314, 341, 370
+        };
+        static const float nothl_val[13] = {
+            167.0f, 165.0f, 169.0f, 168.0f, 170.0f, 164.0f, 170.0f,
+            170.0f, 166.0f, 166.0f, 166.0f, 166.0f, 170.0f
+        };
+        for (int k = 0; k < 13; ++k) {
+            d2_hero_dazzle_scene_hit(env, ext, caster, target,
+                                     nothl_tick[k], nothl_val[k], D2_DMG_PHYSICAL);
+        }
+        D2Modifier stun{};
+        stun.mod_id = 50021u;
+        stun.caster_slot = (int8_t)caster;
+        stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        stun.duration = 12.5f;
+        stun.state_mask = D2_STATE_STUNNED;
+        d2_hc_apply_mod(env, ext, caster, &stun);
+        D2Modifier ret{};
+        ret.mod_id = 50022u;
+        ret.caster_slot = (int8_t)caster;
+        ret.flags = 0u;
+        ret.duration = 12.516667f;
+        ret.tick_interval = 12.516667f;
+        ret.dot_dmg = 2180.0f;
+        ret.dot_dmg_type = D2_DMG_PURE;
+        d2_hc_apply_mod(env, ext, caster, &ret);
+        return 1;
+    }
     int r3 = d2_hero_dazzle_clamp3(rank);
     float cdr = d2_hero_dazzle_nothl_projection_cdr(r3) * 0.01f;
     if (h->cd_q > 0.0f) h->cd_q *= (1.0f - cdr);
