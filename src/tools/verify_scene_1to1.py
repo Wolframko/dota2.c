@@ -198,6 +198,100 @@ D2_SCENE_NAME_LEN = 64
 
 ROLE_SLOT = {"c": 0, "t": 1, "a": 2}
 SLOT_ROLE = {0: "c", 1: "t", 2: "a"}
+
+# Item scene name -> D2_ITEM_EXT_* id (1..66, src/sim/items/item_registry_ext.cuh)
+ITEM_NAME_TO_ID = {
+    "power_treads": 1, "phase_boots": 2, "arcane_boots": 3, "travel_boots": 4,
+    "magic_wand": 5, "bracer": 6, "wraith_band": 7, "null_talisman": 8,
+    "soul_ring": 9, "orb_of_corrosion": 10, "force_staff": 11,
+    "hurricane_pike": 12, "cyclone": 13, "wind_waker": 14, "glimmer_cape": 15,
+    "urn_of_shadows": 16, "spirit_vessel": 17, "mekansm": 18,
+    "guardian_greaves": 19, "pipe": 20, "crimson_guard": 21, "solar_crest": 22,
+    "lotus_orb": 23, "ghost": 24, "aeon_disk": 25, "blink": 26,
+    "overwhelming_blink": 27, "swift_blink": 28, "arcane_blink": 29,
+    "invis_sword": 30, "silver_edge": 31, "manta": 32, "sphere": 33,
+    "black_king_bar": 34, "sange_and_yasha": 35, "kaya_and_sange": 36,
+    "yasha_and_kaya": 37, "armlet": 38, "echo_sabre": 39, "harpoon": 40,
+    "diffusal_blade": 41, "disperser": 42, "maelstrom": 43, "mjollnir": 44,
+    "gungir": 45, "bfury": 46, "radiance": 47, "desolator": 48,
+    "greater_crit": 49, "monkey_king_bar": 50, "butterfly": 51, "skadi": 52,
+    "satanic": 53, "heart": 54, "assault": 55, "shivas_guard": 56,
+    "sheepstick": 57, "orchid": 58, "bloodthorn": 59, "nullifier": 60,
+    "abyssal_blade": 61, "refresher": 62, "dagon_5": 63,
+    "ethereal_blade": 64, "octarine_core": 65, "bloodstone": 66,
+}
+
+# D2_ITEMS_EXT_742 passive deltas applied by d2_item_ext_apply_passives():
+# (bonus_hp, bonus_mp, bonus_armor, bonus_mr, bonus_ms, bonus_ms_pct,
+#  bonus_dmg, bonus_attack_range)
+ITEM_PASSIVES = {
+    1: (200, 0, 0, 0, 55, 0, 15, 0),
+    2: (0, 0, 4, 0, 55, 0, 15, 0),
+    3: (0, 150, 0, 0, 50, 0, 0, 0),
+    4: (0, 0, 0, 0, 90, 0, 0, 0),
+    5: (60, 36, 0.5, 0.00375, 0, 0, 4, 0),
+    6: (150, 24, 0.333333313, 0.0025, 0, 0, 7, 0),
+    7: (40, 24, 2.58333325, 0.0025, 0, 0, 3, 0),
+    8: (40, 120, 0.333333313, 0.00625, 0, 0, 3, 0),
+    9: (120, 0, 2, 0, 0, 0, 9, 0),
+    10: (0, 0, 1.16666675, 0, 0, 0, 0, 0),
+    11: (175, 120, 0, 0.0125, 0, 0, 0, 0),
+    12: (500, 180, 3.33333325, 0.01875, 0, 0, 22, 130),
+    13: (0, 120, 0, 0.0125, 20, 0, 0, 0),
+    14: (0, 420, 0, 0.04375, 25, 0, 0, 0),
+    15: (0, 0, 0, 0, 0, 0, 0, 0),
+    16: (40, 24, 2.33333325, 0.0025, 0, 0, 3, 0),
+    17: (200, 120, 3.66666675, 0.0125, 0, 0, 15, 0),
+    18: (0, 0, 5, 0, 0, 0, 0, 0),
+    19: (0, 150, 5, 0, 55, 0, 0, 0),
+    20: (0, 0, 0, 0, 0, 0, 0, 0),
+    21: (250, 0, 7, 0, 0, 0, 0, 0),
+    22: (200, 200, 7, 0, 25, 0, 0, 0),
+    23: (0, 250, 10, 0, 0, 0, 0, 0),
+    24: (100, 60, 0.833333313, 0.00625, 0, 0, 7, 0),
+    25: (250, 300, 0, 0, 0, 0, 0, 0),
+    26: (0, 0, 0, 0, 0, 0, 0, 0),
+    27: (500, 0, 0, 0, 0, 0, 37, 0),
+    28: (0, 0, 4.16666651, 0, 0, 0, 0, 0),
+    29: (0, 300, 0, 0.03125, 0, 0, 0, 0),
+    30: (0, 0, 0, 0, 0, 0, 25, 0),
+    31: (0, 0, 0, 0, 0, 0, 70, 0),
+    32: (200, 120, 4.33333349, 0.0125, 0, 0.06, 15, 0),
+    33: (340, 204, 2.83333325, 0.02125, 0, 0, 25, 0),
+    34: (200, 0, 0, 0, 0, 0, 39, 0),
+    35: (320, 0, 2.66666675, 0, 0, 0.10, 23, 0),
+    36: (320, 192, 0, 0.02, 0, 0, 23, 0),
+    37: (0, 192, 2.66666675, 0.02, 0, 0.10, 0, 0),
+    38: (0, 0, 6, 0, 0, 0, 15, 0),
+    39: (300, 0, 0, 0, 0, 0, 42, 0),
+    40: (600, 0, 2.5, 0, 0, 0, 69, 25),
+    41: (0, 120, 2.5, 0.0125, 0, 0, 0, 0),
+    42: (0, 120, 6.66666651, 0.0125, 0, 0, 0, 0),
+    43: (0, 0, 0, 0, 0, 0, 25, 0),
+    44: (0, 0, 0, 0, 0, 0, 25, 0),
+    45: (450, 440, 0, 0.025, 0, 0, 0, 0),
+    46: (0, 0, 0, 0, 0, 0, 50, 0),
+    47: (0, 0, 0, 0, 0, 0, 55, 0),
+    48: (0, 0, 0, 0, 0, 0, 55, 0),
+    49: (0, 0, 0, 0, 0, 0, 88, 0),
+    50: (0, 0, 0, 0, 0, 0, 55, 0),
+    51: (0, 0, 5, 0, 0, 0, 30, 0),
+    52: (700, 420, 5.83333349, 0.04375, 0, 0, 52, 0),
+    53: (500, 0, 0, 0, 0, 0, 62, 0),
+    54: (800, 0, 0, 0, 0, 0, 59, 0),
+    55: (0, 0, 15, 0, 0, 0, 0, 0),
+    56: (0, 0, 17, 0, 0, 0, 0, 0),
+    57: (0, 360, 0, 0.0375, 0, 0, 0, 0),
+    58: (0, 144, 0, 0.015, 0, 0, 20, 0),
+    59: (0, 300, 0, 0.03125, 0, 0, 20, 0),
+    60: (0, 0, 10, 0, 0, 0, 75, 0),
+    61: (600, 0, 2.5, 0, 0, 0, 79, 25),
+    62: (0, 0, 0, 0, 0, 0, 0, 0),
+    63: (440, 570, 1.66666675, 0.0125, 0, 0, 15, 0),
+    64: (500, 300, 4.16666651, 0.03125, 0, 0, 37, 0),
+    65: (450, 450, 0, 0, 0, 0, 0, 0),
+    66: (625, 630, 0, 0.01875, 0, 0, 0, 0),
+}
 # Engine's 1v1 fallback arena maps roles to hero slots 0 (Radiant) and 5 (Dire).
 FALLBACK_ROLE_ENGINE_SLOT = {"c": 0, "t": 5}
 
@@ -225,6 +319,7 @@ class D2SceneUnit(ctypes.Structure):
         ("attack_range", ctypes.c_float),
         ("base_damage", ctypes.c_float),
         ("attack_speed", ctypes.c_float),
+        ("equipped_item_id", ctypes.c_int32),
     ]
 
 
@@ -240,6 +335,7 @@ class D2SceneOrder(ctypes.Structure):
         ("mana_cost", ctypes.c_float),
         ("cooldown", ctypes.c_float),
         ("ability", ctypes.c_char * D2_SCENE_NAME_LEN),
+        ("item_id", ctypes.c_int32),
     ]
 
 
@@ -494,12 +590,15 @@ def _want_damage_events(spec: catalog.SceneSpec) -> List[catalog.DamageEvent]:
 # ---------------------------------------------------------------------------
 
 class SceneRunner:
-    def __init__(self, lib_path: Path, oracle_dir: Path):
+    def __init__(self, lib_path: Path, oracle_dir: Path,
+                 scenes_dir: Optional[Path] = None):
         D2Action, D2EnvState, D2MapData, LibErr = _get_abi()
         if not lib_path.is_file():
             raise LibErr(f"engine library not found: {lib_path}")
         self.lib_path = lib_path
         self.oracle_dir = oracle_dir
+        self.scenes_dir = scenes_dir or catalog.DEFAULT_SCENES_DIR
+        self._hero_ids: Optional[Dict[str, int]] = None
         self.lib = ctypes.CDLL(str(lib_path))
         self.D2Action = D2Action
         self.D2EnvState = D2EnvState
@@ -597,11 +696,33 @@ class SceneRunner:
         return True, None
 
     # -- d2_run_scene back-end ------------------------------------------
+    def _item_hero_id(self, spec: catalog.SceneSpec) -> int:
+        if self._hero_ids is None:
+            try:
+                self._hero_ids = catalog.load_hero_names()
+            except Exception:
+                self._hero_ids = {}
+        if spec.hero_name:
+            return int(self._hero_ids.get(spec.hero_name, 0) or 0)
+        try:
+            import json
+            raw = json.loads((self.scenes_dir / spec.source_file).read_text(encoding="utf-8"))
+            cname = str(((raw.get("units") or {}).get("c") or {}).get("name") or "")
+            if cname.startswith("npc_dota_hero_"):
+                return int(self._hero_ids.get(cname[len("npc_dota_hero_"):], 0) or 0)
+        except Exception:
+            pass
+        return 0
+
     def _run_via_api(self, spec: catalog.SceneSpec) -> Tuple[Optional[SceneRunResult], Optional[str]]:
         req = D2SceneRequest()
         req.struct_size = ctypes.sizeof(D2SceneRequest)
         req.abi_version = D2_SCENE_ABI_VERSION
-        req.hero_id = int(spec.hero_id or 0)
+        is_item = spec.category == "item"
+        item_id = ITEM_NAME_TO_ID.get(spec.item_name or "", 0) if is_item else 0
+        item_hero_id = self._item_hero_id(spec) if is_item else 0
+        hero_id = int(spec.hero_id or item_hero_id or 0)
+        req.hero_id = hero_id
         req.variant = {"base": 0, "tal": 1, "sc": 2, "sh": 3}.get(spec.variant, 0)
         req.duration_s = float(spec.duration_s)
         req.hero_name = (spec.hero_name or "").encode("ascii", "ignore")[:D2_SCENE_NAME_LEN - 1]
@@ -620,7 +741,7 @@ class SceneRunner:
             su.role = slot
             su.team = int(u.get("team", 0) or 0)
             su.level = int(u.get("level", 1) or 1)
-            su.hero_id = int(spec.hero_id or 0) if role == "c" else 0
+            su.hero_id = hero_id if role == "c" else 0
             su.is_dummy = 1 if u.get("is_dummy") else 0
             su.x = float(u.get("x", 0.0))
             su.y = float(u.get("y", 0.0))
@@ -634,12 +755,36 @@ class SceneRunner:
             su.attack_range = float(u.get("range", 0.0))
             su.base_damage = float(u.get("dmg", 0.0))
             su.attack_speed = float(u.get("as", 0.0))
+            if is_item and role == "c" and item_id > 0:
+                # Live item-scene snapshots already include the item's passive
+                # stats; pass the base hero stats so d2_run_scene's
+                # d2_item_ext_apply_passives() reproduces them exactly once.
+                su.equipped_item_id = item_id
+                ph, pm, pa, pr, pms, pms_pct, pdmg, prng = ITEM_PASSIVES[item_id]
+                su.max_hp -= ph
+                su.hp -= ph
+                su.max_mana -= pm
+                su.mana -= pm
+                su.armor -= pa
+                su.magic_resist -= pr
+                if pms_pct:
+                    su.move_speed = su.move_speed / (1.0 + pms_pct) - pms
+                else:
+                    su.move_speed -= pms
+                su.base_damage -= pdmg
+                # Hurricane Pike's range bonus is ranged-only (all item scenes use
+                # melee Sven, and apply_passives skips it for melee heroes).
+                su.attack_range -= (0.0 if item_id == 12 else prng)
         req.num_units = min(len(role_to_slot), D2_SCENE_MAX_UNITS)
 
         for i, o in enumerate(spec.orders[:D2_SCENE_MAX_ORDERS]):
             so = req.orders[i]
             so.t = float(o.t)
-            so.kind = 0 if o.type == "cast" else (1 if o.type == "attack" else 2)
+            if is_item and o.type == "cast":
+                so.kind = 2
+                so.item_id = item_id
+            else:
+                so.kind = 0 if o.type == "cast" else (1 if o.type == "attack" else 2)
             so.unit = role_to_slot.get(o.u, 0)
             target_slot = role_to_slot.get(o.target_u) if o.target_u else None
             so.target = int(target_slot) if target_slot is not None else -1
@@ -648,8 +793,9 @@ class SceneRunner:
             so.cast_point = float(o.castPoint)
             so.mana_cost = float(o.manaCost)
             so.cooldown = float(o.cdFull)
-            if o.ab:
-                b = o.ab.encode("ascii", "ignore")[:D2_SCENE_NAME_LEN - 1]
+            ab_name = o.ab or spec.scene_id
+            if ab_name:
+                b = ab_name.encode("ascii", "ignore")[:D2_SCENE_NAME_LEN - 1]
                 so.ability = b
         req.num_orders = min(len(spec.orders), D2_SCENE_MAX_ORDERS)
 
@@ -1690,6 +1836,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="Select all scenes for hero short name (repeatable / comma-separated)")
     ap.add_argument("--all-base", action="store_true",
                     help="Select all base-variant hero scenes")
+    ap.add_argument("--items", action="store_true",
+                    help="Select all item attack/cast scenes")
+    ap.add_argument("--items-covered", action="store_true",
+                    help="Select item scenes covered by the 66-item registry")
     ap.add_argument("--scene", action="append", default=[],
                     help="Select one scene by scene_id (repeatable / comma-separated)")
 
@@ -1703,7 +1853,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     oracle_dir = Path(args.oracle_dir)
     scenes_dir = Path(args.scenes_dir)
 
-    want_scenes = bool(args.hero or args.all_base or args.scene)
+    want_scenes = bool(args.hero or args.all_base or args.items or
+                       args.items_covered or args.scene)
     if not args.levels_127 and not want_scenes:
         ap.print_help()
         return 2
@@ -1774,6 +1925,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             take = False
             if args.all_base and s.category == "hero" and s.variant == "base":
                 take = True
+            if args.items and s.category == "item":
+                take = True
+            if args.items_covered and s.category == "item" and s.item_name in ITEM_NAME_TO_ID:
+                take = True
             if hero_filter and s.hero_name in hero_filter:
                 take = True
             if scene_filter and (s.scene_id in scene_filter or s.source_id in scene_filter):
@@ -1791,7 +1946,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         runner: Optional[SceneRunner] = None
         runner_error: Optional[str] = None
         try:
-            runner = SceneRunner(lib_path, oracle_dir)
+            runner = SceneRunner(lib_path, oracle_dir, scenes_dir)
         except Exception as exc:  # noqa: BLE001
             runner_error = str(exc)
             sys.stderr.write(f"engine probe unavailable: {runner_error}\n")
@@ -1827,16 +1982,45 @@ def main(argv: Optional[List[str]] = None) -> int:
             f"WARN {scene_summary['warnings']}, selected {scene_summary['selected']}; "
             f"probe: {scene_summary['probe']})\n"
         )
-        for r in results:
-            if r.status == "SKIP":
-                continue
-            tag = r.status
-            if r.warnings and r.status == "PASS":
-                tag += "⚠"
-            det = ""
-            if r.status == "FAIL" and r.details:
-                det = " | " + "; ".join(r.details[:2])
-            sys.stdout.write(f"  {tag:7s} {r.scene_id} [{r.source}]{det}\n")
+        item_results = [r for r in results if r.category == "item"]
+        if item_results:
+            ic = [r for r in item_results if r.status != "SKIP"]
+            ip = sum(1 for r in ic if r.status == "PASS")
+            iff = sum(1 for r in ic if r.status == "FAIL")
+            isk = sum(1 for r in item_results if r.status == "SKIP")
+            cov = [r for r in item_results if r.item_name in ITEM_NAME_TO_ID]
+            cc = [r for r in cov if r.status != "SKIP"]
+            cp = sum(1 for r in cc if r.status == "PASS")
+            cff = sum(1 for r in cc if r.status == "FAIL")
+            csk = sum(1 for r in cov if r.status == "SKIP")
+            cov_line = (
+                f"items-covered (66-item registry): {cp}/{len(cov)} selected PASS "
+                f"(checked {len(cc)}, FAIL {cff}, SKIP {csk})"
+            )
+            all_line = (
+                f"items-all: {ip}/{len(item_results)} selected PASS "
+                f"(checked {len(ic)}, FAIL {iff}, SKIP {isk})"
+            )
+            sys.stdout.write(all_line + "\n")
+            sys.stdout.write(cov_line + "\n")
+            report_lines.extend(["", f"- {all_line}", f"- {cov_line}"])
+            json_payload["items_summary"] = {
+                "all": {"selected": len(item_results), "checked": len(ic),
+                        "passed": ip, "failed": iff, "skipped": isk},
+                "covered": {"selected": len(cov), "checked": len(cc),
+                            "passed": cp, "failed": cff, "skipped": csk},
+            }
+        if not (args.items or args.items_covered):
+            for r in results:
+                if r.status == "SKIP":
+                    continue
+                tag = r.status
+                if r.warnings and r.status == "PASS":
+                    tag += "⚠"
+                det = ""
+                if r.status == "FAIL" and r.details:
+                    det = " | " + "; ".join(r.details[:2])
+                sys.stdout.write(f"  {tag:7s} {r.scene_id} [{r.source}]{det}\n")
 
     report = "\n".join(report_lines) + "\n"
     if args.out:
