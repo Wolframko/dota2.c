@@ -34,6 +34,7 @@ typedef struct {
     float   attack_range;
     float   base_damage;
     float   attack_speed;
+    int32_t equipped_item_id; /* 1..66 D2_ITEM_EXT_* or 0 */
 } D2SceneUnit;
 
 typedef struct {
@@ -47,6 +48,7 @@ typedef struct {
     float   mana_cost;
     float   cooldown;
     char    ability[D2_SCENE_NAME_LEN];
+    int32_t item_id;          /* 1..66 D2_ITEM_EXT_* for kind==2 item casts */
 } D2SceneOrder;
 
 typedef struct {
