@@ -604,6 +604,7 @@ class D2Hero(ctypes.Structure):
         ("turn_rate", ctypes.c_float),
         ("lane", ctypes.c_uint8), ("has_aegis", ctypes.c_uint8),
         ("_pad_s3", ctypes.c_uint8 * 2),
+        ("_stage4_pad", ctypes.c_uint8 * (356 - 228)),
     ]
 
 
@@ -689,18 +690,19 @@ class D2EnvState(ctypes.Structure):
         ("wards", D2Ward * D2_MAX_WARDS),
         ("camp_respawn", ctypes.c_float * D2_MAX_CAMPS),
         ("lineup", ctypes.c_int32 * D2_MAX_HEROES),
+        ("_stage4_pad", ctypes.c_uint8 * (26220 - 10872)),
     ]
 
 
 assert ctypes.sizeof(D2Action) == 16
-assert ctypes.sizeof(D2Hero) == 228
+assert ctypes.sizeof(D2Hero) == 356
 assert ctypes.sizeof(D2Creep) == 52
 assert ctypes.sizeof(D2Tower) == 48
 assert ctypes.sizeof(D2Projectile) == 36
 assert ctypes.sizeof(D2Rune) == 12
 assert ctypes.sizeof(D2Roshan) == 48
 assert ctypes.sizeof(D2Ward) == 16
-assert ctypes.sizeof(D2EnvState) == 9592
+assert ctypes.sizeof(D2EnvState) == 26220
 assert ctypes.sizeof(D2MapData) == 213056
 
 NO_WAVE_SENTINEL = 1_000_000_000
