@@ -55,7 +55,7 @@ static void step1(D2EnvState *env, D2Action a0, D2Action a1,
     acts[0] = a0;
     acts[1] = a1;
     float obs[2 * D2_OBS_DIM];
-    float rew[2];
+    float rew[D2_MAX_HEROES];
     uint8_t dn = 0u;
     d2_sim_step_env(env, test_map(), acts, 1, obs, rew, &dn);
     if (rew0) *rew0 = rew[0];
@@ -68,12 +68,13 @@ static void step_repeat(D2EnvState *env, D2Action a0, D2Action a1, int repeat) {
     acts[0] = a0;
     acts[1] = a1;
     float obs[2 * D2_OBS_DIM];
-    float rew[2];
+    float rew[D2_MAX_HEROES];
     uint8_t dn = 0u;
     d2_sim_step_env(env, test_map(), acts, repeat, obs, rew, &dn);
 }
 
 static void init_env(D2EnvState *env, uint32_t seed) {
+    memset(env, 0, sizeof(*env));
     d2_sim_reset_env(env, test_map(), D2_MODE_1V1_SF, seed);
 }
 
@@ -977,6 +978,694 @@ static void test_batches_and_5v5(void) {
     }
 }
 
+static void init_env5(D2EnvState *env, const int32_t lineup[D2_MAX_HEROES], uint32_t seed) {
+    memset(env, 0, sizeof(*env));
+    if (lineup) {
+        for (int k = 0; k < D2_MAX_HEROES; ++k) env->lineup[k] = lineup[k];
+    }
+    d2_sim_reset_env(env, test_map(), D2_MODE_5V5, seed);
+}
+
+static void step5_noop(D2EnvState *env, int ticks) {
+    for (int i = 0; i < ticks; ++i) {
+        d2_sim_step_env(env, test_map(), NULL, 1, NULL, NULL, NULL);
+    }
+}
+
+static void cast5_once(D2EnvState *env, int slot, int cmd, float tx, float ty, int tidx, int ticks) {
+    D2Action acts[D2_MAX_HEROES];
+    for (int i = 0; i < D2_MAX_HEROES; ++i) acts[i] = mk_action(D2_CMD_NOOP, 0.0f, 0.0f, 0);
+    acts[slot] = mk_action(cmd, tx, ty, tidx);
+    d2_sim_step_env(env, test_map(), acts, 1, NULL, NULL, NULL);
+    step5_noop(env, ticks);
+}
+
+static void place_slot(D2EnvState *env, int slot, float x, float y, float yaw) {
+    D2Hero *h = &env->heroes[slot];
+    h->alive = 1u;
+    h->x = x;
+    h->y = y;
+    h->z = d2_sim_map_z(test_map(), x, y);
+    h->yaw = yaw;
+    h->hp = h->max_hp;
+    h->mp = h->max_mp;
+    h->attack_cd = 0.0f;
+    h->attack_windup = 0.0f;
+    h->cast_windup = 0.0f;
+    h->cast_ability = 0;
+    h->attack_target_kind = 0;
+    h->attack_target_idx = -1;
+    h->moving = 0u;
+    h->cd_q = h->cd_w = h->cd_e = h->cd_r = 0.0f;
+    h->stun_timer = 0.0f;
+    h->slow_timer = 0.0f;
+    h->slow_pct = 0.0f;
+    h->silence_timer = 0.0f;
+    h->bkb_timer = 0.0f;
+    h->buyback_cd = 0.0f;
+    h->has_aegis = 0u;
+    h->raze_stacks = 0;
+    h->raze_stack_timer = 0.0f;
+    h->respawn_timer = 0.0f;
+}
+
+static float ref_attr(float base, float gain, int lvl, int32_t hero_id) {
+    float v = base;
+    for (int l = 1; l < lvl; ++l) v += gain;
+    if (hero_id != 74) v += (float)d2_sim_sf_attr_bonus(lvl);
+    return v;
+}
+
+static int finite_val(float v) {
+    return (v == v) && (v <= 1.0e30f) && (v >= -1.0e30f);
+}
+
+static void test_all_127_heroes_742_spawn(void) {
+    const D2MapData *m = test_map();
+    int universal = 0;
+    for (int idx = 0; idx < D2_ALL_HEROES_742_COUNT; ++idx) {
+        const D2HeroBase742 *b = &D2_ALL_HEROES_742[idx];
+        D2EnvState env;
+        memset(&env, 0, sizeof(env));
+        env.lineup[0] = b->hero_id;
+        d2_sim_reset_env(&env, m, D2_MODE_1V1_SF, 9000u + (uint32_t)idx);
+        const D2Hero *h = &env.heroes[0];
+        CHECK(h->hero_id == b->hero_id);
+        CHECK(env.heroes[5].hero_id == 11);
+        CHECK(env.lineup[0] == b->hero_id);
+        CHECK(finite_val(h->max_hp) && finite_val(h->max_mp) && finite_val(h->armor));
+        CHECK(finite_val(h->base_dmg) && finite_val(h->magic_resist) && finite_val(h->move_speed));
+        CHECK(finite_val(h->bat) && finite_val(h->attack_point) && finite_val(h->turn_rate));
+        float str = b->base_str;
+        float agi = b->base_agi;
+        float intv = b->base_int;
+        float exp_hp = b->base_hp + 20.0f * floorf(str);
+        float exp_mp = (b->hero_id == 59) ? 0.0f
+                     : (b->hero_id == 84) ? (b->base_mp + 6.0f * floorf(str))
+                                          : (b->base_mp + 12.0f * floorf(intv));
+        float exp_armor = b->base_armor + agi / 6.0f;
+        float exp_mr = b->base_mr / 100.0f + 0.00125f * intv;
+        float bonus = 0.0f;
+        if (b->primary_attr == 0u) bonus = floorf(str);
+        else if (b->primary_attr == 1u) bonus = floorf(agi);
+        else if (b->primary_attr == 2u) bonus = floorf(intv);
+        else {
+            ++universal;
+            bonus = floorf(0.45f * (floorf(str) + floorf(agi) + floorf(intv)) + 1e-5f);
+            CHECK_NEAR(h->base_dmg,
+                       0.5f * (b->base_dmg_min + b->base_dmg_max) + bonus, 1e-3f);
+        }
+        float exp_dmg = 0.5f * (b->base_dmg_min + b->base_dmg_max) + bonus;
+        CHECK_NEAR(h->max_hp, exp_hp, 1e-3f);
+        CHECK_NEAR(h->max_mp, exp_mp, 1e-3f);
+        CHECK_NEAR(h->armor, exp_armor, 1e-4f);
+        CHECK_NEAR(h->magic_resist, exp_mr, 1e-5f);
+        CHECK_NEAR(d2_sim_hero_magic_resist(h), exp_mr, 1e-5f);
+        CHECK_NEAR(h->base_dmg, exp_dmg, 1e-3f);
+        CHECK_NEAR(h->move_speed, b->move_speed, 1e-4f);
+        CHECK_NEAR(h->attack_range, b->attack_range, 1e-4f);
+        CHECK_NEAR(h->bat, b->bat, 1e-4f);
+        CHECK_NEAR(h->attack_point, b->attack_point, 1e-4f);
+        CHECK_NEAR(h->turn_rate, b->turn_rate, 1e-4f);
+        if (b->hero_id == 11) CHECK_NEAR(h->proj_speed, 3000.0f, 1e-3f);
+        else CHECK_NEAR(h->proj_speed, b->proj_speed, 1e-4f);
+
+        d2_sim_hero_apply_level(&env.heroes[0], 15);
+        float str15 = ref_attr(b->base_str, b->str_gain, 15, b->hero_id);
+        float agi15 = ref_attr(b->base_agi, b->agi_gain, 15, b->hero_id);
+        float int15 = ref_attr(b->base_int, b->int_gain, 15, b->hero_id);
+        float bonus15 = 0.0f;
+        if (b->primary_attr == 0u) bonus15 = floorf(str15);
+        else if (b->primary_attr == 1u) bonus15 = floorf(agi15);
+        else if (b->primary_attr == 2u) bonus15 = floorf(int15);
+        else bonus15 = floorf(0.45f * (floorf(str15) + floorf(agi15) + floorf(int15)) + 1e-5f);
+        float exp_mp15 = (b->hero_id == 59) ? 0.0f
+                       : (b->hero_id == 84) ? (b->base_mp + 6.0f * floorf(str15))
+                                            : (b->base_mp + 12.0f * floorf(int15));
+        CHECK_NEAR(env.heroes[0].max_hp, b->base_hp + 20.0f * floorf(str15), 1e-2f);
+        CHECK_NEAR(env.heroes[0].max_mp, exp_mp15, 1e-2f);
+        CHECK_NEAR(env.heroes[0].armor, b->base_armor + agi15 / 6.0f, 1e-3f);
+        CHECK_NEAR(env.heroes[0].magic_resist, b->base_mr / 100.0f + 0.00125f * int15, 1e-5f);
+        CHECK_NEAR(env.heroes[0].base_dmg, 0.5f * (b->base_dmg_min + b->base_dmg_max) + bonus15, 1e-2f);
+        if (b->hero_id == 74) {
+            CHECK_NEAR(str15, b->base_str + 14.0f * b->str_gain, 1e-3f);
+        } else {
+            CHECK_NEAR(str15, b->base_str + 14.0f * b->str_gain + 2.0f, 1e-3f);
+        }
+    }
+    CHECK(universal > 0);
+
+    /* Lineup survives repeated resets and drives both 1v1 slots. */
+    D2EnvState env;
+    memset(&env, 0, sizeof(env));
+    env.lineup[0] = 39;
+    env.lineup[5] = 5;
+    d2_sim_reset_env(&env, m, D2_MODE_1V1_SF, 9100u);
+    CHECK(env.heroes[0].hero_id == 39 && env.heroes[5].hero_id == 5);
+    d2_sim_reset_env(&env, m, D2_MODE_1V1_SF, 9100u);
+    CHECK(env.heroes[0].hero_id == 39 && env.heroes[5].hero_id == 5);
+    CHECK(env.lineup[0] == 39 && env.lineup[5] == 5);
+}
+
+static void test_5v5_3lanes_towers_ancient(void) {
+    const D2MapData *m = test_map();
+    D2EnvState env;
+    init_env5(&env, NULL, 111u);
+    CHECK(env.mode == D2_MODE_5V5);
+    CHECK(env.num_heroes == 10);
+    CHECK(env.num_towers == 24);
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        CHECK(env.heroes[i].hero_id == D2_DEFAULT_5V5_LINEUP[i]);
+    }
+    const int exp_lane[10] = { 2, 1, 0, 2, 0, 0, 1, 2, 0, 2 };
+    for (int i = 0; i < D2_MAX_HEROES; ++i) CHECK(env.heroes[i].lane == (uint8_t)exp_lane[i]);
+
+    for (int team = 0; team < 2; ++team) {
+        int base = team * 12;
+        for (int lane = 0; lane < 3; ++lane) {
+            for (int tier = 1; tier <= 3; ++tier) {
+                const D2Tower *t = &env.towers[base + lane * 3 + (tier - 1)];
+                CHECK(t->alive == 1u && (int)t->team == team);
+                CHECK(t->lane == (uint8_t)lane && t->tier == (uint8_t)tier);
+            }
+        }
+        CHECK(env.towers[base + 9].tier == 4u && env.towers[base + 9].lane == 3u);
+        CHECK(env.towers[base + 10].tier == 4u && env.towers[base + 10].lane == 3u);
+        CHECK(env.towers[base + 11].tier == 5u && env.towers[base + 11].lane == 3u);
+        CHECK_NEAR(env.towers[base + 11].max_hp, 4500.0f, 0.01f);
+        CHECK_NEAR(env.towers[base + 11].hp, 4500.0f, 0.01f);
+        CHECK_NEAR(env.towers[base + 11].armor, 13.0f, 0.01f);
+        CHECK_NEAR(env.towers[base + 11].dmg, 0.0f, 0.01f);
+    }
+    CHECK(env.towers[11].team == 0u && env.towers[23].team == 1u);
+
+    int lane_cnt[3] = {0, 0, 0};
+    int alive_creeps = 0;
+    int first_idx[3] = {-1, -1, -1};
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        const D2Creep *c = &env.creeps[i];
+        if (!c->alive) continue;
+        ++alive_creeps;
+        CHECK(c->is_neutral == 0u);
+        CHECK(c->lane <= 2u);
+        lane_cnt[c->lane]++;
+        if (first_idx[c->lane] < 0) first_idx[c->lane] = i;
+    }
+    CHECK(alive_creeps == 24);
+    CHECK(lane_cnt[0] == 8 && lane_cnt[1] == 8 && lane_cnt[2] == 8);
+    float sx[3], sy[3];
+    for (int l = 0; l < 3; ++l) {
+        CHECK(first_idx[l] >= 0);
+        sx[l] = env.creeps[first_idx[l]].x;
+        sy[l] = env.creeps[first_idx[l]].y;
+    }
+    step5_noop(&env, 60);
+    for (int l = 0; l < 3; ++l) {
+        const D2Creep *c = &env.creeps[first_idx[l]];
+        CHECK(c->alive == 1u);
+        float dx = c->x - sx[l];
+        float dy = c->y - sy[l];
+        CHECK(dx * dx + dy * dy > 100.0f * 100.0f);
+    }
+    /* Wave respawn at 30 s on all 3 lanes. */
+    clear_creeps(&env);
+    env.tick = 899;
+    env.game_time = (float)env.tick * D2_DT;
+    env.next_wave_tick = 900;
+    step5_noop(&env, 1);
+    alive_creeps = 0;
+    lane_cnt[0] = lane_cnt[1] = lane_cnt[2] = 0;
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        if (!env.creeps[i].alive) continue;
+        ++alive_creeps;
+        lane_cnt[env.creeps[i].lane]++;
+    }
+    CHECK(alive_creeps == 24);
+    CHECK(lane_cnt[0] == 8 && lane_cnt[1] == 8 && lane_cnt[2] == 8);
+
+    /* Tier invulnerability cascade: T1 -> T2 -> T3 -> T4 -> Ancient. */
+    init_env5(&env, NULL, 112u);
+    clear_creeps(&env);
+    env.next_wave_tick = 1000000;
+    float hp_t2 = env.towers[13].hp;
+    d2_sim_damage_tower(&env, 13, 500.0f, 0);
+    CHECK_NEAR(env.towers[13].hp, hp_t2, 0.01f);
+    float hp_t3 = env.towers[14].hp;
+    d2_sim_damage_tower(&env, 14, 500.0f, 0);
+    CHECK_NEAR(env.towers[14].hp, hp_t3, 0.01f);
+    float hp_t4 = env.towers[21].hp;
+    d2_sim_damage_tower(&env, 21, 1000.0f, 0);
+    CHECK_NEAR(env.towers[21].hp, hp_t4, 0.01f);
+    float hp_anc = env.towers[23].hp;
+    d2_sim_damage_tower(&env, 23, 1000.0f, 0);
+    CHECK_NEAR(env.towers[23].hp, hp_anc, 0.01f);
+
+    d2_sim_damage_tower(&env, 12, 100000.0f, 0);
+    CHECK(env.towers[12].alive == 0u);
+    hp_t2 = env.towers[13].hp;
+    d2_sim_damage_tower(&env, 13, 500.0f, 0);
+    CHECK(env.towers[13].hp < hp_t2);
+    d2_sim_damage_tower(&env, 13, 100000.0f, 0);
+    CHECK(env.towers[13].alive == 0u);
+    hp_t3 = env.towers[14].hp;
+    d2_sim_damage_tower(&env, 14, 500.0f, 0);
+    CHECK(env.towers[14].hp < hp_t3);
+    float hp_t4b = env.towers[21].hp;
+    d2_sim_damage_tower(&env, 21, 1000.0f, 0);
+    CHECK_NEAR(env.towers[21].hp, hp_t4b, 0.01f);
+    d2_sim_damage_tower(&env, 14, 100000.0f, 0);
+    CHECK(env.towers[14].alive == 0u);
+    hp_t4 = env.towers[21].hp;
+    d2_sim_damage_tower(&env, 21, 1000.0f, 0);
+    CHECK(env.towers[21].hp < hp_t4);
+    float hp_anc2 = env.towers[23].hp;
+    d2_sim_damage_tower(&env, 23, 1000.0f, 0);
+    CHECK_NEAR(env.towers[23].hp, hp_anc2, 0.01f);
+    d2_sim_damage_tower(&env, 21, 100000.0f, 0);
+    d2_sim_damage_tower(&env, 22, 100000.0f, 0);
+    CHECK(env.towers[21].alive == 0u && env.towers[22].alive == 0u);
+    hp_anc2 = env.towers[23].hp;
+    d2_sim_damage_tower(&env, 23, 1000.0f, 0);
+    CHECK(env.towers[23].hp < hp_anc2);
+    /* Ancient regen 12/s. */
+    float anc_hp = env.towers[23].hp;
+    step5_noop(&env, 30);
+    CHECK(env.towers[23].hp > anc_hp);
+
+    /* Dire Ancient destroyed -> Radiant wins. */
+    init_env5(&env, NULL, 113u);
+    clear_creeps(&env);
+    env.next_wave_tick = 1000000;
+    env.towers[21].alive = 0u;
+    env.towers[22].alive = 0u;
+    env.towers[23].hp = 1.0f;
+    d2_sim_damage_tower(&env, 23, 1000.0f, 0);
+    CHECK(env.towers[23].alive == 0u);
+    d2_sim_check_win(&env);
+    CHECK(env.winner == 0);
+    /* Radiant Ancient destroyed -> Dire wins. */
+    init_env5(&env, NULL, 114u);
+    clear_creeps(&env);
+    env.next_wave_tick = 1000000;
+    env.towers[9].alive = 0u;
+    env.towers[10].alive = 0u;
+    env.towers[11].hp = 1.0f;
+    d2_sim_damage_tower(&env, 11, 1000.0f, 1);
+    CHECK(env.towers[11].alive == 0u);
+    d2_sim_check_win(&env);
+    CHECK(env.winner == 1);
+    /* 45-min tiebreaker. */
+    init_env5(&env, NULL, 115u);
+    clear_creeps(&env);
+    env.next_wave_tick = 1000000;
+    env.tick = D2_SIM_TICK_MATCH_END_5V5 - 1;
+    env.game_time = (float)env.tick * D2_DT;
+    env.heroes[0].gold = 900.0f;
+    env.heroes[5].gold = 100.0f;
+    step5_noop(&env, 1);
+    CHECK(env.winner == 0);
+    (void)m;
+}
+
+static void test_5v5_abilities_cc_buyback(void) {
+    const D2MapData *m = test_map();
+    const int32_t lu[D2_MAX_HEROES] = { 39, 5, 6, 8, 1, 11, 2, 7, 25, 30 };
+    D2EnvState env;
+
+    /* QoP Shadow Strike (DOT_UNIT): damage, slow, mana, cooldown. */
+    init_env5(&env, lu, 201u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_slot(&env, 0, -1000.0f, -1000.0f, 0.0f);
+    place_slot(&env, 5, -700.0f, -1000.0f, D2_SIM_PI);
+    env.heroes[0].mp = env.heroes[0].max_mp = 1000.0f;
+    env.heroes[5].max_hp = 5000.0f;
+    env.heroes[5].hp = 5000.0f;
+    cast5_once(&env, 0, D2_CMD_CAST_Q, -700.0f, -1000.0f, 5, 20);
+    CHECK_NEAR(env.heroes[0].mp, 875.0f, 0.1f);
+    CHECK(env.heroes[0].cd_q > 14.0f);
+    CHECK_NEAR(env.heroes[5].hp, 5000.0f - 140.0f * 0.73f, 0.1f);
+    CHECK(env.heroes[5].slow_timer > 3.0f && env.heroes[5].slow_timer <= 4.5f);
+    CHECK_NEAR(env.heroes[5].slow_pct, 0.35f, 1e-4f);
+    CHECK_NEAR(d2_sim_hero_mspeed(&env.heroes[5]), 305.0f * 0.65f, 0.05f);
+
+    /* CM Frostbite stun blocks movement, attack and cast. */
+    init_env5(&env, lu, 202u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_slot(&env, 1, -1000.0f, -800.0f, 0.0f);
+    place_slot(&env, 5, -700.0f, -800.0f, D2_SIM_PI);
+    env.heroes[1].mp = env.heroes[1].max_mp = 1000.0f;
+    env.heroes[5].max_hp = 5000.0f;
+    env.heroes[5].hp = 5000.0f;
+    cast5_once(&env, 1, D2_CMD_CAST_W, -700.0f, -800.0f, 5, 15);
+    CHECK(env.heroes[5].stun_timer > 0.5f);
+    CHECK(env.heroes[1].mp < 1000.0f);
+    CHECK_NEAR(env.heroes[5].hp, 5000.0f - 150.0f * 0.73f, 0.1f);
+    float sx = env.heroes[5].x, sy = env.heroes[5].y;
+    float mp_before = env.heroes[5].mp;
+    D2Action acts[D2_MAX_HEROES];
+    for (int i = 0; i < D2_MAX_HEROES; ++i) acts[i] = mk_action(D2_CMD_NOOP, 0, 0, 0);
+    acts[5] = mk_action(D2_CMD_MOVE, 0.0f, 0.0f, 0);
+    d2_sim_step_env(&env, m, acts, 1, NULL, NULL, NULL);
+    acts[5] = mk_action(D2_CMD_CAST_Q, 0.0f, 0.0f, 0);
+    d2_sim_step_env(&env, m, acts, 1, NULL, NULL, NULL);
+    CHECK_NEAR(env.heroes[5].x, sx, 0.01f);
+    CHECK_NEAR(env.heroes[5].y, sy, 0.01f);
+    CHECK(env.heroes[5].moving == 0u);
+    CHECK(env.heroes[5].cast_windup == 0.0f && env.heroes[5].cast_ability == 0);
+    CHECK_NEAR(env.heroes[5].mp, mp_before, 0.01f);
+
+    /* Drow Gust (SILENCE_AOE): blocks cast but not movement. */
+    init_env5(&env, lu, 203u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_slot(&env, 2, -1000.0f, -600.0f, 0.0f);
+    place_slot(&env, 5, -700.0f, -600.0f, 0.0f);
+    env.heroes[2].mp = env.heroes[2].max_mp = 1000.0f;
+    env.heroes[5].max_hp = 5000.0f;
+    env.heroes[5].hp = 5000.0f;
+    env.heroes[5].mp = env.heroes[5].max_mp;
+    cast5_once(&env, 2, D2_CMD_CAST_W, -700.0f, -600.0f, 0, 20);
+    CHECK(env.heroes[5].silence_timer > 1.5f);
+    CHECK_NEAR(env.heroes[5].hp, 5000.0f - 60.0f * 0.73f, 0.1f);
+    mp_before = env.heroes[5].mp;
+    acts[5] = mk_action(D2_CMD_CAST_Q, 0.0f, 0.0f, 0);
+    d2_sim_step_env(&env, m, acts, 1, NULL, NULL, NULL);
+    CHECK(env.heroes[5].cast_windup == 0.0f && env.heroes[5].cast_ability == 0);
+    CHECK_NEAR(env.heroes[5].mp, mp_before, 0.01f);
+    sx = env.heroes[5].x;
+    acts[5] = mk_action(D2_CMD_MOVE, -600.0f, -600.0f, 0);
+    for (int i = 0; i < 15; ++i) {
+        acts[5] = (i == 0) ? mk_action(D2_CMD_MOVE, -600.0f, -600.0f, 0)
+                           : mk_action(D2_CMD_NOOP, 0, 0, 0);
+        d2_sim_step_env(&env, m, acts, 1, NULL, NULL, NULL);
+    }
+    CHECK(env.heroes[5].x > sx + 10.0f);
+
+    /* BKB blocks non-piercing stun/slow/silence & pure damage. */
+    init_env5(&env, lu, 204u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_slot(&env, 1, -1000.0f, -400.0f, 0.0f);
+    place_slot(&env, 5, -700.0f, -400.0f, 0.0f);
+    env.heroes[1].mp = env.heroes[1].max_mp = 1000.0f;
+    env.heroes[5].max_hp = 5000.0f;
+    env.heroes[5].hp = 5000.0f;
+    env.heroes[5].bkb_timer = 5.0f;
+    cast5_once(&env, 1, D2_CMD_CAST_W, -700.0f, -400.0f, 5, 15);
+    CHECK(env.heroes[5].stun_timer == 0.0f);
+    CHECK(env.heroes[5].hp < 5000.0f);
+    env.heroes[5].hp = 5000.0f;
+    env.heroes[5].bkb_timer = 5.0f;
+    d2_sim_ability_damage_hero(&env, 5, 0, 100.0f, D2_SIM_DMG_PURE, 0);
+    CHECK_NEAR(env.heroes[5].hp, 5000.0f, 0.01f);
+    d2_sim_ability_damage_hero(&env, 5, 0, 100.0f, D2_SIM_DMG_PURE, 1);
+    CHECK_NEAR(env.heroes[5].hp, 4900.0f, 0.01f);
+
+    /* SELF_BUFF (Anti-Mage Counterspell) grants BKB timer; passive Q no-op. */
+    init_env5(&env, lu, 205u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_slot(&env, 4, -1000.0f, -200.0f, 0.0f);
+    env.heroes[4].mp = env.heroes[4].max_mp = 1000.0f;
+    float mp0 = env.heroes[4].mp;
+    cast5_once(&env, 4, D2_CMD_CAST_E, 0.0f, 0.0f, 0, 5);
+    CHECK(env.heroes[4].bkb_timer > 0.5f);
+    CHECK_NEAR(env.heroes[4].mp, mp0 - 45.0f, 0.1f);
+    CHECK(env.heroes[4].cd_e > 0.0f);
+    mp0 = env.heroes[4].mp;
+    cast5_once(&env, 4, D2_CMD_CAST_Q, 0.0f, 0.0f, 0, 5);
+    CHECK_NEAR(env.heroes[4].mp, mp0, 0.01f);
+    CHECK_NEAR(env.heroes[4].cd_q, 0.0f, 0.01f);
+
+    /* Blink (QoP W): teleports clamped within range to walkable point. */
+    init_env5(&env, lu, 206u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_slot(&env, 0, -1000.0f, -1000.0f, 0.0f);
+    env.heroes[0].mp = env.heroes[0].max_mp = 1000.0f;
+    cast5_once(&env, 0, D2_CMD_CAST_W, -200.0f, -1000.0f, 0, 20);
+    CHECK_NEAR(env.heroes[0].x, -200.0f, 1.0f);
+    CHECK_NEAR(env.heroes[0].y, -1000.0f, 1.0f);
+    CHECK(env.heroes[0].cd_w > 10.0f);
+    CHECK_NEAR(env.heroes[0].mp, 1000.0f - 65.0f, 0.1f);
+    place_slot(&env, 0, -1000.0f, -1200.0f, 0.0f);
+    env.heroes[0].mp = 1000.0f;
+    cast5_once(&env, 0, D2_CMD_CAST_W, 5000.0f, -1200.0f, 0, 20);
+    CHECK_NEAR(env.heroes[0].x, 150.0f, 1.0f);
+    CHECK_NEAR(env.heroes[0].y, -1200.0f, 1.0f);
+
+    /* Heal AoE (Juggernaut Healing Ward). */
+    init_env5(&env, lu, 207u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_slot(&env, 3, -1000.0f, 0.0f, 0.0f);
+    place_slot(&env, 0, -800.0f, 0.0f, 0.0f);
+    env.heroes[3].mp = env.heroes[3].max_mp = 1000.0f;
+    env.heroes[0].hp = 100.0f;
+    env.heroes[3].hp = 100.0f;
+    cast5_once(&env, 3, D2_CMD_CAST_W, -1000.0f, 0.0f, 0, 15);
+    CHECK_NEAR(env.heroes[0].hp, 260.0f, 0.1f);
+    CHECK_NEAR(env.heroes[3].hp, 260.0f, 0.1f);
+    CHECK_NEAR(env.heroes[3].mp, 1000.0f - 140.0f, 0.1f);
+    CHECK(env.heroes[3].cd_w > 55.0f);
+
+    /* Buyback: deducts 200 + (gold + cs*40)/13, respawns, 480s CD. */
+    init_env5(&env, lu, 208u);
+    clear_creeps(&env);
+    env.next_wave_tick = 1000000;
+    d2_sim_damage_hero_ex(&env, 5, 100000.0f, 1, 0, 0, 1, D2_SIM_DMG_PHYSICAL);
+    CHECK(env.heroes[5].alive == 0u);
+    env.heroes[5].gold = 1000.0f;
+    env.heroes[5].cs = 10;
+    env.heroes[5].buyback_cd = 0.0f;
+    float exp_cost = 200.0f + (1000.0f + 10.0f * 40.0f) / 13.0f;
+    for (int i = 0; i < D2_MAX_HEROES; ++i) acts[i] = mk_action(D2_CMD_NOOP, 0, 0, 0);
+    acts[5] = mk_action(D2_CMD_BUYBACK, 0.0f, 0.0f, 0);
+    d2_sim_step_env(&env, m, acts, 1, NULL, NULL, NULL);
+    CHECK(env.heroes[5].alive == 1u);
+    CHECK_NEAR(env.heroes[5].hp, env.heroes[5].max_hp, 0.01f);
+    CHECK_NEAR(env.heroes[5].mp, env.heroes[5].max_mp, 0.01f);
+    CHECK_NEAR(env.heroes[5].gold, 1000.0f - exp_cost, 0.1f);
+    CHECK(env.heroes[5].buyback_cd > 470.0f);
+    CHECK_NEAR(env.heroes[5].x, m->dire_fountain_x, 1.0f);
+    CHECK_NEAR(env.heroes[5].y, m->dire_fountain_y, 1.0f);
+    /* Cooldown blocks immediate second buyback. */
+    d2_sim_damage_hero_ex(&env, 5, 100000.0f, 1, 0, 0, 1, D2_SIM_DMG_PHYSICAL);
+    env.heroes[5].gold = 5000.0f;
+    d2_sim_step_env(&env, m, acts, 1, NULL, NULL, NULL);
+    CHECK(env.heroes[5].alive == 0u);
+    /* Insufficient gold blocks buyback. */
+    init_env5(&env, lu, 209u);
+    clear_creeps(&env);
+    d2_sim_damage_hero_ex(&env, 5, 100000.0f, 1, 0, 0, 1, D2_SIM_DMG_PHYSICAL);
+    env.heroes[5].gold = 10.0f;
+    env.heroes[5].buyback_cd = 0.0f;
+    d2_sim_step_env(&env, m, acts, 1, NULL, NULL, NULL);
+    CHECK(env.heroes[5].alive == 0u);
+}
+
+static void test_roshan_aegis_neutrals_wards(void) {
+    const D2MapData *m = test_map();
+    D2EnvState env;
+
+    init_env5(&env, NULL, 301u);
+    clear_creeps(&env);
+    env.next_wave_tick = 1000000;
+    CHECK(env.roshan.alive == 1u);
+    CHECK_NEAR(env.roshan.x, -2400.0f, 0.01f);
+    CHECK_NEAR(env.roshan.y, 1800.0f, 0.01f);
+    CHECK_NEAR(env.roshan.max_hp, 6000.0f, 0.1f);
+    CHECK_NEAR(env.roshan.dmg, 75.0f, 0.1f);
+    CHECK_NEAR(env.roshan.armor, 30.0f, 0.01f);
+    CHECK(env.roshan.aegis_carrier == -1);
+    /* 7.42 per-minute Roshan scaling. */
+    env.game_time = 600.0f;
+    d2_sim_roshan_spawn(&env, m);
+    CHECK_NEAR(env.roshan.max_hp, 6000.0f + 130.0f * 10.0f, 0.1f);
+    CHECK_NEAR(env.roshan.dmg, 75.0f + 7.0f * 10.0f, 0.1f);
+    CHECK_NEAR(env.roshan.armor, 30.0f + 0.4f * 10.0f, 0.01f);
+
+    /* Kill Roshan with hero attack -> +300 gold and Aegis. */
+    init_env5(&env, NULL, 302u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    env.next_wave_tick = 1000000;
+    place_slot(&env, 0, -2400.0f, 1700.0f, D2_SIM_PI * 0.5f);
+    env.heroes[0].gold = 600.0f;
+    env.roshan.hp = 1.0f;
+    D2Action acts[D2_MAX_HEROES];
+    for (int i = 0; i < D2_MAX_HEROES; ++i) acts[i] = mk_action(D2_CMD_NOOP, 0, 0, 0);
+    acts[0] = mk_action(D2_CMD_ATTACK_ROSHAN, 0.0f, 0.0f, 0);
+    int ticks = 0;
+    while (env.roshan.alive && ticks < 120) {
+        d2_sim_step_env(&env, m, acts, 1, NULL, NULL, NULL);
+        for (int i = 1; i < D2_MAX_HEROES; ++i) acts[i] = mk_action(D2_CMD_NOOP, 0, 0, 0);
+        ++ticks;
+    }
+    CHECK(env.roshan.alive == 0u);
+    CHECK(env.roshan.death_count == 1);
+    CHECK(env.roshan.respawn_timer >= 480.0f && env.roshan.respawn_timer <= 660.0f);
+    CHECK_NEAR(env.heroes[0].gold, 900.0f, 0.1f);
+    CHECK(env.heroes[0].has_aegis == 1u);
+    CHECK(env.roshan.aegis_carrier == 0);
+    CHECK(env.roshan.aegis_timer > 295.0f && env.roshan.aegis_timer <= 300.0f);
+
+    /* Aegis auto-revives at death spot with full HP/MP. */
+    float dx = env.heroes[0].x, dy = env.heroes[0].y;
+    env.heroes[0].hp = 10.0f;
+    env.heroes[0].mp = 5.0f;
+    d2_sim_damage_hero_ex(&env, 0, 1000.0f, 1, 5, 1, 1, D2_SIM_DMG_PURE);
+    CHECK(env.heroes[0].alive == 1u);
+    CHECK_NEAR(env.heroes[0].hp, env.heroes[0].max_hp, 0.01f);
+    CHECK_NEAR(env.heroes[0].mp, env.heroes[0].max_mp, 0.01f);
+    CHECK(env.heroes[0].has_aegis == 0u);
+    CHECK(env.roshan.aegis_carrier == -1);
+    CHECK_NEAR(env.roshan.aegis_timer, 0.0f, 1e-4f);
+    CHECK_NEAR(env.heroes[0].x, dx, 0.01f);
+    CHECK_NEAR(env.heroes[0].y, dy, 0.01f);
+
+    /* 18 neutral camps spawn at 60 s, 2 creeps each, respawn next minute. */
+    init_env5(&env, NULL, 303u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    env.next_wave_tick = 1000000;
+    env.tick = 1799;
+    env.game_time = (float)env.tick * D2_DT;
+    step5_noop(&env, 1);
+    int neutral_total = 0;
+    int camp_living[D2_MAX_CAMPS];
+    for (int c = 0; c < D2_MAX_CAMPS; ++c) camp_living[c] = 0;
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        const D2Creep *c = &env.creeps[i];
+        if (!c->alive || !c->is_neutral) continue;
+        ++neutral_total;
+        CHECK(c->team == 2u && c->lane == 3u);
+        CHECK(c->camp_id < D2_MAX_CAMPS);
+        camp_living[c->camp_id]++;
+    }
+    CHECK(neutral_total == 36);
+    for (int c = 0; c < D2_MAX_CAMPS; ++c) CHECK(camp_living[c] == 2);
+    int camp0_ci = -1;
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        if (env.creeps[i].alive && env.creeps[i].is_neutral && env.creeps[i].camp_id == 0) {
+            camp0_ci = i;
+            break;
+        }
+    }
+    CHECK(camp0_ci >= 0);
+    if (camp0_ci >= 0) {
+        d2_sim_damage_creep_ex(&env, camp0_ci, 100000.0f, 1, 0, 0, 0, D2_SIM_DMG_PURE);
+        CHECK(env.creeps[camp0_ci].alive == 0u);
+    }
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        if (env.creeps[i].alive && env.creeps[i].is_neutral && env.creeps[i].camp_id == 0) {
+            d2_sim_damage_creep_ex(&env, i, 100000.0f, 1, 0, 0, 0, D2_SIM_DMG_PURE);
+        }
+    }
+    int camp0_alive = 0;
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        if (env.creeps[i].alive && env.creeps[i].is_neutral && env.creeps[i].camp_id == 0) ++camp0_alive;
+    }
+    CHECK(camp0_alive == 0);
+    env.tick = 3599;
+    env.game_time = (float)env.tick * D2_DT;
+    step5_noop(&env, 1);
+    camp0_alive = 0;
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        if (env.creeps[i].alive && env.creeps[i].is_neutral && env.creeps[i].camp_id == 0) ++camp0_alive;
+    }
+    CHECK(camp0_alive == 2);
+    /* Neutral attacks nearest hero within 300u. */
+    int ni = -1;
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        if (env.creeps[i].alive && env.creeps[i].is_neutral && env.creeps[i].camp_id == 0) { ni = i; break; }
+    }
+    CHECK(ni >= 0);
+    if (ni >= 0) {
+        place_slot(&env, 2, env.creeps[ni].x + 40.0f, env.creeps[ni].y, 0.0f);
+        float hp0 = env.heroes[2].hp;
+        step5_noop(&env, 60);
+        CHECK(env.heroes[2].hp < hp0);
+    }
+
+    /* Observer ward: placed within 500u, free, 360s, grants 1600u FoW vision. */
+    init_env5(&env, NULL, 304u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    env.next_wave_tick = 1000000;
+    place_slot(&env, 0, -600.0f, -600.0f, 0.0f);
+    for (int i = 1; i < 5; ++i) place_slot(&env, i, -7600.0f + (float)i * 20.0f, -7600.0f, 0.0f);
+    env.heroes[0].gold = 600.0f;
+    cast5_once(&env, 0, D2_CMD_PLACE_WARD, -300.0f, -300.0f, 0, 1);
+    int owi = -1;
+    for (int i = 0; i < D2_MAX_WARDS; ++i) {
+        if (env.wards[i].active) { owi = i; break; }
+    }
+    CHECK(owi >= 0);
+    if (owi >= 0) {
+        CHECK(env.wards[owi].ward_type == 0u && env.wards[owi].team == 0u);
+        CHECK(env.wards[owi].timer > 355.0f && env.wards[owi].timer <= 360.0f);
+        CHECK_NEAR(env.wards[owi].x, -300.0f, 1.0f);
+        CHECK_NEAR(env.wards[owi].y, -300.0f, 1.0f);
+    }
+    CHECK_NEAR(env.heroes[0].gold, 600.0f, 0.01f);
+    /* Clamping to 500u from the hero. */
+    place_slot(&env, 1, -4000.0f, -4000.0f, 0.0f);
+    cast5_once(&env, 1, D2_CMD_PLACE_WARD, 4000.0f, -4000.0f, 0, 1);
+    int cwi = -1;
+    for (int i = 0; i < D2_MAX_WARDS; ++i) {
+        if (env.wards[i].active && i != owi) { cwi = i; break; }
+    }
+    CHECK(cwi >= 0);
+    if (cwi >= 0) {
+        float ddx = env.wards[cwi].x - env.heroes[1].x;
+        float ddy = env.wards[cwi].y - env.heroes[1].y;
+        CHECK_NEAR(sqrtf(ddx * ddx + ddy * ddy), 500.0f, 1.0f);
+    }
+    /* Observer reveals Dire hero in FoW from 1600u away. */
+    place_slot(&env, 0, -3000.0f, -3000.0f, 0.0f);
+    place_slot(&env, 5, 800.0f, 800.0f, 0.0f);
+    for (int i = 6; i < 10; ++i) place_slot(&env, i, 7600.0f - (float)i * 20.0f, 7600.0f, 0.0f);
+    env.tick = 1;
+    d2_sim_update_vis(&env, m);
+    if (owi >= 0) {
+        CHECK(env.heroes[5].vis_mask & 1u);
+        env.wards[owi].active = 0u;
+        d2_sim_update_vis(&env, m);
+        CHECK((env.heroes[5].vis_mask & 1u) == 0u);
+    }
+
+    /* Sentry ward: 50 gold, 420s, destroys enemy ward within 1000u. */
+    init_env5(&env, NULL, 305u);
+    clear_creeps(&env);
+    clear_projectiles(&env);
+    place_slot(&env, 0, -500.0f, -500.0f, 0.0f);
+    place_slot(&env, 5, -500.0f, -500.0f, 0.0f);
+    env.heroes[0].gold = 600.0f;
+    cast5_once(&env, 5, D2_CMD_PLACE_WARD, -450.0f, -500.0f, 0, 1);
+    int ewi = -1;
+    for (int i = 0; i < D2_MAX_WARDS; ++i) {
+        if (env.wards[i].active && env.wards[i].team == 1u) { ewi = i; break; }
+    }
+    CHECK(ewi >= 0);
+    cast5_once(&env, 0, D2_CMD_PLACE_WARD, -500.0f, -450.0f, 1, 1);
+    int swi = -1;
+    for (int i = 0; i < D2_MAX_WARDS; ++i) {
+        if (env.wards[i].active && env.wards[i].team == 0u && env.wards[i].ward_type == 1u) {
+            swi = i;
+            break;
+        }
+    }
+    CHECK(swi >= 0);
+    CHECK_NEAR(env.heroes[0].gold, 550.0f, 0.01f);
+    if (swi >= 0) {
+        CHECK(env.wards[swi].timer > 415.0f && env.wards[swi].timer <= 420.0f);
+        if (ewi >= 0) CHECK(env.wards[ewi].active == 0u);
+    }
+}
+
 static void test_obs_finiteness_and_fow_masking(void) {
     D2EnvState env;
     init_env(&env, 8001u);
@@ -1224,6 +1913,10 @@ int main(void) {
     test_batches_and_5v5();
     test_obs_finiteness_and_fow_masking();
     test_sf_742_live_parity();
+    test_all_127_heroes_742_spawn();
+    test_5v5_3lanes_towers_ancient();
+    test_5v5_abilities_cc_buyback();
+    test_roshan_aegis_neutrals_wards();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
