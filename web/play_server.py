@@ -4,9 +4,13 @@
 Runs a live 1v1 Mid Shadow Fiend match from `build/libdota2_cpu.so` at 30 Hz.
 Human plays Radiant SF (hero slot 0); opponent is the Rule-Based Scripted SF
 Bot (hero slot 5) or an optional PPO checkpoint if torch is available.
+In spectator mode two AI SF bots duel live for browser viewing.
+
+If `--map` is omitted, `build/dota_742.d2map` is auto-detected when present and
+the synthetic mid arena is used otherwise.
 
 Usage:
-  python3 web/play_server.py --port 8765 [--map path.d2map] [--bot scripted|ppo|none]
+  python3 web/play_server.py --port 8765 [--map path.d2map] [--bot scripted|ppo|none] [--spectator]
 Open http://127.0.0.1:8765/
 """
 
@@ -18,6 +22,8 @@ import ctypes
 import json
 import math
 import os
+import signal
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB = REPO_ROOT / "build" / "libdota2_cpu.so"
+DEFAULT_MAP = REPO_ROOT / "build" / "dota_742.d2map"
 WEB_DIR = Path(__file__).resolve().parent
 
 # Engine constants (include/dota2.h)
@@ -278,18 +285,40 @@ def scripted_bot_action(env: D2EnvState, my_slot: int, opp_slot: int, tick: int)
 # ---------------------------------------------------------------------------
 class GameSession:
     def __init__(self, lib_path: str, map_path: Optional[str], bot_mode: str = "scripted", seed: int = 42,
-                 ppo_checkpoint: Optional[str] = None):
+                 ppo_checkpoint: Optional[str] = None, spectator: bool = False,
+                 mode: Optional[str] = None):
         self.lock = threading.RLock()
         self.lib = ctypes.CDLL(str(lib_path))
         self._bind()
         self.map = D2MapData()
-        if map_path:
-            rc = self.lib.d2_load_map(str(map_path).encode(), ctypes.byref(self.map))
-            if rc != 0:
-                print(f"[warn] d2_load_map({map_path}) failed rc={rc}; using synthetic mid arena")
-                self.lib.d2_init_synthetic_mid_map(ctypes.byref(self.map))
-        else:
+        # Resolve map: explicit path > auto-detected build/dota_742.d2map > synthetic
+        requested_map = str(map_path) if map_path else None
+        if requested_map is None and DEFAULT_MAP.exists():
+            requested_map = str(DEFAULT_MAP)
+        self.map_path: Optional[str] = None
+        self.map_source = "synthetic"
+        loaded = False
+        if requested_map:
+            try:
+                rc = self.lib.d2_load_map(str(requested_map).encode(), ctypes.byref(self.map))
+            except Exception as exc:
+                rc = -1
+                print(f"[warn] d2_load_map({requested_map}) raised {exc}; using synthetic mid arena", flush=True)
+            if rc == 0:
+                loaded = True
+                self.map_path = requested_map
+                if map_path:
+                    self.map_source = str(requested_map)
+                else:
+                    try:
+                        self.map_source = "auto:" + str(DEFAULT_MAP.relative_to(REPO_ROOT))
+                    except ValueError:
+                        self.map_source = "auto:" + str(DEFAULT_MAP)
+            else:
+                print(f"[warn] d2_load_map({requested_map}) failed rc={rc}; using synthetic mid arena", flush=True)
+        if not loaded:
             self.lib.d2_init_synthetic_mid_map(ctypes.byref(self.map))
+            self.map_source = "synthetic"
         self.seed = seed
         self.batch = self.lib.d2_create_batch(1, 0, ctypes.byref(self.map), ctypes.c_uint32(seed))
         if not self.batch:
@@ -304,14 +333,25 @@ class GameSession:
         self.ppo_checkpoint = ppo_checkpoint
         if bot_mode == "ppo":
             self._try_load_ppo(ppo_checkpoint)
+        if mode is None or mode not in ("human_vs_bot", "bot_vs_bot"):
+            mode = "bot_vs_bot" if spectator else "human_vs_bot"
+        self.mode = mode
+        self.spectator = self.mode == "bot_vs_bot"
         self.human_persistent = D2Action(CMD_NOOP, 0.0, 0.0, 0)
         self.human_queued: Optional[D2Action] = None
         self.bot_action = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+        self.bot_action0 = D2Action(CMD_NOOP, 0.0, 0.0, 0)
         self.frame = 0
         self.recent_world: List[List[float]] = []  # recent raze indicators for UI interpolation
         self.match_id = 1
         self.round_over_at: Optional[float] = None
         self.running = True
+        self._stop_event = threading.Event()
+        # Telemetry: nominal 30 Hz until sufficient tick samples are collected
+        self._tick_times: List[float] = []
+        self._sim_hz = D2_TICK_HZ
+        self._step_ms = 1000.0 / D2_TICK_HZ
+        self._step_compute_ms = 0.0
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
@@ -391,22 +431,38 @@ class GameSession:
         period = 1.0 / D2_TICK_HZ
         next_t = time.perf_counter()
         actions = (D2Action * 2)()
-        while self.running:
+        while self.running and not self._stop_event.is_set():
             next_t += period
             now = time.perf_counter()
             if next_t < now - 0.25:
                 next_t = now  # resync after stall
+            t0 = time.perf_counter()
             try:
                 self._tick(actions)
             except Exception as exc:
-                print(f"[tick error] {exc}")
+                print(f"[tick error] {exc}", flush=True)
                 time.sleep(0.1)
+            compute_ms = (time.perf_counter() - t0) * 1000.0
+            done_t = time.perf_counter()
+            with self.lock:
+                self._step_compute_ms = (0.85 * self._step_compute_ms + 0.15 * compute_ms) if self._step_compute_ms > 0 else compute_ms
+                self._tick_times.append(done_t)
+                if len(self._tick_times) > 31:
+                    del self._tick_times[: len(self._tick_times) - 31]
+                if len(self._tick_times) >= 2:
+                    span = self._tick_times[-1] - self._tick_times[0]
+                    if span > 1e-6:
+                        avg_dt = span / (len(self._tick_times) - 1)
+                        self._step_ms = avg_dt * 1000.0
+                        self._sim_hz = 1.0 / avg_dt
             sleep_for = next_t - time.perf_counter()
             if sleep_for > 0:
-                time.sleep(sleep_for)
+                self._stop_event.wait(sleep_for)
 
     def _tick(self, actions):
         with self.lock:
+            if self.batch is None:
+                return
             env_ptr = self.lib.d2_get_env_ptr(self.batch, 0)
             env: D2EnvState = env_ptr.contents
             done_ptr = self.lib.d2_get_done_ptr(self.batch)
@@ -418,26 +474,42 @@ class GameSession:
                 elif time.perf_counter() - self.round_over_at > 3.5:
                     self._reset_locked()
                 return  # freeze terminal state for display
-            # Bot decides at 7.5 Hz (every D2_ACTION_REPEAT ticks)
+            # Bots decide at 7.5 Hz (every D2_ACTION_REPEAT ticks)
             if env.tick % D2_ACTION_REPEAT == 0:
-                if self.bot_mode == "none":
-                    self.bot_action = D2Action(CMD_NOOP, 0.0, 0.0, 0)
-                elif self.bot_mode == "ppo" and self.ppo_bot is not None:
-                    try:
-                        self.bot_action = self._ppo_action(env_ptr)
-                    except Exception as exc:
-                        print(f"[ppo action error] {exc}; using scripted fallback")
+                if self.mode == "bot_vs_bot":
+                    # Spectator: two live AI SF bots duel (Radiant scripted; Dire scripted or PPO)
+                    self.bot_action0 = scripted_bot_action(env, 0, 5, env.tick)
+                    if self.bot_mode == "ppo" and self.ppo_bot is not None:
+                        try:
+                            self.bot_action = self._ppo_action(env_ptr)
+                        except Exception as exc:
+                            print(f"[ppo action error] {exc}; using scripted fallback", flush=True)
+                            self.bot_action = scripted_bot_action(env, 5, 0, env.tick)
+                    else:
                         self.bot_action = scripted_bot_action(env, 5, 0, env.tick)
                 else:
-                    self.bot_action = scripted_bot_action(env, 5, 0, env.tick)
-            # Human action (suppress persistent move/attack while a cast point is running)
-            if self.human_queued is not None:
-                ha = self.human_queued
-                self.human_queued = None
-            elif env.heroes[0].cast_windup > 0.01:
-                ha = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    self.bot_action0 = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    if self.bot_mode == "none":
+                        self.bot_action = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                    elif self.bot_mode == "ppo" and self.ppo_bot is not None:
+                        try:
+                            self.bot_action = self._ppo_action(env_ptr)
+                        except Exception as exc:
+                            print(f"[ppo action error] {exc}; using scripted fallback", flush=True)
+                            self.bot_action = scripted_bot_action(env, 5, 0, env.tick)
+                    else:
+                        self.bot_action = scripted_bot_action(env, 5, 0, env.tick)
+            if self.mode == "bot_vs_bot":
+                ha = self.bot_action0
             else:
-                ha = self.human_persistent
+                # Human action (suppress persistent move/attack while a cast point is running)
+                if self.human_queued is not None:
+                    ha = self.human_queued
+                    self.human_queued = None
+                elif env.heroes[0].cast_windup > 0.01:
+                    ha = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+                else:
+                    ha = self.human_persistent
             # Shadowraze aims along the hero's facing yaw; apply cast aim direction
             # from the action's (tx, ty) vector before the cast action is consumed.
             for slot, act in ((0, ha), (5, self.bot_action)):
@@ -448,16 +520,13 @@ class GameSession:
             actions[1] = self.bot_action
             self.lib.d2_step_batch(self.batch, ctypes.cast(actions, ctypes.c_void_p), 1)
             self.frame += 1
-            # record cast raze center for extra client FX
-            h0 = env.heroes[0]
-            h5 = env.heroes[5]
-            # note: cast_ability is set during windup; raze_fx is exposed in state anyway
 
     def _reset_locked(self):
         self.lib.d2_reset_batch(self.batch, None)
         self.human_persistent = D2Action(CMD_NOOP, 0.0, 0.0, 0)
         self.human_queued = None
         self.bot_action = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+        self.bot_action0 = D2Action(CMD_NOOP, 0.0, 0.0, 0)
         self.round_over_at = None
         self.match_id += 1
 
@@ -499,6 +568,51 @@ class GameSession:
             self.bot_mode = mode
         return {"ok": True, "bot_mode": mode}
 
+    def set_mode(self, mode: Optional[str] = None):
+        """Toggle between human_vs_bot (play) and bot_vs_bot (spectator)."""
+        with self.lock:
+            if mode is None or str(mode).strip() == "":
+                mode = "human_vs_bot" if self.mode == "bot_vs_bot" else "bot_vs_bot"
+            else:
+                m = str(mode).strip().lower()
+                if m in ("spectator", "watch", "bot_vs_bot", "bot-vs-bot", "botvsbot"):
+                    mode = "bot_vs_bot"
+                elif m in ("play", "human_vs_bot", "human-vs-bot", "humanvsbot", "play_vs_bot"):
+                    mode = "human_vs_bot"
+                else:
+                    return {"ok": False, "error": "unknown mode (expected human_vs_bot or bot_vs_bot)"}
+            self.mode = mode
+            self.spectator = mode == "bot_vs_bot"
+            self.human_persistent = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+            self.human_queued = None
+            self.bot_action0 = D2Action(CMD_NOOP, 0.0, 0.0, 0)
+        return {"ok": True, "mode": mode, "spectator": self.spectator, "bot_mode": self.bot_mode}
+
+    def bot_mode_json(self) -> Dict[str, Any]:
+        with self.lock:
+            return {
+                "ok": True,
+                "mode": self.mode,
+                "spectator": self.spectator,
+                "bot_mode": self.bot_mode,
+                "types": ["human_vs_bot", "bot_vs_bot"],
+            }
+
+    def stop(self, timeout: float = 2.0):
+        self.running = False
+        self._stop_event.set()
+        t = getattr(self, "_thread", None)
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=timeout)
+        with self.lock:
+            batch = getattr(self, "batch", None)
+            if batch:
+                self.batch = None
+                try:
+                    self.lib.d2_destroy_batch(batch)
+                except Exception:
+                    pass
+
     def map_json(self) -> Dict[str, Any]:
         m = self.map
         walk = bytes(m.walk_grid)
@@ -507,6 +621,7 @@ class GameSession:
         trees_x = [round(float(m.tree_x[i]), 1) for i in range(nt)]
         trees_y = [round(float(m.tree_y[i]), 1) for i in range(nt)]
         return {
+            "map_source": self.map_source,
             "nav_size": D2_NAV_SIZE,
             "map_half": D2_MAP_HALF,
             "walk_b64": base64.b64encode(walk).decode("ascii"),
@@ -594,7 +709,14 @@ class GameSession:
                 "tick": env.tick, "game_time": env.game_time, "winner": env.winner,
                 "next_wave_tick": env.next_wave_tick,
                 "match_id": self.match_id,
+                "mode": self.mode,
+                "spectator": self.spectator,
                 "bot_mode": self.bot_mode,
+                "map_source": self.map_source,
+                "sim_hz": round(self._sim_hz, 3),
+                "step_ms": round(self._step_ms, 3),
+                "step_compute_ms": round(self._step_compute_ms, 4),
+                "target_hz": D2_TICK_HZ,
                 "heroes": heroes, "creeps": creeps, "towers": towers,
                 "projs": projs, "runes": runes,
                 "raze_fx": [
@@ -608,65 +730,140 @@ class GameSession:
 SESSION: Optional[GameSession] = None
 
 
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, TimeoutError)):
+            return
+        print(f"[http error] {exc}", flush=True)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "dota2c-play/1.0"
 
     def log_message(self, fmt, *args):  # quieter logs
         pass
 
+    def _write(self, data: bytes):
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
+
     def _send_json(self, obj: Any, code: int = 200):
-        body = json.dumps(obj, separators=(",", ":")).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            body = json.dumps(obj, separators=(",", ":")).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self._write(body)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
 
     def _send_file(self, path: Path, ctype: str):
         try:
             data = path.read_bytes()
         except OSError:
-            self._send_json({"error": "not found"}, 404)
+            self._send_json({"ok": False, "error": "not found"}, 404)
             return
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self._write(data)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
 
     def _read_json(self) -> Dict[str, Any]:
         try:
-            n = int(self.headers.get("Content-Length", "0"))
+            n = int(self.headers.get("Content-Length", "0") or "0")
             if n <= 0 or n > 1_000_000:
                 return {}
-            return json.loads(self.rfile.read(n).decode())
+            raw = self.rfile.read(n)
+            obj = json.loads(raw.decode("utf-8"))
+            return obj if isinstance(obj, dict) else {}
         except Exception:
             return {}
 
-    def do_GET(self):
+    def _require_session(self) -> bool:
+        if SESSION is None:
+            self._send_json({"ok": False, "error": "session not ready"}, 503)
+            return False
+        return True
+
+    def _do_get(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             return self._send_file(WEB_DIR / "index.html", "text/html; charset=utf-8")
+        if not self._require_session():
+            return
         if path == "/api/state":
             return self._send_json(SESSION.state_json())
         if path == "/api/map":
             return self._send_json(SESSION.map_json())
+        if path == "/api/bot_mode":
+            return self._send_json(SESSION.bot_mode_json())
         if path == "/api/health":
-            return self._send_json({"ok": True, "bot_mode": SESSION.bot_mode, "ppo_available": SESSION.ppo_bot is not None})
-        return self._send_json({"error": "not found"}, 404)
+            return self._send_json({
+                "ok": True,
+                "mode": SESSION.mode,
+                "spectator": SESSION.spectator,
+                "bot_mode": SESSION.bot_mode,
+                "ppo_available": SESSION.ppo_bot is not None,
+                "map_source": SESSION.map_source,
+                "sim_hz": round(SESSION._sim_hz, 3),
+                "step_ms": round(SESSION._step_ms, 3),
+            })
+        return self._send_json({"ok": False, "error": "not found"}, 404)
 
-    def do_POST(self):
+    def do_GET(self):
+        try:
+            self._do_get()
+        except Exception as exc:
+            self._send_json({"ok": False, "error": f"internal error: {type(exc).__name__}"}, 500)
+
+    def _do_post(self):
         path = self.path.split("?", 1)[0]
         payload = self._read_json()
+        if not self._require_session():
+            return
         if path == "/api/action":
             return self._send_json(SESSION.set_action(payload))
         if path == "/api/reset":
             return self._send_json(SESSION.reset())
         if path == "/api/bot":
             return self._send_json(SESSION.set_bot(str(payload.get("mode", "scripted"))))
-        return self._send_json({"error": "not found"}, 404)
+        if path == "/api/bot_mode":
+            if "mode" in payload:
+                target = payload.get("mode")
+            elif "spectator" in payload:
+                target = "bot_vs_bot" if bool(payload.get("spectator")) else "human_vs_bot"
+            else:
+                target = None
+            return self._send_json(SESSION.set_mode(target))
+        return self._send_json({"ok": False, "error": "not found"}, 404)
+
+    def do_POST(self):
+        try:
+            self._do_post()
+        except Exception as exc:
+            self._send_json({"ok": False, "error": f"internal error: {type(exc).__name__}"}, 500)
+
+    def _method_not_allowed(self):
+        self._send_json({"ok": False, "error": "method not allowed"}, 405)
+
+    do_PUT = _method_not_allowed
+    do_DELETE = _method_not_allowed
+    do_PATCH = _method_not_allowed
+    do_OPTIONS = _method_not_allowed
+    do_HEAD = _method_not_allowed
 
 
 def main():
@@ -675,24 +872,53 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--lib", default=str(DEFAULT_LIB))
-    ap.add_argument("--map", default=None, help="optional .d2map binary (default synthetic mid arena)")
+    ap.add_argument("--map", default=None,
+                    help="optional .d2map binary (default: auto-detect build/dota_742.d2map, else synthetic mid arena)")
     ap.add_argument("--bot", choices=["scripted", "ppo", "none"], default="scripted")
+    ap.add_argument("--spectator", action="store_true", help="start in bot_vs_bot spectator mode")
     ap.add_argument("--ppo-checkpoint", default=None)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
     if not Path(args.lib).exists():
         raise SystemExit(f"Library not found: {args.lib}. Build it with `make cpu`.")
-    SESSION = GameSession(args.lib, args.map, bot_mode=args.bot, seed=args.seed, ppo_checkpoint=args.ppo_checkpoint)
-    srv = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"[dota2.c] playable client -> http://{args.host}:{args.port}/  (lib={args.lib}, bot={SESSION.bot_mode})", flush=True)
+    SESSION = GameSession(
+        args.lib, args.map, bot_mode=args.bot, seed=args.seed,
+        ppo_checkpoint=args.ppo_checkpoint, spectator=args.spectator,
+    )
+    srv = QuietThreadingHTTPServer((args.host, args.port), Handler)
+    shutting_down = {"flag": False}
+
+    def _handle_signal(signum, frame):
+        if shutting_down["flag"]:
+            return
+        shutting_down["flag"] = True
+        # shutdown() must run outside the serve_forever thread
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
     try:
-        srv.serve_forever()
+        signal.signal(signal.SIGINT, _handle_signal)
+        signal.signal(signal.SIGTERM, _handle_signal)
+    except Exception:
+        pass
+
+    print(
+        f"[dota2.c] playable client -> http://{args.host}:{args.port}/  "
+        f"(lib={args.lib}, bot={SESSION.bot_mode}, mode={SESSION.mode}, map={SESSION.map_source})",
+        flush=True,
+    )
+    try:
+        srv.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
         pass
     finally:
-        SESSION.running = False
-        srv.server_close()
+        shutting_down["flag"] = True
+        try:
+            srv.server_close()
+        except Exception:
+            pass
+        SESSION.stop()
+        print("[dota2.c] server stopped cleanly", flush=True)
 
 
 if __name__ == "__main__":

@@ -19,29 +19,36 @@
     pointer-events:none;z-index:10;background:linear-gradient(180deg,rgba(4,7,11,0.86),rgba(4,7,11,0.0))}
   .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;backdrop-filter:blur(10px);
     box-shadow:0 8px 26px rgba(0,0,0,0.45);pointer-events:auto}
-  .hero-card{display:flex;gap:10px;padding:8px 12px;align-items:center;min-width:330px}
+  .hero-card{display:flex;gap:10px;padding:8px 12px;align-items:center;min-width:350px}
   .portrait{width:56px;height:56px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#3a2a22,#120d0b 70%);
     border:2px solid var(--gold);position:relative;display:flex;align-items:center;justify-content:center;
     font-weight:800;font-size:18px;color:var(--gold);letter-spacing:-1px;box-shadow:0 0 18px rgba(231,183,90,0.25)}
   .portrait .lvl{position:absolute;bottom:-6px;right:-6px;background:#111823;border:1px solid var(--gold);
     border-radius:50%;width:22px;height:22px;font-size:11px;display:flex;align-items:center;justify-content:center;color:var(--gold)}
   .bars{flex:1;min-width:180px}
-  .hero-name{display:flex;justify-content:space-between;font-size:12px;letter-spacing:.4px;color:#d9e1ec;margin-bottom:4px}
-  .hero-name b{color:#fff;font-weight:600}
-  .hero-name span{color:var(--muted)}
+  .hero-name{display:flex;justify-content:space-between;font-size:12px;letter-spacing:.4px;color:#d9e1ec;margin-bottom:4px;font-variant-numeric:tabular-nums}
+  .hero-name b{color:#fff;font-weight:700;text-shadow:0 1px 2px rgba(0,0,0,0.8)}
+  .hero-name span{color:var(--gold);font-weight:700;letter-spacing:.6px;text-transform:uppercase;font-size:10.5px}
   .bar{height:13px;border-radius:4px;background:rgba(255,255,255,0.07);border:1px solid rgba(0,0,0,0.5);
     overflow:hidden;position:relative;margin-bottom:4px}
   .bar .fill{height:100%;width:50%;transition:width .08s linear}
   .bar.hp .fill{background:linear-gradient(90deg,#2fa866,#69e69a)}
-  .bar.mp{height:8px}
+  .bar.mp{height:10px}
   .bar.mp .fill{background:linear-gradient(90deg,#2b6fd6,#66b3ff)}
   .bar .txt{position:absolute;inset:0;font-size:10px;line-height:13px;text-align:center;color:#fff;
-    text-shadow:0 1px 2px #000;font-weight:600}
-  .stats-strip{display:flex;gap:12px;font-size:11px;color:var(--muted);margin-top:2px}
-  .stats-strip b{color:var(--gold);font-weight:600}
-  .clock-card{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:6px 18px;min-width:200px}
-  .clock{font-size:24px;font-weight:700;letter-spacing:1.5px;color:#f1f5fb;font-variant-numeric:tabular-nums}
-  .scoreline{display:flex;gap:10px;font-size:12px;color:var(--muted);align-items:center}
+    text-shadow:0 1px 2px #000;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:.2px}
+  .bar.mp .txt{font-size:8.5px;line-height:10px;color:#eaf4ff;font-weight:600}
+  .stats-strip{display:flex;gap:10px;font-size:10.5px;color:#9cabc0;margin-top:3px;font-weight:600;
+    font-variant-numeric:tabular-nums;letter-spacing:.2px;white-space:nowrap}
+  .stats-strip b{color:#f3d58e;font-weight:800;margin-left:2px;text-shadow:0 1px 2px rgba(0,0,0,0.85)}
+  .clock-card{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:6px 18px;min-width:220px}
+  .clock{font-size:24px;font-weight:800;letter-spacing:1.5px;color:#f6f9fd;font-variant-numeric:tabular-nums;
+    text-shadow:0 2px 8px rgba(0,0,0,0.7)}
+  .scoreline{display:flex;gap:10px;font-size:11px;color:var(--muted);align-items:center;letter-spacing:.5px}
+  .simrate{margin-top:3px;font-size:10px;color:#93a3b8;letter-spacing:.4px;font-variant-numeric:tabular-nums}
+  .simrate b{color:#9fe8bd;font-weight:700}
+  .mode-badge{margin-top:2px;font-size:9px;font-weight:700;letter-spacing:.8px;color:#9fb4cc;text-transform:uppercase}
+  .mode-badge.spec{color:var(--gold)}
   .scoreline .rad{color:var(--rad);font-weight:700;font-size:15px}
   .scoreline .dire{color:var(--dire);font-weight:700;font-size:15px}
   .spacer{flex:1}
@@ -127,11 +134,12 @@
     <div class="bars">
       <div class="hero-name"><b>Shadow Fiend</b><span id="soulsTxt">0 souls</span></div>
       <div class="bar hp"><div class="fill" id="hpFill"></div><div class="txt" id="hpTxt">0 / 0</div></div>
-      <div class="bar mp"><div class="fill" id="mpFill"></div></div>
+      <div class="bar mp"><div class="fill" id="mpFill"></div><div class="txt" id="mpTxt">0 / 0</div></div>
       <div class="stats-strip">
+        <span>Souls <b id="soulsNum">0</b></span>
         <span>CS <b id="csTxt">0</b></span>
         <span>Denies <b id="denTxt">0</b></span>
-        <span>K/D <b id="kdTxt">0/0</b></span>
+        <span>KDA <b id="kdTxt">0/0</b></span>
         <span>Gold <b id="goldTxt">0</b></span>
       </div>
     </div>
@@ -140,6 +148,8 @@
   <div class="panel clock-card">
     <div class="clock" id="clock">00:00</div>
     <div class="scoreline"><span class="rad" id="radKills">0</span><span>KILLS</span><span class="dire" id="direKills">0</span></div>
+    <div class="simrate"><b id="simHz">30.0</b> Hz · <span id="stepMs">33.3</span> ms</div>
+    <div class="mode-badge" id="modeBadge">LIVE · PLAY VS BOT</div>
   </div>
 
   <div class="spacer"></div>
@@ -157,7 +167,9 @@
     <div class="separator"></div>
     <div class="aux-btns">
       <button class="btn" id="btnFog">FOG [F]</button>
+      <button class="btn on" id="btnOverlay" title="Toggle Shadowraze + tower range overlays">RANGES [T]</button>
       <button class="btn" id="btnBot">BOT: SCRIPTED</button>
+      <button class="btn" id="btnSpectate">Watch Bot vs Bot</button>
       <button class="btn danger" id="btnReset">RESET</button>
     </div>
   </div>
@@ -171,7 +183,8 @@
 <div class="hud-bottom">
   <div class="panel hint">
     <b>Right-click</b> move / attack &nbsp; <kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd> Shadowraze &nbsp; <kbd>R</kbd> Requiem &nbsp;
-    <kbd>S</kbd> Stop &nbsp; <kbd>1</kbd>-<kbd>4</kbd> Items &nbsp; <kbd>B</kbd> Shop &nbsp; <kbd>F</kbd> Fog &nbsp; Wheel zoom
+    <kbd>S</kbd> Stop &nbsp; <kbd>1</kbd>-<kbd>4</kbd> Items &nbsp; <kbd>B</kbd> Shop &nbsp; <kbd>F</kbd> Fog &nbsp; <kbd>T</kbd> Ranges<br>
+    <kbd>Space</kbd> Lock cam &nbsp; <b>WASD</b> / middle-drag pan &nbsp; Wheel zoom &nbsp; Click minimap to pan
   </div>
   <div class="panel target-card" id="targetCard">
     <div class="tname" id="tName">Enemy</div>
@@ -217,6 +230,8 @@
   const CMD = {NOOP:0,MOVE:1,STOP:2,ATTACK_HERO:3,ATTACK_CREEP:4,ATTACK_TOWER:5,CAST_Q:6,CAST_W:7,CAST_E:8,CAST_R:9,USE_ITEM:10,BUY_ITEM:11};
   const RAZE_RANGE = [200, 450, 700];
   const RAZE_RADIUS = 250;
+  const RAZE_COLORS = ['#ff8c42', '#ffb347', '#ff5d5d'];
+  const TOWER_RANGE = 700;
   const ABILITY_CD = [10, 10, 10, 120];
   const MAP_COLORS = { river:'#16344f', low:'#1b2a22', mid:'#233028', high:'#332b22', base:'#3a2f24', solid:'#070b0f' };
   const ITEMS_META = [
@@ -308,10 +323,26 @@
   }
 
   // ----- camera -----
-  const cam = { x: -2600, y: -2600, zoom: 0.62, targetZoom: 0.62 };
+  const cam = { x: -2600, y: -2600, zoom: 0.62, targetZoom: 0.62, follow: true };
   let camInit = false;
+  const downKeys = new Set();
+  const keyDownAt = new Map();
+  let dragPan = null;
+  function clampCam(){
+    const lim = HALF + 600;
+    cam.x = Math.max(-lim, Math.min(lim, cam.x));
+    cam.y = Math.max(-lim, Math.min(lim, cam.y));
+  }
   function w2s(x, y){ return [W/2 + (x - cam.x)*cam.zoom, H/2 + (y - cam.y)*cam.zoom]; }
   function s2w(sx, sy){ return [cam.x + (sx - W/2)/cam.zoom, cam.y + (sy - H/2)/cam.zoom]; }
+  function minimapRect(){
+    const size = Math.max(128, Math.min(200, Math.min(W, H) * 0.24));
+    return { x: W - size - 16, y: Math.max(92, H - size - 86), size };
+  }
+  function minimapWorld(mx, my){
+    const mr = minimapRect();
+    return [((mx - mr.x) / mr.size - 0.5) * WORLD, ((my - mr.y) / mr.size - 0.5) * WORLD];
+  }
 
   // ----- state -----
   let state = null, prevState = null, stateRecv = 0;
@@ -319,6 +350,7 @@
   let mouse = { x: W/2, y: H/2, wx: 0, wy: 0 };
   let hoverEnemy = null; // {kind, idx, slot}
   let fogOn = false;
+  let overlaysOn = true;
   let shopOpen = false;
   let localFx = []; // {type:'raze'|'req', x,y,radius,team,t,dur,level}
   let lastCmdFlash = 0;
@@ -348,11 +380,14 @@
   }
 
   // ----- input -----
+  function isSpectator(){ return !!(state && state.spectator); }
   function sendAction(a){
+    if(isSpectator()) return Promise.resolve();
     lastCmdFlash = performance.now();
     return fetch('/api/action', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(a)}).catch(()=>{});
   }
   function castAbility(k){
+    if(isSpectator()) return;
     const me = myHero(); if(!me || !me.alive) return;
     const cmd = k === 3 ? CMD.CAST_R : (CMD.CAST_Q + k);
     let dx = mouse.wx - me.x, dy = mouse.wy - me.y;
@@ -379,13 +414,42 @@
   }
 
   canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('auxclick', e => e.preventDefault());
   canvas.addEventListener('mousemove', e => {
     mouse.x = e.clientX; mouse.y = e.clientY;
     const [wx, wy] = s2w(mouse.x, mouse.y); mouse.wx = wx; mouse.wy = wy;
+    if(dragPan){
+      const dx = e.clientX - dragPan.x, dy = e.clientY - dragPan.y;
+      dragPan.x = e.clientX; dragPan.y = e.clientY;
+      cam.follow = false;
+      cam.x -= dx / cam.zoom; cam.y -= dy / cam.zoom;
+      clampCam();
+    }
   });
+  function inMinimap(sx, sy){
+    const mr = minimapRect();
+    return sx >= mr.x && sy >= mr.y && sx <= mr.x + mr.size && sy <= mr.y + mr.size;
+  }
   canvas.addEventListener('mousedown', e => {
+    if(inMinimap(e.clientX, e.clientY)){
+      e.preventDefault();
+      if(e.button === 0){
+        const [wx, wy] = minimapWorld(e.clientX, e.clientY);
+        cam.follow = false;
+        cam.x = wx; cam.y = wy;
+        clampCam();
+      }
+      return;
+    }
+    if(e.button === 1){
+      e.preventDefault();
+      dragPan = { x: e.clientX, y: e.clientY };
+      cam.follow = false;
+      return;
+    }
     if(e.button === 2){
       e.preventDefault();
+      if(isSpectator()) return;
       mouse.x = e.clientX; mouse.y = e.clientY;
       const [wx, wy] = s2w(mouse.x, mouse.y); mouse.wx = wx; mouse.wy = wy;
       // hover/click pick enemy unit under cursor
@@ -400,14 +464,33 @@
       }
     }
   });
+  addEventListener('mouseup', e => {
+    if(e.button === 1) dragPan = null;
+  });
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    cam.targetZoom = Math.min(1.25, Math.max(0.32, cam.targetZoom * (e.deltaY > 0 ? 0.92 : 1.08)));
+    const unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? H : 1);
+    const dy = Math.max(-240, Math.min(240, e.deltaY * unit));
+    cam.targetZoom = Math.min(1.8, Math.max(0.28, cam.targetZoom * Math.exp(-dy * 0.0014)));
   }, {passive:false});
 
+  function centerOnHero(){
+    cam.follow = true;
+    const me = myHero();
+    if(me){ cam.x = me.x; cam.y = me.y; camInit = true; }
+    toast('Camera locked on hero');
+  }
   addEventListener('keydown', e => {
-    if(e.repeat) return;
     const k = e.key.toLowerCase();
+    if(k === 'w' || k === 'a' || k === 's' || k === 'd'){
+      if(!downKeys.has(k)){ downKeys.add(k); keyDownAt.set(k, performance.now()); }
+    }
+    if(e.repeat) return;
+    if(e.code === 'Space' || k === ' '){
+      centerOnHero();
+      e.preventDefault();
+      return;
+    }
     if(k === 'q'){ castAbility(0); e.preventDefault(); }
     else if(k === 'w'){ castAbility(1); e.preventDefault(); }
     else if(k === 'e'){ castAbility(2); e.preventDefault(); }
@@ -419,8 +502,14 @@
     else if(k === '4'){ useItem(3); }
     else if(k === 'b'){ toggleShop(); e.preventDefault(); }
     else if(k === 'f'){ toggleFog(); e.preventDefault(); }
+    else if(k === 't'){ toggleOverlays(); e.preventDefault(); }
     else if(k === 'escape'){ if(shopOpen) toggleShop(false); }
   });
+  addEventListener('keyup', e => {
+    const k = e.key.toLowerCase();
+    downKeys.delete(k); keyDownAt.delete(k);
+  });
+  addEventListener('blur', () => { downKeys.clear(); keyDownAt.clear(); dragPan = null; });
 
   $('abQ').onclick = () => castAbility(0);
   $('abW').onclick = () => castAbility(1);
@@ -431,12 +520,19 @@
   $('it3').onclick = () => useItem(2);
   $('it4').onclick = () => useItem(3);
   $('btnFog').onclick = toggleFog;
+  $('btnOverlay').onclick = toggleOverlays;
   $('btnReset').onclick = () => { fetch('/api/reset', {method:'POST'}); toggleShop(false); };
   $('btnBot').onclick = cycleBot;
+  $('btnSpectate').onclick = toggleSpectate;
 
   function toggleFog(){
     fogOn = !fogOn;
     $('btnFog').classList.toggle('on', fogOn);
+  }
+  function toggleOverlays(){
+    overlaysOn = !overlaysOn;
+    $('btnOverlay').classList.toggle('on', overlaysOn);
+    toast('Tactical overlays: ' + (overlaysOn ? 'ON' : 'OFF'));
   }
   function toggleShop(force){
     shopOpen = force === undefined ? !shopOpen : force;
@@ -461,10 +557,29 @@
       }catch(e){}
     }
   }
+  async function toggleSpectate(){
+    const next = isSpectator() ? 'human_vs_bot' : 'bot_vs_bot';
+    try{
+      const r = await fetch('/api/bot_mode', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode: next})});
+      const j = await r.json();
+      if(j && j.ok){
+        if(state){ state.mode = j.mode; state.spectator = j.spectator; }
+        updateBotButton();
+        toast(j.spectator ? 'Spectator: Watch Bot vs Bot' : 'Play vs Bot');
+      } else {
+        toast((j && j.error) || 'Mode switch failed');
+      }
+    }catch(e){ toast('Mode switch failed'); }
+  }
   function updateBotButton(){
     if(!state) return;
-    $('btnBot').textContent = 'BOT: ' + state.bot_mode.toUpperCase();
+    $('btnBot').textContent = 'BOT: ' + String(state.bot_mode || 'scripted').toUpperCase();
     $('btnBot').classList.toggle('on', state.bot_mode === 'ppo');
+    const spec = !!state.spectator;
+    $('btnSpectate').textContent = spec ? 'Play vs Bot' : 'Watch Bot vs Bot';
+    $('btnSpectate').classList.toggle('on', spec);
+    $('modeBadge').textContent = spec ? 'SPECTATOR · BOT VS BOT' : 'LIVE · PLAY VS BOT';
+    $('modeBadge').classList.toggle('spec', spec);
   }
 
   function buildShop(){
@@ -555,20 +670,43 @@
     drawBar(c, sx, sy, w, h, hp / Math.max(max,1), col, 'rgba(8,10,14,0.85)', 'rgba(0,0,0,0.75)', col2);
   }
 
+  let lastFrameAt = 0;
   function render(now){
     requestAnimationFrame(render);
     if(!state || !terrainReady){ return; }
+    const dt = Math.min(0.05, Math.max(0.001, (now - (lastFrameAt || now)) / 1000));
+    lastFrameAt = now;
     const t = interpAlpha();
 
-    // camera follow my hero smoothly
+    // camera follow / free pan (WASD, middle-drag, minimap, Space lock)
     const me = myHero();
     const meHi = me ? me : null;
-    if(meHi && meHi.alive){
-      if(!camInit){ cam.x = meHi.x; cam.y = meHi.y; camInit = true; }
-      cam.x += (meHi.x - cam.x) * 0.14;
-      cam.y += (meHi.y - cam.y) * 0.14;
+    let panVx = 0, panVy = 0;
+    const nowMs = performance.now();
+    for(const k of downKeys){
+      // W/S are also ability/stop keys: require a brief hold before panning
+      if((k === 'w' || k === 's') && nowMs - (keyDownAt.get(k) || nowMs) < 160) continue;
+      if(k === 'a') panVx -= 1;
+      else if(k === 'd') panVx += 1;
+      else if(k === 'w') panVy -= 1;
+      else if(k === 's') panVy += 1;
     }
-    cam.zoom += (cam.targetZoom - cam.zoom) * 0.16;
+    if(panVx || panVy) cam.follow = false;
+    if(cam.follow){
+      if(meHi && meHi.alive){
+        if(!camInit){ cam.x = meHi.x; cam.y = meHi.y; camInit = true; }
+        const k = 1 - Math.exp(-dt * 11);
+        cam.x += (meHi.x - cam.x) * k;
+        cam.y += (meHi.y - cam.y) * k;
+      }
+    } else if(panVx || panVy){
+      const n = Math.hypot(panVx, panVy);
+      const speed = 980 / Math.max(0.3, cam.zoom);
+      cam.x += (panVx / n) * speed * dt;
+      cam.y += (panVy / n) * speed * dt;
+      clampCam();
+    }
+    cam.zoom += (cam.targetZoom - cam.zoom) * (1 - Math.exp(-dt * 16));
 
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, W, H);
@@ -598,15 +736,49 @@
       ctx.moveTo(sx, sy-10); ctx.lineTo(sx+8, sy); ctx.lineTo(sx, sy+10); ctx.lineTo(sx-8, sy); ctx.closePath(); ctx.fill();
     }
 
-    // ---- tower attack range rings ----
-    for(const tw of state.towers){
-      if(!tw.alive) continue;
-      const [sx, sy] = w2s(tw.x, tw.y);
-      const rng = (tw.attack_range || 700) * cam.zoom;
-      ctx.strokeStyle = tw.team === 0 ? 'rgba(87,217,138,0.10)' : 'rgba(226,87,76,0.10)';
-      ctx.lineWidth = 1.5; ctx.setLineDash([6, 8]);
-      ctx.beginPath(); ctx.arc(sx, sy, rng, 0, 6.283); ctx.stroke();
-      ctx.setLineDash([]);
+    // ---- translucent tactical overlays (toggleable via HUD / T) ----
+    if(overlaysOn){
+      // Tower attack range rings (700 u)
+      for(const tw of state.towers){
+        if(!tw.alive) continue;
+        const [sx, sy] = w2s(tw.x, tw.y);
+        const rng = TOWER_RANGE * cam.zoom;
+        if(sx + rng < 0 || sy + rng < 0 || sx - rng > W || sy - rng > H) continue;
+        ctx.beginPath(); ctx.arc(sx, sy, rng, 0, 6.283);
+        ctx.fillStyle = tw.team === 0 ? 'rgba(87,217,138,0.045)' : 'rgba(226,87,76,0.05)';
+        ctx.fill();
+        ctx.strokeStyle = tw.team === 0 ? 'rgba(87,217,138,0.34)' : 'rgba(226,87,76,0.36)';
+        ctx.lineWidth = 1.5; ctx.setLineDash([6, 8]);
+        ctx.stroke(); ctx.setLineDash([]);
+      }
+      // Shadowraze Q/W/E landing circles ahead of SF facing yaw (200/450/700 u, r=250 u)
+      const sfList = state.heroes.filter(h => {
+        if(!h.alive) return false;
+        if(state.spectator) return h.slot === 0 || h.slot === 5;
+        return me && h.slot === me.slot;
+      });
+      for(const h of sfList){
+        const fx = Math.cos(h.yaw || 0), fy = Math.sin(h.yaw || 0);
+        if(overlaysOn){
+          const [ax, ay] = w2s(h.x + fx * RAZE_RANGE[2], h.y + fy * RAZE_RANGE[2]);
+          ctx.strokeStyle = 'rgba(255,255,255,0.10)'; ctx.lineWidth = 1; ctx.setLineDash([3, 7]);
+          const [hx, hy] = w2s(h.x, h.y);
+          ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(ax, ay); ctx.stroke(); ctx.setLineDash([]);
+        }
+        for(let k = 0; k < 3; k++){
+          const rng = RAZE_RANGE[k];
+          const [cx, cy] = w2s(h.x + fx * rng, h.y + fy * rng);
+          const rr = RAZE_RADIUS * cam.zoom;
+          if(cx + rr < 0 || cy + rr < 0 || cx - rr > W || cy - rr > H) continue;
+          const col = RAZE_COLORS[k];
+          ctx.beginPath(); ctx.arc(cx, cy, rr, 0, 6.283);
+          ctx.fillStyle = hexA(col, 0.065); ctx.fill();
+          ctx.strokeStyle = hexA(col, 0.38); ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 6]); ctx.stroke(); ctx.setLineDash([]);
+          ctx.fillStyle = hexA(col, 0.55);
+          ctx.beginPath(); ctx.arc(cx, cy, 2.2, 0, 6.283); ctx.fill();
+        }
+      }
     }
 
     // ---- raze FX from engine state ----
@@ -870,6 +1042,9 @@
       ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.lineWidth = 1; ctx.setLineDash([4,6]);
       ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(mouse.x, mouse.y); ctx.stroke(); ctx.setLineDash([]);
     }
+    // ---- minimap (click to pan camera) ----
+    drawMinimap(now);
+
     // cursor
     ctx.strokeStyle = lastCmdFlash && now - lastCmdFlash < 130 ? 'rgba(255,220,140,0.9)' : 'rgba(255,255,255,0.55)';
     ctx.lineWidth = 1.5;
@@ -888,6 +1063,59 @@
     }
 
     updateHud(now);
+  }
+
+  function drawMinimap(now){
+    const mr = minimapRect();
+    const S = mr.size, X = mr.x, Y = mr.y;
+    ctx.save();
+    roundRect(ctx, X, Y, S, S, 8);
+    ctx.fillStyle = 'rgba(7,10,15,0.86)'; ctx.fill();
+    ctx.clip();
+    if(terrainReady && terrain) ctx.drawImage(terrain, X, Y, S, S);
+    ctx.fillStyle = 'rgba(4,8,12,0.24)'; ctx.fillRect(X, Y, S, S);
+    const toMini = (wx, wy) => [X + ((wx + HALF) / WORLD) * S, Y + ((wy + HALF) / WORLD) * S];
+    // towers
+    for(const tw of state.towers){
+      if(!tw.alive) continue;
+      const [px, py] = toMini(tw.x, tw.y);
+      ctx.fillStyle = tw.team === 0 ? '#57d98a' : '#e2574c';
+      ctx.fillRect(px - 2.5, py - 2.5, 5, 5);
+    }
+    // creeps
+    for(const c of state.creeps){
+      if(!c.alive) continue;
+      const [px, py] = toMini(c.x, c.y);
+      ctx.fillStyle = c.team === 0 ? 'rgba(87,217,138,0.75)' : 'rgba(226,87,76,0.75)';
+      ctx.fillRect(px - 1, py - 1, 2, 2);
+    }
+    // runes
+    for(const r of state.runes){
+      const [px, py] = toMini(r.x, r.y);
+      ctx.fillStyle = RUNE_COLORS[r.type] || '#ffcf5c';
+      ctx.beginPath(); ctx.arc(px, py, 2.4, 0, 6.283); ctx.fill();
+    }
+    // heroes
+    for(const h of state.heroes){
+      if(!h.alive) continue;
+      const [px, py] = toMini(h.x, h.y);
+      const pulse = 0.7 + 0.3 * Math.sin(now * 0.007 + h.slot);
+      ctx.beginPath(); ctx.arc(px, py, 4.2 + pulse, 0, 6.283);
+      ctx.fillStyle = h.team === 0 ? 'rgba(87,217,138,0.28)' : 'rgba(226,87,76,0.28)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(px, py, 3.1, 0, 6.283);
+      ctx.fillStyle = h.team === 0 ? '#8af5b3' : '#ff8b80'; ctx.fill();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    // camera viewport rectangle
+    const viewW = W / cam.zoom, viewH = H / cam.zoom;
+    const [vx0, vy0] = toMini(cam.x - viewW / 2, cam.y - viewH / 2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.72)'; ctx.lineWidth = 1.25;
+    ctx.strokeRect(vx0, vy0, (viewW / WORLD) * S, (viewH / WORLD) * S);
+    ctx.restore();
+    roundRect(ctx, X + 0.5, Y + 0.5, S - 1, S - 1, 8);
+    ctx.strokeStyle = cam.follow ? 'rgba(231,183,90,0.55)' : 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 1.2; ctx.stroke();
+    drawText(ctx, 'MINIMAP', X + 8, Y + 11, 8.5, 'rgba(220,230,240,0.55)', 'left', 700);
   }
 
   function drawRazeCircle(sx, sy, r, col, alpha, intensity){
@@ -928,12 +1156,16 @@
     $('hpFill').style.width = (hpFrac * 100) + '%';
     $('hpTxt').textContent = `${Math.ceil(me.hp)} / ${Math.round(me.max_hp)}`;
     $('mpFill').style.width = (me.mp / Math.max(me.max_mp, 1) * 100) + '%';
+    $('mpTxt').textContent = `${Math.round(me.mp)} / ${Math.round(me.max_mp)}`;
     $('lvl').textContent = me.level;
-    $('soulsTxt').textContent = `${me.souls} souls${me.raze_stacks > 0 ? '' : ''}`;
+    $('soulsTxt').textContent = `${me.souls} souls`;
+    $('soulsNum').textContent = me.souls;
     $('csTxt').textContent = me.cs;
     $('denTxt').textContent = me.denies;
     $('kdTxt').textContent = `${me.kills}/${me.deaths}`;
     $('goldTxt').textContent = Math.floor(me.gold);
+    $('simHz').textContent = (Number(state.sim_hz) || 0).toFixed(1);
+    $('stepMs').textContent = (Number(state.step_ms) || 0).toFixed(1);
     const gt = state.game_time || 0;
     const mm = Math.floor(gt / 60), ss = Math.floor(gt % 60);
     $('clock').textContent = `${String(mm).padStart(2,'0')}:${String(ss).padStart(2,'0')}`;
