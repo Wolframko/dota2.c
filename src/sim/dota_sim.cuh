@@ -455,6 +455,7 @@ DOTA_HD void d2_sim_sf_apply_level(D2Hero *h, int lvl) {
     h->base_dmg = d2_sim_sf_base_dmg(l);
     h->attack_range = D2_SF_ATTACK_RANGE;
     h->magic_resist = d2_sim_sf_magic_resist(l);
+    h->move_speed = D2_SF_MOVE_SPEED + ((h->items[4] > 0) ? 45.0f : 0.0f);
     h->attack_point = D2_SF_ATTACK_POINT;
     h->bat = D2_SF_BAT;
     h->proj_speed = D2_SF_PROJECTILE_SPEED;
@@ -1282,15 +1283,19 @@ DOTA_HD void d2_sim_damage_hero_ex(D2EnvState *env, int target_slot, float dmg,
     D2Hero *t = &env->heroes[target_slot];
     if (t->max_hp <= 0.0f || !t->alive || dmg <= 0.0f) return;
     if (t->aegis_reincarnate_timer > 0.0f) return; /* invulnerable during Aegis reincarnation */
-    if (env->ext.mods[target_slot].mods[0].active || 1) {
-        D2ModAggStats agg0 = d2_mod_aggregate(&env->ext.mods[target_slot]);
-        if (agg0.state_mask & D2_STATE_INVULN) return;
-    }
+    D2ModAggStats agg0 = d2_mod_aggregate(&env->ext.mods[target_slot]);
+    if (agg0.state_mask & D2_STATE_INVULN) return;
     float final_dmg = dmg;
     if (dmg_type == D2_SIM_DMG_PHYSICAL) {
-        final_dmg = dmg * d2_sim_armor_multiplier(d2_sim_effective_hero_armor(env, target_slot));
+        float eff_armor = d2_sim_effective_hero_armor(env, target_slot) + agg0.armor;
+        final_dmg = dmg * d2_sim_armor_multiplier(eff_armor);
     } else if (dmg_type == D2_SIM_DMG_MAGICAL) {
-        final_dmg = dmg * d2_sim_magic_multiplier(t);
+        float eff_mr = 1.0f - d2_sim_magic_multiplier(t);
+        eff_mr = 1.0f - (1.0f - eff_mr) * (1.0f - agg0.mr);
+        int bkb = (t->bkb_timer > 0.0f) || ((agg0.state_mask & D2_STATE_BKB) != 0);
+        if (bkb) eff_mr = 1.0f - (1.0f - eff_mr) * 0.40f;
+        if (eff_mr > 0.99f) eff_mr = 0.99f;
+        final_dmg = dmg * (1.0f - eff_mr);
     }
     if (final_dmg <= 0.0f) return;
     float actual = final_dmg < t->hp ? final_dmg : t->hp;
@@ -2367,11 +2372,14 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
         const D2AbilitySpec742 *spec742 = d2_get_ability_spec_742(h->hero_id, ab - 1);
         int is_passive = 0;
         if (spec && (spec->opcode == D2_OP_PASSIVE || spec->opcode == D2_OP_NONE)) is_passive = 1;
-        if (!spec && (!spec742 || spec742->target_type == 0u)) is_passive = 1;
+        if (!spec && !spec742) is_passive = 1;
         if (is_passive) return;
-        int rank = spec ? d2_sim_ability_rank(spec, h->level)
+        int rank = (int)env->ext.ability_lvl[slot][ab - 1];
+        if (rank <= 0) {
+            rank = spec ? d2_sim_ability_rank(spec, h->level)
                         : ((ab == 4) ? ((h->level >= 18) ? 3 : (h->level >= 12) ? 2 : (h->level >= 6) ? 1 : 0)
                                      : ((h->level <= 2) ? 1 : (h->level <= 4) ? 2 : (h->level <= 6) ? 3 : 4));
+        }
         if (spec742 && rank > (int)spec742->max_level) rank = (int)spec742->max_level;
         if (rank <= 0) return;
         float cost = (spec742 && spec742->mana_cost[rank - 1] > 0.0f) ? spec742->mana_cost[rank - 1]
@@ -2918,15 +2926,26 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
     const D2AbilitySpec742 *spec742 = d2_get_ability_spec_742(h->hero_id, ab - 1);
     if (!spec && !spec742) return;
     if (spec && (spec->opcode == D2_OP_PASSIVE || spec->opcode == D2_OP_NONE)) return;
-    if (!spec && spec742->target_type == 0u) return;
-    int rank = spec ? d2_sim_ability_rank(spec, h->level)
+    int rank = (int)env->ext.ability_lvl[slot][ab - 1];
+    if (rank <= 0) {
+        rank = spec ? d2_sim_ability_rank(spec, h->level)
                     : ((ab == 4) ? ((h->level >= 18) ? 3 : (h->level >= 12) ? 2 : (h->level >= 6) ? 1 : 0)
                                  : ((h->level <= 2) ? 1 : (h->level <= 4) ? 2 : (h->level <= 6) ? 3 : 4));
+    }
     if (spec742 && rank > (int)spec742->max_level) rank = (int)spec742->max_level;
     if (rank <= 0) return;
     float cost = (spec742 && spec742->mana_cost[rank - 1] > 0.0f) ? spec742->mana_cost[rank - 1]
                : (spec ? spec->mana[rank - 1] : 0.0f);
     if (h->mp < cost) return;
+    /* Non-kit 127-hero registry dispatch runs before mana/cooldown commit so
+     * an unhandled passive cannot burn resources. */
+    int reg_ok_pre = 0;
+    if (!spec && env->mode == D2_MODE_5V5) {
+        int reg_tidx = h->attack_target_idx;
+        reg_ok_pre = d2_hero_registry_cast(env, &env->ext, map, slot, ab - 1,
+                                           h->move_tx, h->move_ty, reg_tidx);
+        if (!reg_ok_pre && spec742->target_type == 0u) return;
+    }
     h->mp -= cost;
     float cdv = (spec742 && spec742->cooldown[rank - 1] > 0.0f) ? spec742->cooldown[rank - 1]
               : (spec ? spec->cd[rank - 1] : 10.0f);
@@ -2934,6 +2953,10 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
     else if (ab == 2) h->cd_w = cdv;
     else if (ab == 3) h->cd_e = cdv;
     else h->cd_r = cdv;
+    if (reg_ok_pre) {
+        h->attack_target_idx = -1;
+        return;
+    }
     /* Clean-room 127-hero registry cast execution (5v5 live macro engine).
      * Preserve the legacy 742 kit path for the 20 curated kit heroes unless
      * an ability was explicitly leveled through D2_CMD_LEVEL_UP, so existing
@@ -2949,6 +2972,7 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
             return;
         }
     }
+    if (!spec && spec742->target_type == 0u) return;
     float dmg = (spec742 && spec742->damage[rank - 1] > 0.0f) ? spec742->damage[rank - 1]
               : (spec ? spec->dmg[rank - 1] : 0.0f);
     float dur = (spec742 && spec742->duration[rank - 1] > 0.0f) ? spec742->duration[rank - 1]
@@ -3941,6 +3965,17 @@ DOTA_HD void d2_sim_towers_tick(D2EnvState *env, const D2MapData *map) {
                 if (d2 > range2) continue;
                 if (best_idx < 0 || d2 < best_d2) {
                     best_d2 = d2; best_kind = 2; best_idx = cj; best_tz = c->z;
+                }
+            }
+            for (int co = 0; co < D2_MAX_HEROES; ++co) {
+                D2Courier *c = &env->couriers[co];
+                if (!c->alive || c->team == t->team) continue;
+                float dx = c->x - t->x;
+                float dy = c->y - t->y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 > range2) continue;
+                if (best_idx < 0 || d2 < best_d2) {
+                    best_d2 = d2; best_kind = 5; best_idx = co; best_tz = c->z;
                 }
             }
         }
