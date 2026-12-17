@@ -1988,16 +1988,30 @@ DOTA_HD void d2_sim_launch_hero_attack(D2EnvState *env, const D2MapData *map, in
         dmg = h->base_dmg + ((float)roll - 3.0f);
         if (dmg < 1.0f) dmg = 1.0f;
     }
+    const D2HeroBase742 *b = d2_sim_hero_base(h->hero_id);
+    int is_melee = (b && !b->is_ranged && h->hero_id != 11 && h->hero_id > 0);
     int miss = 0;
-    if (h->z < tz - 0.5f) {
+    if (!is_melee && h->z < tz - 0.5f) {
         if (d2_sim_rand01(&env->rng_state) < 0.25f) miss = 1;
     }
-    float ox = h->x + cosf(h->yaw) * 24.0f;
-    float oy = h->y + sinf(h->yaw) * 24.0f;
-    float ps = (h->proj_speed > 0.0f) ? h->proj_speed : 1200.0f;
-    if (h->hero_id == 11 || h->hero_id <= 0) ps = D2_SF_PROJECTILE_SPEED;
-    d2_sim_spawn_projectile(env, ox, oy, ps, dmg, 1, slot, kind, idx,
-                            (int)h->team, is_deny, miss);
+    if (is_melee) {
+        if (kind == 1) {
+            d2_sim_damage_hero(env, idx, dmg, 1, slot, (int)h->team, 1);
+        } else if (kind == 2) {
+            d2_sim_damage_creep(env, idx, dmg, 1, slot, (int)h->team, is_deny);
+        } else if (kind == 3) {
+            d2_sim_damage_tower(env, idx, dmg, (int)h->team);
+        } else if (kind == 4) {
+            d2_sim_damage_roshan(env, dmg, 1, slot, (int)h->team);
+        }
+    } else {
+        float ox = h->x + cosf(h->yaw) * 24.0f;
+        float oy = h->y + sinf(h->yaw) * 24.0f;
+        float ps = (h->proj_speed > 0.0f) ? h->proj_speed : 1200.0f;
+        if (h->hero_id == 11 || h->hero_id <= 0) ps = D2_SF_PROJECTILE_SPEED;
+        d2_sim_spawn_projectile(env, ox, oy, ps, dmg, 1, slot, kind, idx,
+                                (int)h->team, is_deny, miss);
+    }
     /* Full attack cycle = BAT / (AS/100), including the attack point. */
     float interval = d2_sim_hero_attack_interval(h);
     float ap = (h->attack_point > 0.0f) ? h->attack_point : D2_SF_ATTACK_POINT;
