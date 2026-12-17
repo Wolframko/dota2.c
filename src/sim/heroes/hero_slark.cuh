@@ -212,6 +212,9 @@ DOTA_HD int d2_hero_slark_cast(D2EnvState *env, D2HeroExtState *ext,
             pending.duration = d2_hero_slark_dark_pact_delay();
             d2_hc_apply_mod(env, ext, caster, &pending);
 
+            float pulse = d2_hero_slark_dark_pact_pulse_damage(rank);
+            float delay = d2_hero_slark_dark_pact_delay() + D2_DT;
+
             D2Thinker t{};
             t.effect_id = D2_FX_SLARK_DARK_PACT;
             t.team = h->team;
@@ -221,15 +224,34 @@ DOTA_HD int d2_hero_slark_cast(D2EnvState *env, D2HeroExtState *ext,
             t.x = h->x;
             t.y = h->y;
             t.radius = d2_hero_slark_dark_pact_radius();
-            t.delay = d2_hero_slark_dark_pact_delay();
-            t.duration = 1.0f; /* pulse_duration */
-            t.interval = 0.1f; /* pulse_interval */
-            t.dmg = d2_hero_slark_dark_pact_pulse_damage(rank);
+            t.delay = delay;
+            t.duration = 1.0f;
+            t.interval = 0.1f;
+            t.dmg = pulse;
             t.apply_mod_id = 0u;
             t.apply_mod_dur = 0.0f;
             t.apply_state_mask = 0u;
             t.apply_ms_pct = 0.0f;
             d2_thinker_spawn(ext->thinkers, &t);
+
+            D2Thinker self{};
+            self.effect_id = D2_FX_SLARK_DARK_PACT;
+            self.team = (uint8_t)(1 - (int)h->team);
+            self.caster_slot = (int8_t)caster;
+            self.dmg_type = D2_DMG_MAGICAL;
+            self.pierces_bkb = 0;
+            self.x = h->x;
+            self.y = h->y;
+            self.radius = 5.0f;
+            self.delay = delay;
+            self.duration = 1.0f;
+            self.interval = 0.1f;
+            self.dmg = pulse * d2_hero_slark_dark_pact_self_pct();
+            self.apply_mod_id = 0u;
+            self.apply_mod_dur = 0.0f;
+            self.apply_state_mask = 0u;
+            self.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &self);
         }
         return 1;
     }

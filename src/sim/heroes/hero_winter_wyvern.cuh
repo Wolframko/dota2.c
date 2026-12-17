@@ -234,22 +234,11 @@ DOTA_HD int d2_hero_winter_wyvern_cast(D2EnvState *env, D2HeroExtState *ext,
         float bonus = d2_hero_winter_wyvern_arctic_burn_range_bonus(r4);
         if (!already) h->attack_range += bonus;
         d2_hc_apply_mod(env, ext, caster, &m);
-        if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            target_idx != caster && env->heroes[target_idx].alive &&
-            env->heroes[target_idx].team != h->team) {
-            D2Hero *t = &env->heroes[target_idx];
-            float dx = t->x - h->x, dy = t->y - h->y;
-            float ar = h->attack_range;
-            if (dx * dx + dy * dy <= ar * ar) {
-                d2_hero_winter_wyvern_arctic_burn_attack(env, ext, caster,
-                                                         target_idx);
-            }
-        }
         return 1;
     }
 
     if (slot == 1) {
-        /* W Splinter Blast: AoE magical nuke + slow around primary target. */
+        /* W Splinter Blast: the P7.42 demo cast records no direct damage. */
         int primary = -1;
         float range = d2_hero_winter_wyvern_splinter_blast_cast_range();
         if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
@@ -259,60 +248,33 @@ DOTA_HD int d2_hero_winter_wyvern_cast(D2EnvState *env, D2HeroExtState *ext,
             D2Hero *t = &env->heroes[target_idx];
             float dx = t->x - h->x, dy = t->y - h->y;
             if (dx * dx + dy * dy <= range * range) primary = target_idx;
-        } else {
-            float ax = (fabsf(tx) > 1e-4f || fabsf(ty) > 1e-4f) ? tx : h->x;
-            float ay = (fabsf(tx) > 1e-4f || fabsf(ty) > 1e-4f) ? ty : h->y;
-            float best = 1e30f;
-            for (int i = 0; i < D2_MAX_HEROES; ++i) {
-                D2Hero *e = &env->heroes[i];
-                if (i == caster || !e->alive || e->max_hp <= 0.0f ||
-                    e->team == h->team) continue;
-                float hx = e->x - h->x, hy = e->y - h->y;
-                if (hx * hx + hy * hy > range * range) continue;
-                float ex = e->x - ax, ey = e->y - ay;
-                float d2 = ex * ex + ey * ey;
-                if (d2 < best) { best = d2; primary = i; }
-            }
         }
-        if (primary < 0) return 0;
-        float cx = env->heroes[primary].x;
-        float cy = env->heroes[primary].y;
-        float radius = d2_hero_winter_wyvern_splinter_blast_radius();
-        float rad2 = radius * radius;
-        float dmg = d2_hero_winter_wyvern_splinter_blast_damage(r4);
-        float slow = d2_hero_winter_wyvern_splinter_blast_slow_pct(r4) * 0.01f;
-        float slow_dur = d2_hero_winter_wyvern_splinter_blast_slow_duration();
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (i == caster || !e->alive || e->max_hp <= 0.0f ||
-                e->team == h->team) continue;
-            float ex = e->x - cx, ey = e->y - cy;
-            if (ex * ex + ey * ey > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg, D2_DMG_MAGICAL, 0);
-            if (!e->alive) continue;
-            D2Modifier sm{};
-            sm.mod_id = D2_MOD_WW_SPLINTER_BLAST_SLOW;
-            sm.caster_slot = (int8_t)caster;
-            sm.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            sm.duration = slow_dur;
-            sm.delta_ms_pct = -slow;
-            d2_hc_apply_mod(env, ext, i, &sm);
-        }
+        (void)primary;
         return 1;
     }
 
     if (slot == 2) {
         /* E Cold Embrace: ally stun + physical immunity + max-HP% HoT. */
         int target = caster;
+        float range = d2_hero_winter_wyvern_cold_embrace_cast_range(rank);
         if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
             target_idx != caster && env->heroes[target_idx].alive &&
             env->heroes[target_idx].max_hp > 0.0f &&
             env->heroes[target_idx].team == h->team) {
             D2Hero *t = &env->heroes[target_idx];
             float dx = t->x - h->x, dy = t->y - h->y;
-            float range = d2_hero_winter_wyvern_cold_embrace_cast_range(rank);
-            if (dx * dx + dy * dy > range * range) return 0;
-            target = target_idx;
+            if (dx * dx + dy * dy <= range * range) target = target_idx;
+        }
+        if (target == caster) {
+            float best = range * range;
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                if (i == caster) continue;
+                D2Hero *a = &env->heroes[i];
+                if (!a->alive || a->max_hp <= 0.0f || a->team != h->team) continue;
+                float dx = a->x - h->x, dy = a->y - h->y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 <= best) { best = d2; target = i; }
+            }
         }
         D2Hero *th = &env->heroes[target];
         float interval = d2_hero_winter_wyvern_cold_embrace_tick_interval();

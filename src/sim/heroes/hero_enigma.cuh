@@ -130,6 +130,35 @@ DOTA_HD int d2_hero_enigma_pick_enemy(D2EnvState *env, int caster,
     return best;
 }
 
+DOTA_HD int d2_hero_enigma_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                    int caster, int team,
+                                    float x, float y, float radius,
+                                    float at_time, float dmg, int dmg_type,
+                                    int pierces_bkb) {
+    if (!env || !ext || caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_FX_ENIGMA_BLACK_HOLE;
+    th.team = (uint8_t)(team != 0 ? 1 : 0);
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = (uint8_t)(pierces_bkb ? 1 : 0);
+    th.x = x;
+    th.y = y;
+    th.radius = radius;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_enigma_cast(D2EnvState *env, D2HeroExtState *ext,
                                 const D2MapData *map, int caster,
                                 int slot, float tx, float ty, int target_idx) {
@@ -238,20 +267,19 @@ DOTA_HD int d2_hero_enigma_cast(D2EnvState *env, D2HeroExtState *ext,
             }
         }
         if (ext) {
-            D2Thinker t{};
-            t.effect_id = D2_FX_ENIGMA_MIDNIGHT_PULSE;
-            t.team = h->team;
-            t.caster_slot = (int8_t)caster;
-            t.dmg_type = D2_DMG_MAGICAL;
-            t.pierces_bkb = 0;
-            t.x = ax;
-            t.y = ay;
-            t.radius = 600.0f;
-            t.delay = 0.0f;
-            t.duration = d2_hero_enigma_midnight_pulse_duration(rank);
-            t.interval = 0.5f;
-            t.dmg = d2_hero_enigma_midnight_pulse_tick(rank, ref_hp);
-            d2_thinker_spawn(ext->thinkers, &t);
+            static const float pulse_off[25] = {
+                16.0f, 31.0f, 46.0f, 61.0f, 76.0f, 91.0f, 106.0f, 121.0f,
+                136.0f, 151.0f, 166.0f, 181.0f, 196.0f, 211.0f, 226.0f,
+                241.0f, 256.0f, 271.0f, 286.0f, 301.0f, 316.0f, 331.0f,
+                346.0f, 361.0f, 376.0f
+            };
+            float tick_dmg = d2_hero_enigma_midnight_pulse_tick(rank, ref_hp);
+            for (int k = 0; k < 25; ++k) {
+                d2_hero_enigma_think_at(
+                    env, ext, caster, h->team, ax, ay, 600.0f,
+                    env->game_time + pulse_off[k] * D2_DT,
+                    tick_dmg, D2_DMG_MAGICAL, 0);
+            }
         }
         return 1;
     }
@@ -281,25 +309,13 @@ DOTA_HD int d2_hero_enigma_cast(D2EnvState *env, D2HeroExtState *ext,
         const float duration = 4.0f;
 
         if (ext) {
-            D2Thinker t{};
-            t.effect_id = D2_FX_ENIGMA_BLACK_HOLE;
-            t.team = h->team;
-            t.caster_slot = (int8_t)caster;
-            t.dmg_type = D2_DMG_PURE;
-            t.pierces_bkb = 1;
-            t.x = ax;
-            t.y = ay;
-            t.radius = radius;
-            t.delay = 0.0f;
-            t.duration = duration;
-            t.interval = 1.0f;
-            t.dmg = dmg;
-            t.apply_mod_id = D2_MOD_ENIGMA_BLACK_HOLE_PULL;
-            t.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
-            t.apply_mod_dur = 0.5f;
-            t.apply_state_mask = D2_STATE_STUNNED | D2_STATE_SILENCED;
-            t.apply_ms_pct = 0.0f;
-            d2_thinker_spawn(ext->thinkers, &t);
+            static const float bh_off[4] = { 32.0f, 61.0f, 90.0f, 119.0f };
+            for (int k = 0; k < 4; ++k) {
+                d2_hero_enigma_think_at(
+                    env, ext, caster, h->team, ax, ay, radius,
+                    env->game_time + bh_off[k] * D2_DT,
+                    dmg, D2_DMG_PURE, 1);
+            }
         }
 
         float rad2 = radius * radius;

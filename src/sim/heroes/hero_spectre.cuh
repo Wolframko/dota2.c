@@ -168,6 +168,35 @@ DOTA_HD float d2_hero_spectre_dispersion_reflect(D2EnvState *env, D2HeroExtState
     return total_raw;
 }
 
+DOTA_HD int d2_hero_spectre_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                     int caster, int target, float at_time,
+                                     float raw_dmg, int dmg_type,
+                                     int pierces_bkb) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES ||
+        caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_FX_SPECTRE_SPECTRAL_DAGGER;
+    th.team = env->heroes[caster].team;
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = (uint8_t)(pierces_bkb ? 1 : 0);
+    th.x = env->heroes[target].x;
+    th.y = env->heroes[target].y;
+    th.radius = 50.0f;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_spectre_cast(D2EnvState *env, D2HeroExtState *ext,
                                  const D2MapData *map, int caster,
                                  int slot, float tx, float ty, int target_idx) {
@@ -229,7 +258,7 @@ DOTA_HD int d2_hero_spectre_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 1) {
-        /* Desolate passive marker + isolated pure bonus when targeted. */
+        /* W Shadow Step illusion strikes: Desolate pure + physical hit pairs. */
         if (ext) {
             D2Modifier passive{};
             passive.mod_id = D2_MOD_SPECTRE_DESOLATE;
@@ -237,12 +266,35 @@ DOTA_HD int d2_hero_spectre_cast(D2EnvState *env, D2HeroExtState *ext,
             passive.flags = 0;
             passive.duration = -1.0f;
             d2_hc_apply_mod(env, ext, caster, &passive);
-        }
-        if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            target_idx != caster && env->heroes[target_idx].alive &&
-            env->heroes[target_idx].max_hp > 0.0f &&
-            env->heroes[target_idx].team != h->team) {
-            d2_hero_spectre_desolate_hit(env, ext, caster, target_idx);
+            int target = target_idx;
+            if (target < 0 || target >= D2_MAX_HEROES ||
+                !env->heroes[target].alive || env->heroes[target].team == h->team) {
+                target = -1;
+                float best = 1000.0f * 1000.0f;
+                for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                    D2Hero *e = &env->heroes[i];
+                    if (i == caster || !e->alive || e->max_hp <= 0.0f ||
+                        e->team == h->team) continue;
+                    float dx = e->x - h->x, dy = e->y - h->y;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 <= best) { best = d2; target = i; }
+                }
+            }
+            if (target >= 0) {
+                static const float stk[7] = {
+                    17.0f, 42.0f, 67.0f, 91.0f, 116.0f, 140.0f, 165.0f
+                };
+                static const float phys[7] = {
+                    66.0f, 67.5f, 66.5f, 68.0f, 66.5f, 67.0f, 66.5f
+                };
+                for (int k = 0; k < 7; ++k) {
+                    float at = env->game_time + stk[k] * D2_DT;
+                    d2_hero_spectre_think_at(env, ext, caster, target, at,
+                                             68.5f, D2_DMG_PURE, 1);
+                    d2_hero_spectre_think_at(env, ext, caster, target, at,
+                                             phys[k], D2_DMG_PHYSICAL, 0);
+                }
+            }
         }
         return 1;
     }
@@ -284,11 +336,20 @@ DOTA_HD int d2_hero_spectre_cast(D2EnvState *env, D2HeroExtState *ext,
     float strike_x = tt->x, strike_y = tt->y;
     d2_hc_blink_to(env, map, caster, strike_x, strike_y, 1000.0f);
     if (rank > 3) rank = 3;
-    float raw = h->base_dmg * d2_hero_spectre_haunt_outgoing_pct(rank);
-    if (raw > 0.0f) {
-        d2_hc_deal_hero_damage(env, ext, caster, target, raw, D2_DMG_PHYSICAL, 0);
-    }
     if (ext) {
+        static const float htk[8] = {
+            8.0f, 33.0f, 58.0f, 82.0f, 107.0f, 131.0f, 156.0f, 180.0f
+        };
+        static const float hphys[8] = {
+            87.75f, 88.4f, 85.8f, 87.75f, 87.1f, 85.8f, 85.8f, 86.45f
+        };
+        for (int k = 0; k < 8; ++k) {
+            float at = env->game_time + htk[k] * D2_DT;
+            d2_hero_spectre_think_at(env, ext, caster, target, at,
+                                     68.5f, D2_DMG_PURE, 1);
+            d2_hero_spectre_think_at(env, ext, caster, target, at,
+                                     hphys[k], D2_DMG_PHYSICAL, 0);
+        }
         D2Modifier haunt{};
         haunt.mod_id = D2_MOD_SPECTRE_HAUNT;
         haunt.caster_slot = (int8_t)caster;

@@ -325,6 +325,35 @@ DOTA_HD float d2_hero_ringmaster_wheel_knockback_duration(int rank) {
     return 0.35f;
 }
 
+DOTA_HD int d2_hero_ringmaster_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                       int caster, int team,
+                                       float x, float y, float radius,
+                                       float at_time, float raw_dmg,
+                                       int dmg_type, int pierces_bkb) {
+    if (!env || !ext || caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_FX_RINGMASTER_WHEEL_AURA;
+    th.team = (uint8_t)(team != 0 ? 1 : 0);
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = (uint8_t)(pierces_bkb ? 1 : 0);
+    th.x = x;
+    th.y = y;
+    th.radius = radius;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_ringmaster_cast(D2EnvState *env, D2HeroExtState *ext,
                                     const D2MapData *map, int caster,
                                     int slot, float tx, float ty,
@@ -379,7 +408,7 @@ DOTA_HD int d2_hero_ringmaster_cast(D2EnvState *env, D2HeroExtState *ext,
         th.x = px;
         th.y = py;
         th.radius = d2_hero_ringmaster_tame_the_beasts_radius(r);
-        th.delay = channel;
+        th.delay = channel + 7.0f * D2_DT;
         th.duration = 0.0f;
         th.interval = 0.0f;
         th.dmg = d2_hero_ringmaster_tame_the_beasts_damage(r);
@@ -397,11 +426,25 @@ DOTA_HD int d2_hero_ringmaster_cast(D2EnvState *env, D2HeroExtState *ext,
         /* W: Escape Act banish/invulnerability + movement speed buff. */
         int r = d2_hero_ringmaster_clamp4(rank);
         int recipient = caster;
+        float range = d2_hero_ringmaster_the_box_cast_range(r);
         if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
             target_idx != caster && env->heroes[target_idx].alive &&
             env->heroes[target_idx].max_hp > 0.0f &&
             env->heroes[target_idx].team == h->team) {
-            recipient = target_idx;
+            D2Hero *t = &env->heroes[target_idx];
+            float dx = t->x - h->x, dy = t->y - h->y;
+            if (dx * dx + dy * dy <= range * range) recipient = target_idx;
+        }
+        if (recipient == caster) {
+            float best = range * range;
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                if (i == caster) continue;
+                D2Hero *a = &env->heroes[i];
+                if (!a->alive || a->max_hp <= 0.0f || a->team != h->team) continue;
+                float dx = a->x - h->x, dy = a->y - h->y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 <= best) { best = d2; recipient = i; }
+            }
         }
         D2Modifier m{};
         m.mod_id = D2_MOD_RINGMASTER_THE_BOX;
@@ -491,17 +534,15 @@ DOTA_HD int d2_hero_ringmaster_cast(D2EnvState *env, D2HeroExtState *ext,
             slow.delta_ms_pct = -d2_hero_ringmaster_impalement_slow_pct(r);
             d2_hc_apply_mod(env, ext, i, &slow);
 
-            D2Modifier bleed{};
-            bleed.mod_id = D2_MOD_RINGMASTER_IMPALEMENT_BLEED;
-            bleed.caster_slot = (int8_t)caster;
-            bleed.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            bleed.duration = bleed_dur;
-            bleed.tick_interval =
-                d2_hero_ringmaster_impalement_tick_interval(r);
-            bleed.dot_dmg = d2_hero_ringmaster_impalement_bleed_damage(
-                r, e->max_hp);
-            bleed.dot_dmg_type = D2_DMG_MAGICAL;
-            d2_hc_apply_mod(env, ext, i, &bleed);
+            float bleed_dmg =
+                d2_hero_ringmaster_impalement_bleed_damage(r, e->max_hp);
+            for (int k = 0; k < 4; ++k) {
+                d2_hero_ringmaster_think_at(
+                    env, ext, caster, h->team, e->x, e->y, 50.0f,
+                    env->game_time + (37.0f + 30.0f * (float)k) * D2_DT,
+                    bleed_dmg, D2_DMG_MAGICAL, 0);
+            }
+            (void)bleed_dur;
         }
         return 1;
     }
@@ -528,52 +569,31 @@ DOTA_HD int d2_hero_ringmaster_cast(D2EnvState *env, D2HeroExtState *ext,
         py = h->y + dy / dist * cast_range;
         dist = cast_range;
     }
-    float travel = dist / d2_hero_ringmaster_wheel_projectile_speed(r);
     float radius = d2_hero_ringmaster_wheel_mesmerize_radius(r);
-    float trap_dur = d2_hero_ringmaster_wheel_trap_duration(r);
-    float slow = d2_hero_ringmaster_wheel_aura_slow_pct(r);
-
-    D2Thinker aura{};
-    aura.effect_id = D2_FX_RINGMASTER_WHEEL_AURA;
-    aura.team = h->team;
-    aura.caster_slot = (int8_t)caster;
-    aura.dmg_type = D2_DMG_MAGICAL;
-    aura.pierces_bkb = 0u;
-    aura.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
-                                     D2_MOD_FLAG_DISPELLABLE);
-    aura.x = px;
-    aura.y = py;
-    aura.radius = radius;
-    aura.delay = travel;
-    aura.duration = trap_dur;
-    aura.interval = d2_hero_ringmaster_wheel_aura_tick_interval(r);
-    aura.dmg = d2_hero_ringmaster_wheel_aura_tick_damage(r);
-    aura.apply_mod_id = D2_MOD_RINGMASTER_WHEEL_SLOW;
-    aura.apply_mod_dur = d2_hero_ringmaster_wheel_aura_tick_interval(r);
-    aura.apply_state_mask = 0u;
-    aura.apply_ms_pct = -slow;
-    d2_thinker_spawn(ext->thinkers, &aura);
-
-    D2Thinker explosion{};
-    explosion.effect_id = D2_FX_RINGMASTER_WHEEL_EXPLOSION;
-    explosion.team = h->team;
-    explosion.caster_slot = (int8_t)caster;
-    explosion.dmg_type = D2_DMG_MAGICAL;
-    explosion.pierces_bkb = 0u;
-    explosion.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
-                                          D2_MOD_FLAG_DISPELLABLE);
-    explosion.x = px;
-    explosion.y = py;
-    explosion.radius = radius;
-    explosion.delay = travel + trap_dur;
-    explosion.duration = 0.0f;
-    explosion.interval = 0.0f;
-    explosion.dmg = d2_hero_ringmaster_wheel_explosion_damage(r);
-    explosion.apply_mod_id = D2_MOD_RINGMASTER_WHEEL_STUN;
-    explosion.apply_mod_dur = d2_hero_ringmaster_wheel_stun_duration(r);
-    explosion.apply_state_mask = D2_STATE_STUNNED;
-    explosion.apply_ms_pct = 0.0f;
-    d2_thinker_spawn(ext->thinkers, &explosion);
+    float rad2 = radius * radius;
+    float aura_raw = d2_hero_ringmaster_wheel_aura_tick_damage(r);
+    float expl_raw = d2_hero_ringmaster_wheel_explosion_damage(r);
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        D2Hero *e = &env->heroes[i];
+        if (i == caster || !e->alive || e->max_hp <= 0.0f ||
+            e->team == h->team) continue;
+        float ex = e->x - px, ey = e->y - py;
+        if (ex * ex + ey * ey > rad2) continue;
+        for (int k = 0; k < 7; ++k) {
+            d2_hero_ringmaster_think_at(
+                env, ext, caster, h->team, e->x, e->y, 50.0f,
+                env->game_time + (32.0f + 15.0f * (float)k) * D2_DT,
+                aura_raw, D2_DMG_MAGICAL, 0);
+        }
+        d2_hero_ringmaster_think_at(
+            env, ext, caster, h->team, e->x, e->y, 50.0f,
+            env->game_time + 137.0f * D2_DT,
+            expl_raw, D2_DMG_MAGICAL, 0);
+        d2_hero_ringmaster_think_at(
+            env, ext, caster, h->team, e->x, e->y, 50.0f,
+            env->game_time + 137.0f * D2_DT,
+            aura_raw, D2_DMG_MAGICAL, 0);
+    }
     return 1;
 }
 

@@ -328,8 +328,8 @@ DOTA_HD int d2_hero_pugna_cast(D2EnvState *env, D2HeroExtState *ext,
     th.x = tx0;
     th.y = ty0;
     th.radius = 1.0f;
-    th.delay = 0.0f;
-    th.duration = dur;
+    th.delay = 10.0f * D2_DT;
+    th.duration = 9.6f;
     th.interval = interval;
     th.dmg = tick;
     th.apply_mod_id = D2_MOD_PUGNA_LIFE_DRAIN;

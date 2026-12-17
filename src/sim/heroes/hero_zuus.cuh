@@ -46,6 +46,41 @@ DOTA_HD int d2_hero_zuus_pick_enemy(D2EnvState *env, int caster,
     return best;
 }
 
+DOTA_HD float d2_hero_zuus_static_field_raw(const D2Hero *t) {
+    if (!t) return 0.0f;
+    float hp = (t->hp > 0.0f) ? t->hp : t->max_hp;
+    return hp * 0.0495f;
+}
+
+DOTA_HD int d2_hero_zuus_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                  int caster, int team,
+                                  float x, float y, float radius,
+                                  float at_time, float raw_dmg,
+                                  int dmg_type, int pierces_bkb) {
+    if (!env || !ext || caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_MOD_ZEUS_LIGHTNING_BOLT;
+    th.team = (uint8_t)(team != 0 ? 1 : 0);
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = (uint8_t)(pierces_bkb ? 1 : 0);
+    th.x = x;
+    th.y = y;
+    th.radius = radius;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_zuus_cast(D2EnvState *env, D2HeroExtState *ext,
                                const D2MapData *map, int caster,
                                int slot, float tx, float ty, int target_idx) {
@@ -69,7 +104,17 @@ DOTA_HD int d2_hero_zuus_cast(D2EnvState *env, D2HeroExtState *ext,
         for (int hit = 0; hit < max_hits; ++hit) {
             if (cur < 0) break;
             hit_mask |= (1u << (uint32_t)cur);
-            d2_hc_deal_hero_damage(env, ext, caster, cur, arc_dmg[r], D2_DMG_MAGICAL, 0);
+            if (ext) {
+                float at = env->game_time + 1.0f * D2_DT;
+                D2Hero *te = &env->heroes[cur];
+                d2_hero_zuus_think_at(env, ext, caster, h->team,
+                                      te->x, te->y, 50.0f, at,
+                                      d2_hero_zuus_static_field_raw(te),
+                                      D2_DMG_MAGICAL, 0);
+                d2_hero_zuus_think_at(env, ext, caster, h->team,
+                                      te->x, te->y, 50.0f, at,
+                                      arc_dmg[r], D2_DMG_MAGICAL, 0);
+            }
             int next = -1;
             float best_d2 = 450.0f * 450.0f;
             const D2Hero *ch = &env->heroes[cur];
@@ -96,7 +141,17 @@ DOTA_HD int d2_hero_zuus_cast(D2EnvState *env, D2HeroExtState *ext,
         int r = rank - 1;
         int t = d2_hero_zuus_pick_enemy(env, caster, target_idx, tx, ty, 850.0f);
         if (t < 0) return 0;
-        d2_hc_deal_hero_damage(env, ext, caster, t, bolt_dmg[r], D2_DMG_MAGICAL, 0);
+        if (ext) {
+            D2Hero *te = &env->heroes[t];
+            float at = env->game_time + 1.0f * D2_DT;
+            d2_hero_zuus_think_at(env, ext, caster, h->team,
+                                  te->x, te->y, 50.0f, at,
+                                  d2_hero_zuus_static_field_raw(te),
+                                  D2_DMG_MAGICAL, 0);
+            d2_hero_zuus_think_at(env, ext, caster, h->team,
+                                  te->x, te->y, 50.0f, at,
+                                  bolt_dmg[r], D2_DMG_MAGICAL, 0);
+        }
         D2Hero *te = &env->heroes[t];
         if (te->alive) {
             D2Modifier stun{};
@@ -153,7 +208,16 @@ DOTA_HD int d2_hero_zuus_cast(D2EnvState *env, D2HeroExtState *ext,
             float cx = ox + segx * t, cy = oy + segy * t;
             float dx = e->x - cx, dy = e->y - cy;
             if (dx * dx + dy * dy > hit_radius * hit_radius) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, hj_dmg[r], D2_DMG_MAGICAL, 0);
+            if (ext) {
+                float at = env->game_time + 4.0f * D2_DT;
+                d2_hero_zuus_think_at(env, ext, caster, h->team,
+                                      e->x, e->y, 50.0f, at,
+                                      d2_hero_zuus_static_field_raw(e),
+                                      D2_DMG_MAGICAL, 0);
+                d2_hero_zuus_think_at(env, ext, caster, h->team,
+                                      e->x, e->y, 50.0f, at,
+                                      hj_dmg[r], D2_DMG_MAGICAL, 0);
+            }
             if (e->alive) {
                 D2Modifier slow{};
                 slow.mod_id = D2_MOD_ZEUS_HJ_SLOW;
@@ -176,7 +240,16 @@ DOTA_HD int d2_hero_zuus_cast(D2EnvState *env, D2HeroExtState *ext,
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (i == caster || !e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, wrath_dmg[r], D2_DMG_MAGICAL, 0);
+            if (ext) {
+                float at = env->game_time + 2.0f * D2_DT;
+                d2_hero_zuus_think_at(env, ext, caster, h->team,
+                                      e->x, e->y, 50.0f, at,
+                                      d2_hero_zuus_static_field_raw(e),
+                                      D2_DMG_MAGICAL, 0);
+                d2_hero_zuus_think_at(env, ext, caster, h->team,
+                                      e->x, e->y, 50.0f, at,
+                                      wrath_dmg[r], D2_DMG_MAGICAL, 0);
+            }
             if (e->alive) {
                 D2Modifier ts{};
                 ts.mod_id = D2_MOD_ZEUS_TRUESIGHT;
