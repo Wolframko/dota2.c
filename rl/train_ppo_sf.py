@@ -44,8 +44,10 @@ sys.path.insert(0, str(REPO_ROOT / "rl"))
 import env_wrapper as ew  # noqa: E402
 
 NUM_CMD = ew.NUM_CMD  # 12
+NUM_CMD_5V5 = ew.NUM_CMD_5V5  # 15
 NUM_AIM8 = 8
 NUM_TARGET = 16
+NUM_TARGET_5V5 = 64
 
 
 # ---------------------------------------------------------------------------
@@ -68,20 +70,29 @@ class ResBlock(nn.Module):
 class ActorCriticSF(nn.Module):
     """Compact residual policy for Shadow Fiend (~1.53M params at hidden=512)."""
 
-    def __init__(self, obs_dim: int = ew.D2_OBS_DIM, hidden: int = 512, blocks: int = 2):
+    def __init__(
+        self,
+        obs_dim: int = ew.D2_OBS_DIM,
+        hidden: int = 512,
+        blocks: int = 2,
+        num_cmd: int = NUM_CMD,
+        num_target: int = NUM_TARGET,
+    ):
         super().__init__()
         self.obs_dim = obs_dim
         self.hidden = hidden
         self.blocks_n = blocks
+        self.num_cmd = int(num_cmd)
+        self.num_target = int(num_target)
         self.enc = nn.Sequential(nn.Linear(obs_dim, hidden), nn.LayerNorm(hidden), nn.SiLU())
         self.blocks = nn.ModuleList([ResBlock(hidden) for _ in range(blocks)])
         self.actor = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, 128), nn.SiLU())
         self.critic = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, 128), nn.SiLU())
-        self.cmd_head = nn.Linear(128, NUM_CMD)
+        self.cmd_head = nn.Linear(128, self.num_cmd)
         self.aim8_head = nn.Linear(128, NUM_AIM8)
         self.aim_ref_mean = nn.Linear(128, 2)
         self.aim_ref_logstd = nn.Parameter(torch.zeros(2))
-        self.target_head = nn.Linear(128, NUM_TARGET)
+        self.target_head = nn.Linear(128, self.num_target)
         self.value_head = nn.Linear(128, 1)
         self.register_buffer("_aim_dirs", torch.tensor(ew.AIM_DIRS, dtype=torch.float32))
         # orthogonal-ish init for stable PPO
@@ -148,6 +159,7 @@ class ActorCriticSF(nn.Module):
             "target": target,
             "logprob": logp,
             "value": out["value"],
+            "num_target": self.num_target,
         }
 
     def evaluate_actions(self, obs, cmd, aim8, ref, target):
@@ -166,7 +178,13 @@ class ActorCriticSF(nn.Module):
         return logp, out["value"], entropy
 
 
-def policy_outputs_to_env_tuple(actions: Dict[str, torch.Tensor], device, agent_count: int = 2):
+def policy_outputs_to_env_tuple(
+    actions: Dict[str, torch.Tensor],
+    device,
+    agent_count: int = 2,
+    mode: Optional[int] = None,
+    slot_offset: int = 0,
+):
     """Convert policy action dict to (cmd, aim, target_idx) for Dota2VecEnv.step()."""
     cmd = actions["cmd"]
     aim8 = actions["aim8"]
@@ -178,22 +196,38 @@ def policy_outputs_to_env_tuple(actions: Dict[str, torch.Tensor], device, agent_
     d = dirs[aim8.long() % NUM_AIM8] + 0.25 * torch.tanh(ref.float())
     norm = d.norm(dim=-1, keepdim=True).clamp_min(1e-6)
     aim = d / norm
-    tcl = (target.long() % NUM_TARGET)
+    nt = int(actions.get("num_target", NUM_TARGET)) if isinstance(actions, dict) else NUM_TARGET
+    tcl = (target.long() % max(nt, 1))
     is_hero = cmd == ew.CMD_ATTACK_HERO
     is_item = cmd == ew.CMD_USE_ITEM
     is_buy = cmd == ew.CMD_BUY_ITEM
     is_tower = cmd == ew.CMD_ATTACK_TOWER
+    is_creep = cmd == ew.CMD_ATTACK_CREEP
     tgt = tcl.clone()
-    hero_slot = torch.tensor([5 if i == 0 else 0 for i in range(agent_count)], device=dev, dtype=torch.long)
-    tgt = torch.where(is_hero, hero_slot.view(1, -1).expand(N, -1), tgt)
-    tgt = torch.where(is_item, tcl % 4, tgt)
-    tgt = torch.where(is_buy, tcl % 6, tgt)
-    tgt = torch.where(is_tower, tcl % 2, tgt)
-    tgt = torch.where((cmd == ew.CMD_ATTACK_CREEP), tcl % 13, tgt)
-    tgt = torch.where(
-        ~(is_hero | is_item | is_buy | is_tower | (cmd == ew.CMD_ATTACK_CREEP)),
-        torch.zeros_like(tcl), tgt,
-    )
+    is_5v5 = (mode == ew.D2_MODE_5V5) or (agent_count == 10) or (slot_offset > 0)
+    if is_5v5:
+        slots = (slot_offset + torch.arange(agent_count, device=dev, dtype=torch.long)).view(1, -1)
+        enemy_slots = torch.where(slots < 5, 5 + (tcl % 5), tcl % 5)
+        tgt = torch.where(is_hero, enemy_slots, tgt)
+        tgt = torch.where(is_item, tcl % 6, tgt)
+        tgt = torch.where(is_buy, tcl % 6, tgt)
+        tgt = torch.where(is_tower, tcl % 24, tgt)
+        tgt = torch.where(is_creep, tcl % 64, tgt)
+        zero_cmds = (cmd == ew.CMD_PLACE_WARD) | (cmd == ew.CMD_ATTACK_ROSHAN) | (cmd == ew.CMD_BUYBACK)
+        known = is_hero | is_item | is_buy | is_tower | is_creep | zero_cmds
+        tgt = torch.where(known, tgt, torch.zeros_like(tcl))
+        tgt = torch.where(zero_cmds, torch.zeros_like(tgt), tgt)
+    else:
+        hero_slot = torch.tensor([5 if i == 0 else 0 for i in range(agent_count)], device=dev, dtype=torch.long)
+        tgt = torch.where(is_hero, hero_slot.view(1, -1).expand(N, -1), tgt)
+        tgt = torch.where(is_item, tcl % 4, tgt)
+        tgt = torch.where(is_buy, tcl % 6, tgt)
+        tgt = torch.where(is_tower, tcl % 2, tgt)
+        tgt = torch.where(is_creep, tcl % 13, tgt)
+        tgt = torch.where(
+            ~(is_hero | is_item | is_buy | is_tower | is_creep),
+            torch.zeros_like(tcl), tgt,
+        )
     return cmd, aim, tgt.to(torch.int32)
 
 
@@ -370,10 +404,16 @@ def evaluate_vs_scripted(
     max_steps: int = 900,
     map_path: Optional[str] = None,
     seed: int = 1234,
+    mode: int = ew.D2_MODE_1V1_SF,
+    lineup: Optional[List[int]] = None,
 ) -> Dict[str, float]:
-    """Play `num_envs` parallel 1v1 matches: policy (Radiant slot 0) vs Scripted SF Bot (Dire slot 5)."""
+    """Play parallel matches: policy vs Scripted Bot (1v1 SF or 5v5 Dota)."""
     device = torch.device("cuda" if use_cuda and torch.cuda.is_available() else "cpu")
-    env = ew.Dota2VecEnv(num_envs, mode=ew.D2_MODE_1V1_SF, use_cuda=use_cuda, map_path=map_path, seed=seed, require_cuda=False)
+    env = ew.Dota2VecEnv(
+        num_envs, mode=mode, use_cuda=use_cuda, map_path=map_path, seed=seed, require_cuda=False
+    )
+    if mode == ew.D2_MODE_5V5 and lineup:
+        env.set_lineup(lineup)
     model = model.to(device).eval()
     env.reset()
     wins = np.zeros(num_envs, dtype=np.float64)
@@ -383,31 +423,40 @@ def evaluate_vs_scripted(
     steps = np.zeros(num_envs, dtype=np.int64)
     active = np.ones(num_envs, dtype=bool)
     outcome = np.full(num_envs, -1, dtype=np.int64)  # 0 rad win, 1 dire win
+    A = env.agents_per_env
     try:
         for _ in range(max_steps):
             if not active.any():
                 break
-            obs = env.obs  # [N,2,160]
+            obs = env.obs  # [N,A,160]
             act = model.act(obs, deterministic=True)
-            cmd0, aim0, tgt0 = policy_outputs_to_env_tuple(act, device, agent_count=2)
-            bot = ew.scripted_sf_policy(obs[:, 1, :], player=1)
-            cmd1 = bot["cmd"][:, 0] if bot["cmd"].ndim > 1 else bot["cmd"]
-            aim1 = bot["aim"][:, 0] if bot["aim"].ndim > 2 else bot["aim"]
-            tgt1 = bot["target_idx"][:, 0] if bot["target_idx"].ndim > 1 else bot["target_idx"]
-            cmd = torch.stack([cmd0[:, 0], cmd1.to(device)], dim=1)
-            aim = torch.stack([aim0[:, 0], aim1.to(device)], dim=1)
-            tgt = torch.stack([tgt0[:, 0], tgt1.to(device, dtype=torch.int32)], dim=1)
+            cmd0, aim0, tgt0 = policy_outputs_to_env_tuple(act, device, agent_count=A, mode=mode)
+            if mode == ew.D2_MODE_5V5:
+                bot = ew.scripted_5v5_policy(obs[:, 5:10, :], team=1, lineup=lineup)
+                cmd = torch.cat([cmd0[:, :5], bot["cmd"].to(device)], dim=1)
+                aim = torch.cat([aim0[:, :5], bot["aim"].to(device)], dim=1)
+                tgt = torch.cat([tgt0[:, :5], bot["target_idx"].to(device=device, dtype=torch.int32)], dim=1)
+                rad_idx, dire_idx = 0, 5
+            else:
+                bot = ew.scripted_sf_policy(obs[:, 1, :], player=1)
+                cmd1 = bot["cmd"][:, 0] if bot["cmd"].ndim > 1 else bot["cmd"]
+                aim1 = bot["aim"][:, 0] if bot["aim"].ndim > 2 else bot["aim"]
+                tgt1 = bot["target_idx"][:, 0] if bot["target_idx"].ndim > 1 else bot["target_idx"]
+                cmd = torch.stack([cmd0[:, 0], cmd1.to(device)], dim=1)
+                aim = torch.stack([aim0[:, 0], aim1.to(device)], dim=1)
+                tgt = torch.stack([tgt0[:, 0], tgt1.to(device, dtype=torch.int32)], dim=1)
+                rad_idx, dire_idx = 0, 1
             obs_n, rew, done = env.step((cmd, aim, tgt))
             done_np = done.detach().cpu().numpy().astype(bool) if hasattr(done, "detach") else np.asarray(done, dtype=bool)
             rew_np = rew.detach().cpu().numpy() if hasattr(rew, "detach") else np.asarray(rew)
-            rewards += rew_np[:, 0] * active
+            rewards += rew_np[:, rad_idx] * active
             steps += active
             for i in np.where(done_np & active)[0]:
                 # Engine awards +5 terminal reward to the winning team; shaping
                 # rewards are small (<2), so final-step reward cleanly identifies
                 # the winner without needing host env inspection on CUDA.
-                r0 = float(rew_np[i, 0])
-                r1 = float(rew_np[i, 1])
+                r0 = float(rew_np[i, rad_idx])
+                r1 = float(rew_np[i, dire_idx])
                 if r0 > 2.5 and r0 >= r1:
                     wins[i] = 1.0
                 elif r1 > 2.5 and r1 > r0:
@@ -454,7 +503,10 @@ def parse_args():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--map-path", type=str, default=None,
                    help="optional .d2map path (default: auto-detect build/dota_742.d2map, else synthetic mid arena)")
-    p.add_argument("--mode", type=int, default=ew.D2_MODE_1V1_SF)
+    p.add_argument("--mode", type=str, choices=["1v1", "5v5"], default="1v1",
+                   help="game mode: 1v1 Shadow Fiend or full 5v5 Dota")
+    p.add_argument("--lineup", type=str, default=None,
+                   help="comma-separated 10 hero_ids for 5v5 (slot 0..4 Radiant, 5..9 Dire)")
     p.add_argument("--snapshot-interval", type=int, default=10, help="updates between league opponent snapshots")
     p.add_argument("--league-frac", type=float, default=0.20)
     p.add_argument("--eval-interval", type=int, default=5)
@@ -522,33 +574,59 @@ def main():
 
     N = args.num_envs
     T = args.rollout_steps
-    A = 2
-    assert args.mode == ew.D2_MODE_1V1_SF, "trainer currently targets 1v1_SF (2 agents/env)"
+    mode_int = ew.D2_MODE_5V5 if args.mode == "5v5" else ew.D2_MODE_1V1_SF
+    lineup: Optional[List[int]] = None
+    if args.lineup:
+        try:
+            lineup = [int(x.strip()) for x in str(args.lineup).split(",") if x.strip() != ""]
+        except ValueError:
+            raise SystemExit("--lineup must be 10 comma-separated integer hero ids")
+        if len(lineup) != 10:
+            raise SystemExit(f"--lineup needs 10 hero ids, got {len(lineup)}")
+    elif mode_int == ew.D2_MODE_5V5:
+        lineup = list(ew.DEFAULT_5V5_LINEUP)
+    A = 10 if mode_int == ew.D2_MODE_5V5 else 2
 
     model_kwargs = {"obs_dim": ew.D2_OBS_DIM, "hidden": 512, "blocks": 2}
+    if mode_int == ew.D2_MODE_5V5:
+        model_kwargs.update(num_cmd=NUM_CMD_5V5, num_target=NUM_TARGET_5V5)
     model = ActorCriticSF(**model_kwargs).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(
-        f"[init] ActorCriticSF params={n_params:,} device={device} envs={N} rollout={T} "
-        f"updates={args.updates}{' smoke_cpu' if args.smoke_cpu else ''} map={args.map_path or 'synthetic_mid'}",
+        f"[init] ActorCriticSF params={n_params:,} device={device} mode={args.mode} agents={A} "
+        f"envs={N} rollout={T} updates={args.updates} lineup={lineup or 'default'} "
+        f"{'smoke_cpu ' if args.smoke_cpu else ''}map={args.map_path or 'synthetic_mid'}",
         flush=True,
     )
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, eps=1e-5, weight_decay=0.01)
     set_seed = args.seed
-    env = ew.Dota2VecEnv(N, mode=args.mode, use_cuda=use_cuda, map_path=args.map_path, seed=set_seed, require_cuda=False)
+    env = ew.Dota2VecEnv(N, mode=mode_int, use_cuda=use_cuda, map_path=args.map_path, seed=set_seed, require_cuda=False)
+    if mode_int == ew.D2_MODE_5V5 and lineup is not None:
+        env.set_lineup(lineup)
     env.reset()
+    if int(env.agents_per_env) != A:
+        raise SystemExit(f"env agents_per_env={env.agents_per_env} does not match expected {A} for mode {args.mode}")
 
     league = LeaguePool(model_kwargs, device, max_models=3)
     league.add_snapshot(model)  # initial frozen copy
 
     ckpt_dir = Path(args.checkpoint_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    best_path = ckpt_dir / "dota2c_sf_ppo_best.pt"
-    last_path = ckpt_dir / "dota2c_sf_ppo_last.pt"
+    if mode_int == ew.D2_MODE_5V5:
+        best_path = ckpt_dir / "dota2c_5v5_ppo_best.pt"
+        last_path = ckpt_dir / "dota2c_5v5_ppo_last.pt"
+        if args.hf_path == "checkpoints/dota2c_sf_ppo_best.pt":
+            args.hf_path = "checkpoints/dota2c_5v5_ppo_best.pt"
+    else:
+        best_path = ckpt_dir / "dota2c_sf_ppo_best.pt"
+        last_path = ckpt_dir / "dota2c_sf_ppo_last.pt"
 
     run_params = {
-        "algo": "selfplay_ppo_sf",
+        "algo": "selfplay_ppo_5v5" if mode_int == ew.D2_MODE_5V5 else "selfplay_ppo_sf",
+        "mode": args.mode,
+        "agents_per_env": A,
+        "lineup": ",".join(str(x) for x in lineup) if lineup else "default",
         "device": str(device),
         "num_envs": N,
         "rollout_steps": T,
@@ -620,43 +698,68 @@ def main():
             ep_count = 0.0
 
             for t in range(T):
-                obs = env.obs  # [N,2,160] zero-copy view
+                obs = env.obs  # [N,A,160] zero-copy view
                 with torch.no_grad(), amp_ctx():
                     act = model.act(obs)
                 # Factorized env tuple from latest policy
-                cmd, aim, tgt = policy_outputs_to_env_tuple(act, device, agent_count=A)
+                cmd, aim, tgt = policy_outputs_to_env_tuple(act, device, agent_count=A, mode=mode_int)
 
                 valid = torch.ones((N, A), dtype=torch.float32, device=device)
                 if n_league > 0:
-                    # League envs: opponent (slot 1) is scripted or frozen pool model;
-                    # only learner slot 0 transitions are trained.
                     li = torch.as_tensor(league_idx, dtype=torch.long, device=device)
-                    valid[li, 1] = 0.0
-                    l_obs2 = obs[li, 1, :]  # [L,160]
-                    # scripted bot for src == -1
-                    script_sel = np.where(league_opp_src[league_idx] == -1)[0]
-                    if len(script_sel) > 0:
-                        s_env = torch.as_tensor(league_idx[script_sel], dtype=torch.long, device=device)
-                        bot = ew.scripted_sf_policy(obs[s_env, 1, :], player=1)
-                        cmd[s_env, 1] = bot["cmd"][:, 0].to(cmd.dtype)
-                        aim[s_env, 1] = bot["aim"][:, 0].to(aim.dtype)
-                        tgt[s_env, 1] = bot["target_idx"][:, 0].to(tgt.dtype)
-                    # frozen pool models for src >= 0
-                    for mi, frozen in enumerate(league.models):
-                        sel = np.where(league_opp_src[league_idx] == mi)[0]
-                        if len(sel) == 0:
-                            continue
-                        s_env = torch.as_tensor(league_idx[sel], dtype=torch.long, device=device)
-                        with torch.no_grad(), amp_ctx():
-                            fact = frozen.act(obs[s_env, 1:2, :])
-                        c2, a2, tg2 = policy_outputs_to_env_tuple(fact, device, agent_count=1)
-                        # slot 1 uses hero target 0 (enemy of Dire)
-                        tg2 = tg2.clone()
-                        tg2[fact["cmd"] == ew.CMD_ATTACK_HERO] = 0
-                        cmd[s_env, 1] = c2[:, 0].to(cmd.dtype)
-                        aim[s_env, 1] = a2[:, 0].to(aim.dtype)
-                        tgt[s_env, 1] = tg2[:, 0].to(tgt.dtype)
-                    # fix hero target for slot 0 stays 5
+                    if mode_int == ew.D2_MODE_5V5:
+                        # League envs: Dire team (slots 5..9) is scripted or a frozen
+                        # pool policy; only Radiant learner slots 0..4 are trained.
+                        valid[li, 5:10] = 0.0
+                        script_sel = np.where(league_opp_src[league_idx] == -1)[0]
+                        if len(script_sel) > 0:
+                            s_env = torch.as_tensor(league_idx[script_sel], dtype=torch.long, device=device)
+                            bot = ew.scripted_5v5_policy(obs[s_env, 5:10, :], team=1, lineup=lineup)
+                            cmd[s_env, 5:10] = bot["cmd"].to(cmd.dtype)
+                            aim[s_env, 5:10] = bot["aim"].to(aim.dtype)
+                            tgt[s_env, 5:10] = bot["target_idx"].to(tgt.dtype)
+                        for mi, frozen in enumerate(league.models):
+                            sel = np.where(league_opp_src[league_idx] == mi)[0]
+                            if len(sel) == 0:
+                                continue
+                            s_env = torch.as_tensor(league_idx[sel], dtype=torch.long, device=device)
+                            with torch.no_grad(), amp_ctx():
+                                fact = frozen.act(obs[s_env, 5:10, :])
+                            c2, a2, tg2 = policy_outputs_to_env_tuple(
+                                fact, device, agent_count=5, mode=mode_int, slot_offset=5
+                            )
+                            cmd[s_env, 5:10] = c2.to(cmd.dtype)
+                            aim[s_env, 5:10] = a2.to(aim.dtype)
+                            tgt[s_env, 5:10] = tg2.to(tgt.dtype)
+                    else:
+                        # League envs: opponent (slot 1) is scripted or frozen pool model;
+                        # only learner slot 0 transitions are trained.
+                        valid[li, 1] = 0.0
+                        l_obs2 = obs[li, 1, :]  # [L,160]
+                        # scripted bot for src == -1
+                        script_sel = np.where(league_opp_src[league_idx] == -1)[0]
+                        if len(script_sel) > 0:
+                            s_env = torch.as_tensor(league_idx[script_sel], dtype=torch.long, device=device)
+                            bot = ew.scripted_sf_policy(obs[s_env, 1, :], player=1)
+                            cmd[s_env, 1] = bot["cmd"][:, 0].to(cmd.dtype)
+                            aim[s_env, 1] = bot["aim"][:, 0].to(aim.dtype)
+                            tgt[s_env, 1] = bot["target_idx"][:, 0].to(tgt.dtype)
+                        # frozen pool models for src >= 0
+                        for mi, frozen in enumerate(league.models):
+                            sel = np.where(league_opp_src[league_idx] == mi)[0]
+                            if len(sel) == 0:
+                                continue
+                            s_env = torch.as_tensor(league_idx[sel], dtype=torch.long, device=device)
+                            with torch.no_grad(), amp_ctx():
+                                fact = frozen.act(obs[s_env, 1:2, :])
+                            c2, a2, tg2 = policy_outputs_to_env_tuple(fact, device, agent_count=1)
+                            # slot 1 uses hero target 0 (enemy of Dire)
+                            tg2 = tg2.clone()
+                            tg2[fact["cmd"] == ew.CMD_ATTACK_HERO] = 0
+                            cmd[s_env, 1] = c2[:, 0].to(cmd.dtype)
+                            aim[s_env, 1] = a2[:, 0].to(aim.dtype)
+                            tgt[s_env, 1] = tg2[:, 0].to(tgt.dtype)
+                        # fix hero target for slot 0 stays 5
                 obs_buf[t] = obs.to(buf_dtype)
                 cmd_buf[t] = act["cmd"]
                 aim8_buf[t] = act["aim8"]
@@ -773,6 +876,8 @@ def main():
                     max_steps=args.eval_max_steps,
                     map_path=args.map_path,
                     seed=args.seed + 777 + update,
+                    mode=mode_int,
+                    lineup=lineup,
                 )
                 metrics.update(eval_metrics)
                 winrate = eval_metrics["eval/winrate"]

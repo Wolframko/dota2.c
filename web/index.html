@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>dota2.c — 1v1 Mid Shadow Fiend</title>
+<title>dota2.c — 1v1 SF & 5v5 Dota 2</title>
 <style>
   :root{
     --bg:#070a0f; --panel:rgba(13,18,26,0.86); --panel2:rgba(20,27,38,0.92);
@@ -20,6 +20,37 @@
   .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;backdrop-filter:blur(10px);
     box-shadow:0 8px 26px rgba(0,0,0,0.45);pointer-events:auto}
   .hero-card{display:flex;gap:10px;padding:8px 12px;align-items:center;min-width:350px}
+  .scoreboard-5v5{display:none;gap:10px;padding:7px 9px;align-items:stretch;min-width:475px;max-width:540px}
+  body.mode-5v5 .scoreboard-5v5{display:flex}
+  body.mode-5v5 .hero-card{display:none}
+  .sb-team{flex:1;display:flex;flex-direction:column;gap:2px;min-width:0}
+  .sb-head{display:flex;justify-content:space-between;align-items:center;font-size:9.5px;font-weight:800;
+    letter-spacing:.9px;text-transform:uppercase;padding:0 3px 2px}
+  .sb-team.rad .sb-head{color:var(--rad)}
+  .sb-team.dire .sb-head{color:var(--dire)}
+  .sb-head b{font-size:12px;font-variant-numeric:tabular-nums}
+  .sb-vs{display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:800;color:var(--muted);
+    letter-spacing:1px;padding:0 1px}
+  .sb-row{display:flex;align-items:center;gap:5px;padding:2px 3px;border-radius:5px;background:rgba(255,255,255,0.035);
+    transition:opacity .12s}
+  .sb-row.me{background:rgba(231,183,90,0.10);box-shadow:inset 0 0 0 1px rgba(231,183,90,0.45)}
+  .sb-row.dead{opacity:.52}
+  .sb-portrait{width:22px;height:22px;flex:0 0 22px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    font-size:7.5px;font-weight:800;color:#fff;border:1.5px solid var(--gold);background:#151d28;letter-spacing:-.2px;
+    text-shadow:0 1px 2px rgba(0,0,0,0.8);overflow:hidden}
+  .sb-info{flex:1;min-width:0}
+  .sb-name{display:flex;justify-content:space-between;align-items:center;font-size:9px;font-weight:700;color:#dfe7f1;
+    line-height:1.15;gap:4px}
+  .sb-name span:last-child{color:#9fb0c4;font-weight:600;font-variant-numeric:tabular-nums;font-size:8px}
+  .sb-bars{display:flex;flex-direction:column;gap:1.5px;margin-top:1.5px}
+  .sb-bar{height:4px;border-radius:2px;background:rgba(255,255,255,0.08);overflow:hidden;border:1px solid rgba(0,0,0,0.35)}
+  .sb-bar i{display:block;height:100%;width:100%}
+  .sb-bar.hp i{background:linear-gradient(90deg,#2fa866,#69e69a)}
+  .sb-team.dire .sb-bar.hp i{background:linear-gradient(90deg,#a82f2a,#ff7a6e)}
+  .sb-bar.mp{height:3px}
+  .sb-bar.mp i{background:linear-gradient(90deg,#2b6fd6,#66b3ff)}
+  .sb-meta{flex:0 0 42px;text-align:right;font-size:8px;color:#b6c4d6;font-weight:700;font-variant-numeric:tabular-nums}
+  .sb-meta.dead{color:#ff9a8f}
   .portrait{width:56px;height:56px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#3a2a22,#120d0b 70%);
     border:2px solid var(--gold);position:relative;display:flex;align-items:center;justify-content:center;
     font-weight:800;font-size:18px;color:var(--gold);letter-spacing:-1px;box-shadow:0 0 18px rgba(231,183,90,0.25)}
@@ -73,7 +104,13 @@
   .item .key{position:absolute;top:1px;left:4px;font-size:9px;color:var(--muted);font-weight:700}
   .item .cnt{position:absolute;bottom:1px;right:4px;font-size:10px;font-weight:700;color:var(--gold)}
   .item.empty{opacity:.32}
-  .aux-btns{display:flex;flex-direction:column;gap:4px;margin-left:4px}
+  .aux-btns{display:grid;grid-template-columns:repeat(2,minmax(0,auto));gap:3px;margin-left:4px;align-content:center;max-width:238px}
+  .aux-btns .btn{padding:3px 6px;font-size:9px}
+  .aux-btns .mode-toggle{grid-column:1 / -1;display:flex;gap:3px}
+  .aux-btns .mode-toggle .btn{flex:1;text-align:center}
+  .btn.seg.on{border-color:var(--gold);color:var(--gold);background:rgba(231,183,90,0.13);box-shadow:0 0 10px rgba(231,183,90,0.18)}
+  .btn.buyback.on{border-color:#7df0a8;color:#7df0a8;background:rgba(87,217,138,0.12)}
+  .btn.ward-ready.on{border-color:#ffd45a;color:#ffd45a;background:rgba(255,212,90,0.12)}
   .btn{background:rgba(255,255,255,0.06);border:1px solid var(--line);color:#d6deea;border-radius:6px;
     padding:4px 8px;font-size:10px;font-weight:600;cursor:pointer;letter-spacing:.3px;white-space:nowrap}
   .btn:hover{background:rgba(255,255,255,0.12)}
@@ -122,17 +159,18 @@
   @media (max-width:1100px){
     .hint{display:none}.hero-card{min-width:240px}.actions-card{padding:6px}.ab{width:44px;height:44px;font-size:18px}
     .item{width:36px;height:36px;font-size:14px}
+    .scoreboard-5v5{min-width:360px}
   }
 </style>
 </head>
-<body>
+<body class="mode-1v1">
 <canvas id="game"></canvas>
 
 <div class="hud-top">
   <div class="panel hero-card">
-    <div class="portrait">SF<span class="lvl" id="lvl">1</span></div>
+    <div class="portrait"><span id="portraitLbl">SF</span><span class="lvl" id="lvl">1</span></div>
     <div class="bars">
-      <div class="hero-name"><b>Shadow Fiend</b><span id="soulsTxt">0 souls</span></div>
+      <div class="hero-name"><b id="heroNameTxt">Shadow Fiend</b><span id="soulsTxt">0 souls</span></div>
       <div class="bar hp"><div class="fill" id="hpFill"></div><div class="txt" id="hpTxt">0 / 0</div></div>
       <div class="bar mp"><div class="fill" id="mpFill"></div><div class="txt" id="mpTxt">0 / 0</div></div>
       <div class="stats-strip">
@@ -142,6 +180,18 @@
         <span>KDA <b id="kdTxt">0/0</b></span>
         <span>Gold <b id="goldTxt">0</b></span>
       </div>
+    </div>
+  </div>
+
+  <div class="panel scoreboard-5v5" id="sb5v5">
+    <div class="sb-team rad">
+      <div class="sb-head"><span>RADIANT</span><b id="sbRadKills">0</b></div>
+      <div id="sbRadRows"></div>
+    </div>
+    <div class="sb-vs">VS</div>
+    <div class="sb-team dire">
+      <div class="sb-head"><b id="sbDireKills">0</b><span>DIRE</span></div>
+      <div id="sbDireRows"></div>
     </div>
   </div>
 
@@ -166,10 +216,16 @@
     <div class="item" id="it4" title="Bottle"><span class="key">4</span>🍶<span class="cnt" id="cnt4">0</span></div>
     <div class="separator"></div>
     <div class="aux-btns">
+      <div class="mode-toggle">
+        <button class="btn seg on" id="btnMode1v1" title="1v1 Mid Shadow Fiend">1v1 SF</button>
+        <button class="btn seg" id="btnMode5v5" title="Full 5v5 Dota 2 battle">5v5 Dota</button>
+      </div>
       <button class="btn" id="btnFog">FOG [F]</button>
       <button class="btn on" id="btnOverlay" title="Toggle Shadowraze + tower range overlays">RANGES [T]</button>
       <button class="btn" id="btnBot">BOT: SCRIPTED</button>
       <button class="btn" id="btnSpectate">Watch Bot vs Bot</button>
+      <button class="btn buyback" id="btnBuyback" title="Buy back instantly when dead late-game (B)">BUYBACK [B]</button>
+      <button class="btn ward-ready" id="btnWard" title="Place Observer Ward at cursor (V)">WARD [V]</button>
       <button class="btn danger" id="btnReset">RESET</button>
     </div>
   </div>
@@ -182,8 +238,8 @@
 
 <div class="hud-bottom">
   <div class="panel hint">
-    <b>Right-click</b> move / attack &nbsp; <kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd> Shadowraze &nbsp; <kbd>R</kbd> Requiem &nbsp;
-    <kbd>S</kbd> Stop &nbsp; <kbd>1</kbd>-<kbd>4</kbd> Items &nbsp; <kbd>B</kbd> Shop &nbsp; <kbd>F</kbd> Fog &nbsp; <kbd>T</kbd> Ranges<br>
+    <b>Right-click</b> move / attack &nbsp; <kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd> Abilities &nbsp; <kbd>R</kbd> Ultimate &nbsp;
+    <kbd>S</kbd> Stop &nbsp; <kbd>1</kbd>-<kbd>4</kbd> Items &nbsp; <kbd>B</kbd> Buyback &nbsp; <kbd>V</kbd> Observer Ward &nbsp; <kbd>G</kbd> Shop &nbsp; <kbd>F</kbd> Fog &nbsp; <kbd>T</kbd> Ranges<br>
     <kbd>Space</kbd> Lock cam &nbsp; <b>WASD</b> / middle-drag pan &nbsp; Wheel zoom &nbsp; Click minimap to pan
   </div>
   <div class="panel target-card" id="targetCard">
@@ -198,10 +254,10 @@
 </div>
 <div class="respawn" id="respawn">
   <div class="big" id="respawnTime">0.0</div>
-  <div class="sub">SHADOW FIEND IS DEAD</div>
+  <div class="sub" id="respawnSub">SHADOW FIEND IS DEAD</div>
 </div>
 <div class="toast" id="toast"></div>
-<div class="loading" id="loading">LOADING MID LANE…</div>
+<div class="loading" id="loading">LOADING BATTLEFIELD…</div>
 
 <script>
 (() => {
@@ -227,12 +283,30 @@
   addEventListener('resize', resize); resize();
 
   // ----- constants mirroring engine -----
-  const CMD = {NOOP:0,MOVE:1,STOP:2,ATTACK_HERO:3,ATTACK_CREEP:4,ATTACK_TOWER:5,CAST_Q:6,CAST_W:7,CAST_E:8,CAST_R:9,USE_ITEM:10,BUY_ITEM:11};
+  const CMD = {NOOP:0,MOVE:1,STOP:2,ATTACK_HERO:3,ATTACK_CREEP:4,ATTACK_TOWER:5,CAST_Q:6,CAST_W:7,CAST_E:8,CAST_R:9,USE_ITEM:10,BUY_ITEM:11,BUYBACK:12,PLACE_WARD:13,ATTACK_ROSHAN:14};
   const RAZE_RANGE = [200, 450, 700];
   const RAZE_RADIUS = 250;
   const RAZE_COLORS = ['#ff8c42', '#ffb347', '#ff5d5d'];
   const TOWER_RANGE = 700;
   const ABILITY_CD = [10, 10, 10, 120];
+  const ROSHAN_PIT = {x:-2400, y:1800};
+  const WARD_VISION = {0:1600, 1:1000};
+  const HERO_LABELS = {1:'AM',2:'Axe',5:'CM',6:'Drow',7:'ES',8:'Jugg',11:'SF',18:'Sven',19:'Tiny',21:'WR',22:'Zeus',25:'Lina',26:'Lion',30:'WD',31:'Lich',35:'Sniper',37:'Warlock',39:'QoP',44:'PA',47:'Viper'};
+  const HERO_COLORS = {1:'#7fe0ff',2:'#e06a4a',5:'#8fd6ff',6:'#b9d46f',7:'#c9945a',8:'#f2c35b',11:'#ff6d5a',18:'#4f9be0',19:'#9a8f7a',21:'#8ee07a',22:'#ffe066',25:'#ff7b4a',26:'#ffb54a',30:'#b678e8',31:'#70c8ff',35:'#b6e06a',37:'#e08a5a',39:'#e86ac8',44:'#c78bff',47:'#7fe08a'};
+  const FALLBACK_COLORS = ['#8fd6ff','#ff9d7a','#b6e06a','#d49bff','#ffd166'];
+  function heroLabelOf(h){
+    if(!h) return 'H';
+    if(HERO_LABELS[h.hero_id]) return HERO_LABELS[h.hero_id];
+    const nm = String(h.name || '');
+    const parts = nm.split('_').filter(Boolean);
+    if(parts.length > 1) return parts.map(p => p[0].toUpperCase()).join('').slice(0,4);
+    if(nm) return nm.slice(0,4).replace(/^./, c => c.toUpperCase());
+    return 'H' + ((h.slot || 0) + 1);
+  }
+  function heroColorOf(h){
+    if(!h) return '#8fd6ff';
+    return HERO_COLORS[h.hero_id] || FALLBACK_COLORS[(h.slot || 0) % FALLBACK_COLORS.length];
+  }
   const MAP_COLORS = { river:'#16344f', low:'#1b2a22', mid:'#233028', high:'#332b22', base:'#3a2f24', solid:'#070b0f' };
   const ITEMS_META = [
     {name:'Healing Salve', icon:'🧪', cost:110, key:'1'},
@@ -356,8 +430,18 @@
   let lastCmdFlash = 0;
   let lastStateFetch = 0;
   let pendingFetch = false;
+  let lastGameModeUi = null;
+  let sbRows = [];
+  let sbKey = '';
 
-  function findHero(s, team){ if(!s) return null; return s.heroes.find(h => h.team === team && (h.slot === 0 || h.slot === 5)) || s.heroes.find(h => h.team === team); }
+  function is5v5(){ return !!(state && (state.game_mode === '5v5' || state.game_mode_int === 1)); }
+  function findHero(s, team){
+    if(!s) return null;
+    if(team === 0){
+      return s.heroes.find(h => h.slot === 0) || s.heroes.find(h => h.team === 0) || null;
+    }
+    return s.heroes.find(h => h.slot === 5) || s.heroes.find(h => h.slot === 6) || s.heroes.find(h => h.team === team) || null;
+  }
   function myHero(){ return state ? findHero(state, 0) : null; }
   function enemyHero(){ return state ? findHero(state, 1) : null; }
 
@@ -371,12 +455,46 @@
         prevState = state; state = s; stateRecv = performance.now();
         // cleanup local fx expired
         localFx = localFx.filter(f => performance.now() - f.born < f.dur);
+        updateModeUi();
         updateShop();
         updateBotButton();
       }
     }catch(e){ /* server restarting */ }
     pendingFetch = false;
     setTimeout(pollState, 28);
+  }
+
+  function updateModeUi(){
+    if(!state) return;
+    const m = is5v5() ? '5v5' : '1v1';
+    if(lastGameModeUi === m) return;
+    const first = lastGameModeUi === null;
+    lastGameModeUi = m;
+    document.body.classList.toggle('mode-5v5', m === '5v5');
+    document.body.classList.toggle('mode-1v1', m !== '5v5');
+    $('btnMode1v1').classList.toggle('on', m !== '5v5');
+    $('btnMode5v5').classList.toggle('on', m === '5v5');
+    prevState = null;
+    localFx = [];
+    cam.follow = true;
+    camInit = false;
+    cam.targetZoom = m === '5v5' ? 0.52 : 0.62;
+    cam.zoom = cam.targetZoom;
+    if(!first) toast(m === '5v5' ? 'Mode: 5v5 Dota 2' : 'Mode: 1v1 Mid Shadow Fiend');
+  }
+
+  async function setGameMode(mode){
+    try{
+      const r = await fetch('/api/game_mode', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode})});
+      const j = await r.json();
+      if(j && j.ok){
+        if(state){ state.game_mode = j.game_mode; state.game_mode_int = j.game_mode_int; state.lineup = j.lineup; }
+        lastGameModeUi = null;
+        updateModeUi();
+      } else {
+        toast((j && j.error) || 'Game mode switch failed');
+      }
+    }catch(e){ toast('Game mode switch failed'); }
   }
 
   // ----- input -----
@@ -394,14 +512,24 @@
     const n = Math.hypot(dx, dy);
     if(n < 1e-3){ dx = Math.cos(me.yaw); dy = Math.sin(me.yaw); }
     else { dx /= n; dy /= n; }
-    // Aim vector = unit direction to cursor
-    sendAction({cmd, tx: dx, ty: dy, target_idx: 0});
+    const isSF = !me.hero_id || me.hero_id === 11;
+    let tx, ty;
+    if(isSF){
+      // Shadowraze/Requiem use facing yaw derived from the aim vector
+      tx = dx; ty = dy;
+    } else {
+      // Generic 7.42 hero kits take a world-space target point
+      tx = mouse.wx; ty = mouse.wy;
+    }
+    sendAction({cmd, tx, ty, target_idx: 0});
     const now = performance.now();
-    if(k < 3){
+    if(isSF && k < 3){
       const dist = Math.min(RAZE_RANGE[k], Math.max(120, n));
       localFx.push({type:'raze', x: me.x + dx*dist, y: me.y + dy*dist, radius: RAZE_RADIUS, team:0, born: now, dur: 620, level: k});
-    } else {
+    } else if(isSF){
       localFx.push({type:'req', x: me.x, y: me.y, radius: 700, team:0, born: now, dur: 950});
+    } else {
+      localFx.push({type:'cast', x: mouse.wx, y: mouse.wy, radius: 65, team:0, born: now, dur: 360, level: k});
     }
   }
   function useItem(idx){
@@ -412,6 +540,21 @@
   function buyItem(idx){
     sendAction({cmd: CMD.BUY_ITEM, tx:0, ty:0, target_idx: idx});
   }
+  function doBuyback(){
+    if(isSpectator()) return;
+    sendAction({cmd: CMD.BUYBACK, tx:0, ty:0, target_idx: 0});
+    toast('Buyback requested');
+  }
+  function placeObserverWard(){
+    if(isSpectator()) return;
+    const me = myHero(); if(!me) return;
+    let wx = mouse.wx, wy = mouse.wy;
+    if(!isFinite(wx) || !isFinite(wy) || (Math.abs(wx) < 1 && Math.abs(wy) < 1)){ wx = me.x + 300; wy = me.y; }
+    sendAction({cmd: CMD.PLACE_WARD, tx: wx, ty: wy, target_idx: 0});
+    localFx.push({type:'ward', x: wx, y: wy, radius: 120, team:0, born: performance.now(), dur: 450});
+    toast('Observer Ward placed');
+  }
+  function toggleShopForce(open){ shopOpen = open; $('shop').classList.toggle('open', shopOpen); updateShop(); }
 
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('auxclick', e => e.preventDefault());
@@ -458,6 +601,7 @@
         if(hit.kind === 'hero') sendAction({cmd: CMD.ATTACK_HERO, tx: hit.x, ty: hit.y, target_idx: hit.slot});
         else if(hit.kind === 'creep') sendAction({cmd: CMD.ATTACK_CREEP, tx: hit.x, ty: hit.y, target_idx: hit.idx});
         else if(hit.kind === 'tower') sendAction({cmd: CMD.ATTACK_TOWER, tx: hit.x, ty: hit.y, target_idx: hit.idx});
+        else if(hit.kind === 'roshan') sendAction({cmd: CMD.ATTACK_ROSHAN, tx: hit.x, ty: hit.y, target_idx: 0});
       } else {
         sendAction({cmd: CMD.MOVE, tx: wx, ty: wy, target_idx: 0});
         localFx.push({type:'move', x: wx, y: wy, radius: 24, team:0, born: performance.now(), dur: 420});
@@ -500,7 +644,9 @@
     else if(k === '2'){ useItem(1); }
     else if(k === '3'){ useItem(2); }
     else if(k === '4'){ useItem(3); }
-    else if(k === 'b'){ toggleShop(); e.preventDefault(); }
+    else if(k === 'b'){ doBuyback(); e.preventDefault(); }
+    else if(k === 'v'){ placeObserverWard(); e.preventDefault(); }
+    else if(k === 'g'){ toggleShop(); e.preventDefault(); }
     else if(k === 'f'){ toggleFog(); e.preventDefault(); }
     else if(k === 't'){ toggleOverlays(); e.preventDefault(); }
     else if(k === 'escape'){ if(shopOpen) toggleShop(false); }
@@ -524,6 +670,10 @@
   $('btnReset').onclick = () => { fetch('/api/reset', {method:'POST'}); toggleShop(false); };
   $('btnBot').onclick = cycleBot;
   $('btnSpectate').onclick = toggleSpectate;
+  $('btnMode1v1').onclick = () => setGameMode('1v1');
+  $('btnMode5v5').onclick = () => setGameMode('5v5');
+  $('btnBuyback').onclick = doBuyback;
+  $('btnWard').onclick = placeObserverWard;
 
   function toggleFog(){
     fogOn = !fogOn;
@@ -576,10 +726,13 @@
     $('btnBot').textContent = 'BOT: ' + String(state.bot_mode || 'scripted').toUpperCase();
     $('btnBot').classList.toggle('on', state.bot_mode === 'ppo');
     const spec = !!state.spectator;
+    const m5 = is5v5();
     $('btnSpectate').textContent = spec ? 'Play vs Bot' : 'Watch Bot vs Bot';
     $('btnSpectate').classList.toggle('on', spec);
-    $('modeBadge').textContent = spec ? 'SPECTATOR · BOT VS BOT' : 'LIVE · PLAY VS BOT';
+    $('modeBadge').textContent = (m5 ? '5V5 DOTA' : '1V1 SF') + ' · ' + (spec ? 'SPECTATOR · BOT VS BOT' : 'LIVE · PLAY VS BOT');
     $('modeBadge').classList.toggle('spec', spec);
+    $('btnMode1v1').classList.toggle('on', !m5);
+    $('btnMode5v5').classList.toggle('on', m5);
   }
 
   function buildShop(){
@@ -616,23 +769,51 @@
   function pickEnemyAt(sx, sy){
     if(!state) return null;
     let best = null, bestD = 1e9;
-    const eh = enemyHero();
-    if(eh && eh.alive){
-      const [ex, ey] = w2s(eh.x, eh.y);
+    const considerHero = (h) => {
+      if(!h || !h.alive || h.team === 0) return;
+      if(fogOn && !(h.vis_mask & 1)) return;
+      const [ex, ey] = w2s(h.x, h.y);
       const d = Math.hypot(ex - sx, ey - sy);
-      if(d < 46){ best = {kind:'hero', slot: eh.slot, x: eh.x, y: eh.y}; bestD = d; }
+      if(d < 46 && d < bestD){
+        best = {kind:'hero', slot:h.slot, x:h.x, y:h.y, hp:h.hp, max_hp:h.max_hp, name:heroLabelOf(h)};
+        bestD = d;
+      }
+    };
+    if(is5v5()){
+      for(const h of state.heroes) considerHero(h);
+    } else {
+      considerHero(enemyHero());
     }
     for(const c of state.creeps){
-      if(!c.alive || c.team !== 1) continue;
+      if(!c.alive) continue;
+      const hostile = c.is_neutral ? true : (c.team !== 0);
+      if(!hostile) continue;
       const [ex, ey] = w2s(c.x, c.y);
       const d = Math.hypot(ex - sx, ey - sy);
-      if(d < 26 && d < bestD){ best = {kind:'creep', idx: c.idx, x: c.x, y: c.y}; bestD = d; }
+      if(d < 26 && d < bestD){
+        const nm = c.is_neutral ? 'Neutral Creep' : (c.ranged ? 'Ranged Creep' : 'Melee Creep');
+        best = {kind:'creep', idx:c.idx, x:c.x, y:c.y, hp:c.hp, max_hp:c.max_hp, name:nm};
+        bestD = d;
+      }
     }
-    for(const t of state.towers){
-      if(!t.alive || t.team !== 1) continue;
-      const [ex, ey] = w2s(t.x, t.y);
+    for(const tw of state.towers){
+      if(!tw.alive || tw.team === 0) continue;
+      const [ex, ey] = w2s(tw.x, tw.y);
       const d = Math.hypot(ex - sx, ey - sy);
-      if(d < 42 && d < bestD){ best = {kind:'tower', idx: t.idx, x: t.x, y: t.y}; bestD = d; }
+      if(d < (tw.tier === 5 ? 62 : 42) && d < bestD){
+        const nm = tw.tier === 5 ? 'Dire Ancient' : ('Dire Tower T' + (tw.tier || 1));
+        best = {kind:'tower', idx:tw.idx, x:tw.x, y:tw.y, hp:tw.hp, max_hp:tw.max_hp, name:nm};
+        bestD = d;
+      }
+    }
+    if(state.roshan && state.roshan.alive){
+      const r = state.roshan;
+      const [ex, ey] = w2s(r.x, r.y);
+      const d = Math.hypot(ex - sx, ey - sy);
+      if(d < 64 && d < bestD){
+        best = {kind:'roshan', x:r.x, y:r.y, hp:r.hp, max_hp:r.max_hp, name:'Roshan'};
+        bestD = d;
+      }
     }
     return best;
   }
@@ -663,10 +844,10 @@
     c.fillStyle = color; c.fillText(text, x, y);
   }
 
-  function drawHpBar(c, sx, sy, w, hp, max, team, isHero=false){
+  function drawHpBar(c, sx, sy, w, hp, max, team, isHero=false, neutral=false){
     const h = isHero ? 8 : 4.5;
-    const col = team === 0 ? '#39c873' : '#e25147';
-    const col2 = team === 0 ? '#8af5b3' : '#ff8f84';
+    const col = neutral ? '#b98a4e' : (team === 0 ? '#39c873' : '#e25147');
+    const col2 = neutral ? '#e6c17e' : (team === 0 ? '#8af5b3' : '#ff8f84');
     drawBar(c, sx, sy, w, h, hp / Math.max(max,1), col, 'rgba(8,10,14,0.85)', 'rgba(0,0,0,0.75)', col2);
   }
 
@@ -722,6 +903,41 @@
     const prevCreeps = interpMap(state, 'creeps', 'idx');
     const prevTowers = interpMap(state, 'towers', 'idx');
 
+    // ---- Roshan pit ground marker (5v5) ----
+    if(is5v5()){
+      const [px, py] = w2s(ROSHAN_PIT.x, ROSHAN_PIT.y);
+      const pr = 330 * Math.max(0.35, cam.zoom);
+      if(px > -pr*2 && py > -pr*2 && px < W+pr*2 && py < H+pr*2){
+        const pg = ctx.createRadialGradient(px, py, pr*0.15, px, py, pr);
+        pg.addColorStop(0, 'rgba(90,45,130,0.24)');
+        pg.addColorStop(0.7, 'rgba(40,18,65,0.15)');
+        pg.addColorStop(1, 'rgba(20,8,35,0)');
+        ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(px, py, pr, 0, 6.283); ctx.fill();
+        ctx.strokeStyle = 'rgba(180,120,235,0.25)'; ctx.lineWidth = 2; ctx.setLineDash([8, 9]);
+        ctx.beginPath(); ctx.arc(px, py, pr * 0.88, 0, 6.283); ctx.stroke(); ctx.setLineDash([]);
+      }
+    }
+
+    // ---- wards (translucent yellow Observer / blue Sentry vision rings) ----
+    if(state.wards && state.wards.length){
+      for(const w of state.wards){
+        const [sx, sy] = w2s(w.x, w.y);
+        const obs = (w.ward_type === 0);
+        const col = obs ? '#ffd45a' : '#66c8ff';
+        const rWorld = obs ? 1600 : 1000;
+        const rr = rWorld * cam.zoom;
+        if(sx + rr > 0 && sy + rr > 0 && sx - rr < W && sy - rr < H){
+          const g = ctx.createRadialGradient(sx, sy, rr*0.08, sx, sy, rr);
+          g.addColorStop(0, hexA(col, obs ? 0.14 : 0.11));
+          g.addColorStop(0.55, hexA(col, obs ? 0.065 : 0.045));
+          g.addColorStop(1, hexA(col, 0));
+          ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, rr, 0, 6.283); ctx.fill();
+          ctx.strokeStyle = hexA(col, 0.42); ctx.lineWidth = 1.6; ctx.setLineDash([7, 9]);
+          ctx.beginPath(); ctx.arc(sx, sy, rr * 0.96, 0, 6.283); ctx.stroke(); ctx.setLineDash([]);
+        }
+      }
+    }
+
     // ---- runes ----
     for(const r of state.runes){
       const [sx, sy] = w2s(r.x, r.y);
@@ -754,7 +970,8 @@
       // Shadowraze Q/W/E landing circles ahead of SF facing yaw (200/450/700 u, r=250 u)
       const sfList = state.heroes.filter(h => {
         if(!h.alive) return false;
-        if(state.spectator) return h.slot === 0 || h.slot === 5;
+        if(h.hero_id && h.hero_id !== 11) return false;
+        if(state.spectator) return is5v5() ? true : (h.slot === 0 || h.slot === 5);
         return me && h.slot === me.slot;
       });
       for(const h of sfList){
@@ -813,6 +1030,14 @@
         ctx.lineWidth = 2;
         ctx.beginPath(); ctx.arc(sx, sy, 10 + age*26, 0, 6.283); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(sx-6, sy); ctx.lineTo(sx+6, sy); ctx.moveTo(sx, sy-6); ctx.lineTo(sx, sy+6); ctx.stroke();
+      } else if(fx.type === 'cast'){
+        const cols = ['#ff9b54','#ffbd59','#ff655c','#b07cff'];
+        const col = cols[fx.level] || '#ffbd59';
+        ctx.strokeStyle = hexA(col, (1-age)*0.8); ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(sx, sy, fx.radius * Math.max(0.35, cam.zoom) * (0.4 + age*0.8), 0, 6.283); ctx.stroke();
+      } else if(fx.type === 'ward'){
+        ctx.strokeStyle = `rgba(255,212,90,${(1-age)*0.9})`; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(sx, sy, fx.radius * Math.max(0.5, cam.zoom) * (0.4 + age), 0, 6.283); ctx.stroke();
       }
     }
 
@@ -825,6 +1050,27 @@
       ctx.beginPath(); ctx.arc(sx, sy, 3, 0, 6.283); ctx.fillStyle = 'rgba(125,240,168,0.7)'; ctx.fill();
     }
 
+    // ---- wards (small tokens) ----
+    if(state.wards && state.wards.length){
+      for(const w of state.wards){
+        const [sx, sy] = w2s(w.x, w.y);
+        if(sx < -50 || sy < -50 || sx > W+50 || sy > H+50) continue;
+        const obs = (w.ward_type === 0);
+        const col = obs ? '#ffd45a' : '#66c8ff';
+        const rad = 9 * Math.max(0.65, cam.zoom);
+        const pulse = 0.72 + 0.28 * Math.sin(now * 0.006 + (w.idx || 0));
+        ctx.save();
+        ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.beginPath(); ctx.ellipse(sx, sy + rad*0.7, rad, rad*0.42, 0, 0, 6.283); ctx.fill();
+        ctx.translate(sx, sy); ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = hexA(col, 0.28); ctx.strokeStyle = hexA(col, 0.95); ctx.lineWidth = 1.8;
+        ctx.fillRect(-rad*0.58, -rad*0.58, rad*1.16, rad*1.16);
+        ctx.strokeRect(-rad*0.58, -rad*0.58, rad*1.16, rad*1.16);
+        ctx.restore();
+        ctx.fillStyle = hexA(col, pulse);
+        ctx.beginPath(); ctx.arc(sx, sy, rad * 0.32, 0, 6.283); ctx.fill();
+      }
+    }
+
     // ---- creeps ----
     for(const c of state.creeps){
       if(!c.alive) continue;
@@ -835,11 +1081,19 @@
       const [sx, sy] = w2s(x, y);
       if(sx < -60 || sy < -60 || sx > W+60 || sy > H+60) continue;
       const rad = (c.ranged ? 14 : 17) * Math.max(0.65, cam.zoom);
-      const main = c.team === 0 ? '#3fc47a' : '#dc564b';
-      const dark = c.team === 0 ? '#123c24' : '#451715';
+      const neutral = !!c.is_neutral;
+      const main = neutral ? '#c79a58' : (c.team === 0 ? '#3fc47a' : '#dc564b');
+      const dark = neutral ? '#3a2a16' : (c.team === 0 ? '#123c24' : '#451715');
       // shadow
       ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(sx, sy + rad*0.75, rad*0.95, rad*0.42, 0, 0, 6.283); ctx.fill();
-      if(c.ranged){
+      if(neutral){
+        // earthy neutral camp token
+        ctx.fillStyle = dark; ctx.strokeStyle = main; ctx.lineWidth = 2;
+        ctx.beginPath();
+        for(let i=0;i<6;i++){ const a = i*Math.PI/3; const px = sx + Math.cos(a)*rad*0.88, py = sy + Math.sin(a)*rad*0.88; if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py); }
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = main; ctx.beginPath(); ctx.arc(sx, sy, rad*0.30, 0, 6.283); ctx.fill();
+      } else if(c.ranged){
         ctx.fillStyle = dark; ctx.strokeStyle = main; ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(sx, sy-rad); ctx.lineTo(sx+rad*0.85, sy); ctx.lineTo(sx, sy+rad); ctx.lineTo(sx-rad*0.85, sy); ctx.closePath();
@@ -854,37 +1108,119 @@
         ctx.strokeStyle = main; ctx.lineWidth = 2.5; ctx.beginPath();
         ctx.moveTo(sx + rad*0.5, sy - rad*0.5); ctx.lineTo(sx + rad*0.95, sy - rad*0.95); ctx.stroke();
       }
-      drawHpBar(ctx, sx, sy - rad - 9, Math.max(26, 38*cam.zoom + 8), c.hp, c.max_hp, c.team, false);
+      drawHpBar(ctx, sx, sy - rad - 9, Math.max(26, 38*cam.zoom + 8), c.hp, c.max_hp, c.team, false, neutral);
     }
 
-    // ---- towers ----
+    // ---- Roshan (distinct purple boss in NW pit) ----
+    if(state.roshan && state.roshan.max_hp > 0){
+      const r = state.roshan;
+      const [sx, sy] = w2s(r.x, r.y);
+      if(sx > -160 && sy > -160 && sx < W+160 && sy < H+160){
+        if(r.alive){
+          const rad = 44 * Math.max(0.6, cam.zoom);
+          const pulse = 0.72 + 0.28 * Math.sin(now * 0.004);
+          // dark aura
+          const aur = ctx.createRadialGradient(sx, sy, rad*0.25, sx, sy, rad*2.2);
+          aur.addColorStop(0, 'rgba(168,84,255,0.32)'); aur.addColorStop(0.55, 'rgba(112,48,190,0.16)'); aur.addColorStop(1, 'rgba(50,10,90,0)');
+          ctx.fillStyle = aur; ctx.beginPath(); ctx.arc(sx, sy, rad*2.2, 0, 6.283); ctx.fill();
+          ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.ellipse(sx, sy + rad*0.8, rad*1.1, rad*0.45, 0, 0, 6.283); ctx.fill();
+          // horned boss silhouette
+          ctx.fillStyle = '#2a1142'; ctx.strokeStyle = '#c084ff'; ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(sx - rad*0.95, sy - rad*0.15);
+          ctx.quadraticCurveTo(sx - rad*0.78, sy - rad*1.05, sx - rad*0.36, sy - rad*0.72);
+          ctx.lineTo(sx - rad*0.22, sy - rad*1.18);
+          ctx.quadraticCurveTo(sx, sy - rad*0.86, sx + rad*0.22, sy - rad*1.18);
+          ctx.lineTo(sx + rad*0.36, sy - rad*0.72);
+          ctx.quadraticCurveTo(sx + rad*0.78, sy - rad*1.05, sx + rad*0.95, sy - rad*0.15);
+          ctx.quadraticCurveTo(sx + rad*0.85, sy + rad*0.92, sx, sy + rad*0.96);
+          ctx.quadraticCurveTo(sx - rad*0.85, sy + rad*0.92, sx - rad*0.95, sy - rad*0.15);
+          ctx.closePath(); ctx.fill(); ctx.stroke();
+          // molten eyes
+          ctx.fillStyle = `rgba(255,150,90,${pulse})`;
+          ctx.beginPath(); ctx.arc(sx - rad*0.28, sy - rad*0.15, rad*0.10, 0, 6.283); ctx.fill();
+          ctx.beginPath(); ctx.arc(sx + rad*0.28, sy - rad*0.15, rad*0.10, 0, 6.283); ctx.fill();
+          // glowing core
+          ctx.fillStyle = 'rgba(190,120,255,0.35)'; ctx.beginPath(); ctx.arc(sx, sy + rad*0.35, rad*0.26, 0, 6.283); ctx.fill();
+          drawBar(ctx, sx, sy - rad*1.65, Math.max(82, 108 * Math.max(0.65, cam.zoom)), 9, r.hp / Math.max(r.max_hp, 1), '#7a3fc4', 'rgba(8,6,14,0.88)', 'rgba(0,0,0,0.8)', '#d49bff');
+          drawText(ctx, 'ROSHAN', sx, sy - rad*1.65 - 10, 10.5, '#dfb6ff', 'center', 800);
+        } else if(r.respawn_timer > 0.01){
+          drawText(ctx, 'ROSHAN ' + Math.ceil(r.respawn_timer) + 's', sx, sy, 10, 'rgba(210,170,255,0.65)', 'center', 700);
+        }
+      }
+    }
+
+    // ---- towers + Ancients ----
     for(const tw of state.towers){
-      if(!tw.alive) continue;
+      const isAncient = (tw.tier === 5);
+      const tier = tw.tier || 1;
       const p = prevTowers.get(tw.idx);
       const [sx, sy] = w2s(tw.x, tw.y);
-      if(sx < -120 || sy < -120 || sx > W+120 || sy > H+120) continue;
-      const rad = 42 * Math.max(0.65, cam.zoom);
+      if(sx < -140 || sy < -140 || sx > W+140 || sy > H+140) continue;
+      const baseRad = isAncient ? 64 : (29 + tier * 4);
+      const rad = baseRad * Math.max(0.55, Math.min(1.05, cam.zoom));
+      if(!tw.alive){
+        // ruined structure marker
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        ctx.beginPath(); ctx.arc(sx, sy, rad*0.55, 0, 6.283); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = 1.5; ctx.setLineDash([4,5]);
+        ctx.beginPath(); ctx.arc(sx, sy, rad*0.7, 0, 6.283); ctx.stroke(); ctx.setLineDash([]);
+        continue;
+      }
       const main = tw.team === 0 ? '#4fd188' : '#e56055';
       const dark = tw.team === 0 ? '#113823' : '#401614';
-      // glow base
-      const g = ctx.createRadialGradient(sx, sy, 4, sx, sy, rad*1.9);
-      g.addColorStop(0, tw.team === 0 ? 'rgba(79,209,136,0.18)' : 'rgba(229,96,85,0.18)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, rad*1.9, 0, 6.283); ctx.fill();
-      ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.ellipse(sx, sy + rad*0.65, rad*1.05, rad*0.45, 0, 0, 6.283); ctx.fill();
-      // base
-      ctx.fillStyle = dark; ctx.strokeStyle = main; ctx.lineWidth = 3;
-      ctx.beginPath();
-      for(let i=0;i<6;i++){ const a = Math.PI/6 + i*Math.PI/3; const px = sx + Math.cos(a)*rad, py = sy + Math.sin(a)*rad; if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py); }
-      ctx.closePath(); ctx.fill(); ctx.stroke();
-      // pillar
-      ctx.fillStyle = main; ctx.globalAlpha = 0.9;
-      roundRect(ctx, sx - rad*0.28, sy - rad*0.95, rad*0.56, rad*1.25, rad*0.16); ctx.fill();
-      ctx.globalAlpha = 1;
-      // crystal
-      const pulse = 0.65 + 0.35*Math.sin(now*0.004 + tw.idx);
-      ctx.fillStyle = main; ctx.globalAlpha = pulse;
-      ctx.beginPath(); ctx.moveTo(sx, sy - rad*1.45); ctx.lineTo(sx + rad*0.28, sy - rad*0.95); ctx.lineTo(sx, sy - rad*0.62); ctx.lineTo(sx - rad*0.28, sy - rad*0.95); ctx.closePath(); ctx.fill();
-      ctx.globalAlpha = 1;
+      if(isAncient){
+        const rad2 = rad * 1.05;
+        // Ancient nexus glow
+        const g = ctx.createRadialGradient(sx, sy, rad2*0.1, sx, sy, rad2*2.3);
+        g.addColorStop(0, tw.team === 0 ? 'rgba(125,240,168,0.36)' : 'rgba(255,130,112,0.36)');
+        g.addColorStop(0.55, tw.team === 0 ? 'rgba(79,209,136,0.14)' : 'rgba(229,96,85,0.14)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, rad2*2.3, 0, 6.283); ctx.fill();
+        ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.ellipse(sx, sy + rad2*0.62, rad2*1.15, rad2*0.48, 0, 0, 6.283); ctx.fill();
+        const pulse = 0.72 + 0.28 * Math.sin(now * 0.0035 + tw.idx);
+        // outer octagon
+        ctx.fillStyle = dark; ctx.strokeStyle = main; ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        for(let i=0;i<8;i++){ const a = Math.PI/8 + i*Math.PI/4; const px = sx + Math.cos(a)*rad2, py = sy + Math.sin(a)*rad2; if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py); }
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // inner diamond core
+        ctx.fillStyle = main; ctx.globalAlpha = 0.55 + 0.35*pulse;
+        ctx.beginPath(); ctx.moveTo(sx, sy - rad2*0.74); ctx.lineTo(sx + rad2*0.56, sy); ctx.lineTo(sx, sy + rad2*0.74); ctx.lineTo(sx - rad2*0.56, sy); ctx.closePath(); ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.moveTo(sx, sy - rad2*0.74); ctx.lineTo(sx + rad2*0.56, sy); ctx.lineTo(sx, sy + rad2*0.74); ctx.lineTo(sx - rad2*0.56, sy); ctx.closePath(); ctx.stroke();
+        ctx.strokeStyle = hexA('#ffd45a', 0.35 + 0.25*pulse); ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(sx, sy, rad2*1.24, now*0.0006, now*0.0006 + 4.8); ctx.stroke();
+        drawBar(ctx, sx, sy - rad2*1.85, Math.max(90, 118 * Math.max(0.65, cam.zoom)), 9, tw.hp / Math.max(tw.max_hp, 1), tw.team === 0 ? '#39c873' : '#e25147', 'rgba(8,10,14,0.88)', 'rgba(0,0,0,0.8)', tw.team === 0 ? '#a5ffd0' : '#ffb1a8');
+        drawText(ctx, 'ANCIENT', sx, sy - rad2*1.85 - 10, 10, tw.team === 0 ? '#b6ffd4' : '#ffb4ab', 'center', 800);
+      } else {
+        // glow base
+        const g = ctx.createRadialGradient(sx, sy, 4, sx, sy, rad*1.9);
+        g.addColorStop(0, tw.team === 0 ? 'rgba(79,209,136,0.18)' : 'rgba(229,96,85,0.18)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, rad*1.9, 0, 6.283); ctx.fill();
+        ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.ellipse(sx, sy + rad*0.65, rad*1.05, rad*0.45, 0, 0, 6.283); ctx.fill();
+        // base
+        ctx.fillStyle = dark; ctx.strokeStyle = main; ctx.lineWidth = Math.max(2, 3 * (tier / 2.2));
+        ctx.beginPath();
+        for(let i=0;i<6;i++){ const a = Math.PI/6 + i*Math.PI/3; const px = sx + Math.cos(a)*rad, py = sy + Math.sin(a)*rad; if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py); }
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        // pillar
+        ctx.fillStyle = main; ctx.globalAlpha = 0.9;
+        roundRect(ctx, sx - rad*0.28, sy - rad*0.95, rad*0.56, rad*1.25, rad*0.16); ctx.fill();
+        ctx.globalAlpha = 1;
+        // crystal
+        const pulse = 0.65 + 0.35*Math.sin(now*0.004 + tw.idx);
+        ctx.fillStyle = main; ctx.globalAlpha = pulse;
+        ctx.beginPath(); ctx.moveTo(sx, sy - rad*1.45); ctx.lineTo(sx + rad*0.28, sy - rad*0.95); ctx.lineTo(sx, sy - rad*0.62); ctx.lineTo(sx - rad*0.28, sy - rad*0.95); ctx.closePath(); ctx.fill();
+        ctx.globalAlpha = 1;
+        if(tier >= 3){
+          ctx.strokeStyle = hexA('#ffd45a', 0.28); ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(sx, sy, rad*1.18, 0, 6.283); ctx.stroke();
+        }
+        drawHpBar(ctx, sx, sy - rad*1.85, Math.max(50, (52 + tier * 7) * Math.max(0.65, cam.zoom)), tw.hp, tw.max_hp, tw.team, false);
+        drawText(ctx, 'T' + tier, sx, sy + rad*0.05, Math.min(14, 8 + tier * 1.4), 'rgba(255,255,255,0.78)', 'center', 700);
+      }
       // attack target beam
       if(tw.target_kind > 0){
         let tgt = null;
@@ -896,8 +1232,6 @@
           ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(sx, sy - rad*0.9); ctx.lineTo(gx, gy); ctx.stroke();
         }
       }
-      drawHpBar(ctx, sx, sy - rad*1.85, Math.max(54, 74*Math.max(0.65, cam.zoom) + 10), tw.hp, tw.max_hp, tw.team, false);
-      drawText(ctx, 'T' + (tw.tier || 1), sx, sy + rad*0.05, 12, 'rgba(255,255,255,0.75)', 'center', 700);
     }
 
     // ---- projectiles ----
@@ -925,7 +1259,7 @@
       ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, 12, 0, 6.283); ctx.fill();
     }
 
-    // ---- heroes ----
+    // ---- heroes (10 in 5v5, 2 in 1v1) ----
     for(const h of state.heroes){
       if(!h.alive) continue;
       if(fogOn && h.team === 1 && !(h.vis_mask & 1)) continue;
@@ -934,14 +1268,16 @@
       const y = p ? lerp(p.y, h.y, t) : h.y;
       const [sx, sy] = w2s(x, y);
       if(sx < -120 || sy < -120 || sx > W+120 || sy > H+120) continue;
-      const rad = 30 * Math.max(0.65, cam.zoom);
+      const rad = (is5v5() ? 26 : 30) * Math.max(0.65, cam.zoom);
       const main = h.team === 0 ? '#57d98a' : '#e2574c';
       const bodyCol = h.team === 0 ? '#16241f' : '#2a1414';
-      const isMe = h.slot === mySlot;
+      const isMe = !isSpectator() && h.slot === mySlot;
+      const hcol = heroColorOf(h);
+      const label = heroLabelOf(h);
       // selection ring
       if(isMe){
-        ctx.strokeStyle = 'rgba(125,240,168,0.55)'; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(sx, sy + rad*0.55, rad*1.15, 0.15, Math.PI-0.15); ctx.stroke();
+        ctx.strokeStyle = 'rgba(125,240,168,0.62)'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(sx, sy + rad*0.35, rad*1.28, 0.15, Math.PI-0.15); ctx.stroke();
       }
       // attack range faint for me
       if(isMe){
@@ -950,58 +1286,116 @@
         ctx.setLineDash([]);
       }
       // shadow
-      ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.ellipse(sx, sy + rad*0.8, rad*1.0, rad*0.42, 0, 0, 6.283); ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.ellipse(sx, sy + rad*0.82, rad*1.0, rad*0.42, 0, 0, 6.283); ctx.fill();
       // team glow
       const glow = ctx.createRadialGradient(sx, sy, rad*0.3, sx, sy, rad*2.0);
       glow.addColorStop(0, h.team === 0 ? 'rgba(87,217,138,0.20)' : 'rgba(226,87,76,0.20)'); glow.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(sx, sy, rad*2.0, 0, 6.283); ctx.fill();
-      // body (shadow fiend hooded silhouette)
-      ctx.fillStyle = bodyCol; ctx.strokeStyle = main; ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - rad*1.15);
-      ctx.quadraticCurveTo(sx + rad*1.05, sy - rad*0.15, sx + rad*0.8, sy + rad*0.85);
-      ctx.quadraticCurveTo(sx, sy + rad*1.15, sx - rad*0.8, sy + rad*0.85);
-      ctx.quadraticCurveTo(sx - rad*1.05, sy - rad*0.15, sx, sy - rad*1.15);
-      ctx.closePath(); ctx.fill(); ctx.stroke();
-      // glowing eyes
-      const fx = Math.cos(h.yaw || 0), fy = Math.sin(h.yaw || 0);
-      ctx.fillStyle = h.team === 0 ? '#b6ffd4' : '#ffb4ab';
-      ctx.beginPath(); ctx.arc(sx + fx*rad*0.32 - fy*rad*0.18, sy + fy*rad*0.32 + fx*rad*0.18, rad*0.085, 0, 6.283); ctx.fill();
-      ctx.beginPath(); ctx.arc(sx + fx*rad*0.32 + fy*rad*0.18, sy + fy*rad*0.32 - fx*rad*0.18, rad*0.085, 0, 6.283); ctx.fill();
+
+      // Aegis of the Immortal gold halo
+      if(h.has_aegis){
+        const pulse = 0.72 + 0.28 * Math.sin(now * 0.006 + h.slot);
+        const ag = ctx.createRadialGradient(sx, sy, rad*0.6, sx, sy, rad*2.15);
+        ag.addColorStop(0, 'rgba(255,214,100,0)');
+        ag.addColorStop(0.62, `rgba(255,214,100,${0.16 * pulse})`);
+        ag.addColorStop(0.82, `rgba(255,226,140,${0.48 * pulse})`);
+        ag.addColorStop(1, 'rgba(255,214,100,0)');
+        ctx.fillStyle = ag; ctx.beginPath(); ctx.arc(sx, sy, rad*2.15, 0, 6.283); ctx.fill();
+        ctx.strokeStyle = `rgba(255,220,120,${0.85 * pulse})`; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(sx, sy, rad*1.72, 0, 6.283); ctx.stroke();
+        ctx.strokeStyle = `rgba(255,246,200,${0.55 * pulse})`; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.arc(sx, sy, rad*1.94, 0, 6.283); ctx.stroke();
+      }
+      // Black King Bar golden shield
+      if(h.bkb_timer > 0.01){
+        const pulse = 0.75 + 0.25 * Math.sin(now * 0.012 + h.slot);
+        ctx.fillStyle = `rgba(255,205,90,${0.14 * pulse})`;
+        ctx.beginPath(); ctx.arc(sx, sy, rad*1.52, 0, 6.283); ctx.fill();
+        ctx.strokeStyle = `rgba(255,219,128,${0.9 * pulse})`; ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        for(let i=0;i<6;i++){ const a = i*Math.PI/3 + now*0.0015; const px = sx + Math.cos(a)*rad*1.52, py = sy + Math.sin(a)*rad*1.52; if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py); }
+        ctx.closePath(); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,240,190,0.16)'; ctx.fill();
+      }
+
+      // team-colored ring + hero-colored portrait token
+      ctx.fillStyle = bodyCol; ctx.strokeStyle = main; ctx.lineWidth = 3.2;
+      ctx.beginPath(); ctx.arc(sx, sy, rad*1.04, 0, 6.283); ctx.fill(); ctx.stroke();
+      const pg = ctx.createLinearGradient(sx - rad, sy - rad, sx + rad, sy + rad);
+      pg.addColorStop(0, hexA(hcol, 0.78));
+      pg.addColorStop(1, 'rgba(14,20,28,0.92)');
+      ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(sx, sy, rad*0.82, 0, 6.283); ctx.fill();
+      ctx.strokeStyle = hexA(hcol, 0.95); ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(sx, sy, rad*0.82, 0, 6.283); ctx.stroke();
+      // portrait short label
+      const fsize = Math.max(8, Math.min(14, rad * 0.55));
+      drawText(ctx, label, sx, sy + 0.5, fsize, '#ffffff', 'center', 800);
+
       // facing nub
-      ctx.strokeStyle = main; ctx.lineWidth = 2.5; ctx.beginPath();
-      ctx.moveTo(sx + fx*rad*0.75, sy + fy*rad*0.75); ctx.lineTo(sx + fx*rad*1.15, sy + fy*rad*1.15); ctx.stroke();
+      const fx = Math.cos(h.yaw || 0), fy = Math.sin(h.yaw || 0);
+      ctx.strokeStyle = hcol; ctx.lineWidth = 2.5; ctx.beginPath();
+      ctx.moveTo(sx + fx*rad*0.98, sy + fy*rad*0.98); ctx.lineTo(sx + fx*rad*1.34, sy + fy*rad*1.34); ctx.stroke();
+
+      // status indicators: stun / silence / slow
+      if(h.stun_timer > 0.01){
+        ctx.strokeStyle = `rgba(255,224,102,${0.75 + 0.25*Math.sin(now*0.02)})`; ctx.lineWidth = 3;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.arc(sx, sy, rad*1.42, now*0.006, now*0.006 + 6.283); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if(h.silence_timer > 0.01){
+        ctx.strokeStyle = 'rgba(196,142,255,0.9)'; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.arc(sx, sy, rad*1.30, -Math.PI*0.85, -Math.PI*0.15); ctx.stroke();
+      }
+      if(h.slow_timer > 0.01){
+        ctx.strokeStyle = 'rgba(110,200,255,0.55)'; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.arc(sx, sy, rad*1.18, Math.PI*0.15, Math.PI*0.85); ctx.stroke();
+      }
+      const status = [];
+      if(h.stun_timer > 0.01) status.push('STUN');
+      if(h.silence_timer > 0.01) status.push('SILENCED');
+      if(h.bkb_timer > 0.01) status.push('BKB');
+      if(h.has_aegis) status.push('AEGIS');
+      if(status.length){
+        const stCol = h.stun_timer > 0.01 ? '#ffe066' : (h.silence_timer > 0.01 ? '#d4a8ff' : (h.bkb_timer > 0.01 ? '#ffd45a' : '#ffe9a8'));
+        drawText(ctx, status.join(' · '), sx, sy - rad*2.72, 8.5, stCol, 'center', 800);
+      }
+
       // cast windup progress ring
       if(h.cast_windup > 0.01 && h.cast_ability >= 1){
         const col = ['#ff8c42','#ffb347','#ff5d5d','#b07cff'][h.cast_ability-1];
-        const total = h.cast_ability === 4 ? 1.67 : 0.55;
+        const total = h.cast_ability === 4 ? 1.67 : (h.hero_id === 11 || !h.hero_id ? 0.55 : 0.45);
         const frac = Math.max(0, Math.min(1, 1 - h.cast_windup / total));
-        ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(sx, sy, rad*1.5, -Math.PI/2, -Math.PI/2 + frac*6.283); ctx.stroke();
+        ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(sx, sy, rad*1.55, -Math.PI/2, -Math.PI/2 + frac*6.283); ctx.stroke();
       }
       // attack windup arc
       if(h.attack_windup > 0.01){
-        ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(sx, sy, rad*1.35, 0, 6.283); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(sx, sy, rad*1.36, 0, 6.283); ctx.stroke();
       }
       // raze stacks debuff pips
       if(h.raze_stacks > 0){
         for(let i=0;i<Math.min(h.raze_stacks, 3);i++){
           ctx.fillStyle = '#ff7b4a';
-          ctx.beginPath(); ctx.arc(sx - 10 + i*10, sy - rad*1.65, 4, 0, 6.283); ctx.fill();
+          ctx.beginPath(); ctx.arc(sx - 10 + i*10, sy - rad*1.95, 4, 0, 6.283); ctx.fill();
           ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineWidth = 1; ctx.stroke();
         }
       }
       // hp / mp bars
-      const bw = Math.max(70, 92 * Math.max(0.7, cam.zoom));
+      const bw = Math.max(66, (is5v5() ? 78 : 92) * Math.max(0.7, cam.zoom));
       drawHpBar(ctx, sx, sy - rad*2.05, bw, h.hp, h.max_hp, h.team, true);
       drawBar(ctx, sx, sy - rad*2.05 + 10, bw, 4, h.mp / Math.max(h.max_mp, 1), '#3d7fe0', 'rgba(8,10,14,0.85)', 'rgba(0,0,0,0.7)', '#7db7ff');
       // status timers (salve/bottle glow)
       if(h.salve_timer > 0.01 || h.bottle_timer > 0.01){
         ctx.strokeStyle = 'rgba(110,231,168,0.8)'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(sx, sy, rad*1.25, 0, 6.283); ctx.stroke();
+        ctx.beginPath(); ctx.arc(sx, sy, rad*1.22, 0, 6.283); ctx.stroke();
       }
       // name plate
-      drawText(ctx, isMe ? 'Radiant SF' : 'Dire SF', sx, sy + rad*1.55, 11, isMe ? '#a9f5c6' : '#ffb1a8', 'center', 700);
-      drawText(ctx, 'Lv ' + h.level, sx, sy + rad*1.55 + 13, 9.5, 'rgba(220,230,240,0.78)', 'center', 600);
+      if(is5v5()){
+        drawText(ctx, label + ' · Lv' + h.level, sx, sy + rad*1.72, 10, isMe ? '#a9f5c6' : (h.team === 0 ? '#b9f5d0' : '#ffb1a8'), 'center', 700);
+      } else {
+        drawText(ctx, isMe ? 'Radiant SF' : 'Dire SF', sx, sy + rad*1.55, 11, isMe ? '#a9f5c6' : '#ffb1a8', 'center', 700);
+        drawText(ctx, 'Lv ' + h.level, sx, sy + rad*1.55 + 13, 9.5, 'rgba(220,230,240,0.78)', 'center', 600);
+      }
     }
 
     // ---- fog of war overlay ----
@@ -1021,6 +1415,7 @@
       for(const h of state.heroes) if(h.alive && h.team === 0) punch(h.x, h.y, 1550, 1);
       for(const tw of state.towers) if(tw.alive && tw.team === 0) punch(tw.x, tw.y, 1350, 0.95);
       for(const c of state.creeps) if(c.alive && c.team === 0) punch(c.x, c.y, 1150, 0.9);
+      for(const w of (state.wards || [])) if(w.team === 0) punch(w.x, w.y, w.ward_type === 0 ? 1600 : 1000, 0.9);
       fctx.globalCompositeOperation = 'source-over';
       ctx.drawImage(fogCanvas, 0, 0, W, H);
     }
@@ -1075,19 +1470,48 @@
     if(terrainReady && terrain) ctx.drawImage(terrain, X, Y, S, S);
     ctx.fillStyle = 'rgba(4,8,12,0.24)'; ctx.fillRect(X, Y, S, S);
     const toMini = (wx, wy) => [X + ((wx + HALF) / WORLD) * S, Y + ((wy + HALF) / WORLD) * S];
-    // towers
+    // wards
+    for(const w of (state.wards || [])){
+      const [px, py] = toMini(w.x, w.y);
+      ctx.fillStyle = w.ward_type === 0 ? '#ffd45a' : '#66c8ff';
+      ctx.beginPath(); ctx.arc(px, py, 2.1, 0, 6.283); ctx.fill();
+      ctx.strokeStyle = w.ward_type === 0 ? 'rgba(255,212,90,0.45)' : 'rgba(102,200,255,0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(px, py, w.ward_type === 0 ? 6 : 4, 0, 6.283); ctx.stroke();
+    }
+    // towers / Ancients
     for(const tw of state.towers){
       if(!tw.alive) continue;
       const [px, py] = toMini(tw.x, tw.y);
+      const isAnc = tw.tier === 5;
       ctx.fillStyle = tw.team === 0 ? '#57d98a' : '#e2574c';
-      ctx.fillRect(px - 2.5, py - 2.5, 5, 5);
+      const sz = isAnc ? 4.5 : 2.2;
+      if(isAnc){
+        ctx.beginPath();
+        ctx.moveTo(px, py - sz); ctx.lineTo(px + sz, py); ctx.lineTo(px, py + sz); ctx.lineTo(px - sz, py);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,215,120,0.65)'; ctx.lineWidth = 1; ctx.stroke();
+      } else {
+        ctx.fillRect(px - sz, py - sz, sz * 2, sz * 2);
+      }
+    }
+    // Roshan
+    if(state.roshan && state.roshan.alive && state.roshan.max_hp > 0){
+      const [px, py] = toMini(state.roshan.x, state.roshan.y);
+      ctx.fillStyle = '#c084ff'; ctx.beginPath(); ctx.arc(px, py, 3.4, 0, 6.283); ctx.fill();
+      ctx.strokeStyle = 'rgba(192,132,255,0.65)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(px, py, 5.4, 0, 6.283); ctx.stroke();
     }
     // creeps
     for(const c of state.creeps){
       if(!c.alive) continue;
       const [px, py] = toMini(c.x, c.y);
-      ctx.fillStyle = c.team === 0 ? 'rgba(87,217,138,0.75)' : 'rgba(226,87,76,0.75)';
-      ctx.fillRect(px - 1, py - 1, 2, 2);
+      if(c.is_neutral){
+        ctx.fillStyle = 'rgba(199,154,88,0.8)';
+        ctx.fillRect(px - 1, py - 1, 2, 2);
+      } else {
+        ctx.fillStyle = c.team === 0 ? 'rgba(87,217,138,0.75)' : 'rgba(226,87,76,0.75)';
+        ctx.fillRect(px - 1, py - 1, 2, 2);
+      }
     }
     // runes
     for(const r of state.runes){
@@ -1103,8 +1527,8 @@
       ctx.beginPath(); ctx.arc(px, py, 4.2 + pulse, 0, 6.283);
       ctx.fillStyle = h.team === 0 ? 'rgba(87,217,138,0.28)' : 'rgba(226,87,76,0.28)'; ctx.fill();
       ctx.beginPath(); ctx.arc(px, py, 3.1, 0, 6.283);
-      ctx.fillStyle = h.team === 0 ? '#8af5b3' : '#ff8b80'; ctx.fill();
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = heroColorOf(h); ctx.fill();
+      ctx.strokeStyle = h.team === 0 ? '#8af5b3' : '#ff8b80'; ctx.lineWidth = 1.1; ctx.stroke();
     }
     // camera viewport rectangle
     const viewW = W / cam.zoom, viewH = H / cam.zoom;
@@ -1141,12 +1565,81 @@
     const card = $('targetCard');
     if(!hit){ card.style.display = 'none'; return; }
     card.style.display = 'block';
-    let name = 'Target', hp = 0, max = 1;
-    if(hit.kind === 'hero'){ const e = enemyHero(); if(e){ name = 'Dire Shadow Fiend'; hp = e.hp; max = e.max_hp; } }
-    else if(hit.kind === 'creep'){ const c = state.creeps.find(c => c.idx === hit.idx); if(c){ name = (c.ranged ? 'Ranged Creep' : 'Melee Creep'); hp = c.hp; max = c.max_hp; } }
-    else if(hit.kind === 'tower'){ const tw = state.towers.find(tw => tw.idx === hit.idx); if(tw){ name = 'Dire Tower T' + (tw.tier || 1); hp = tw.hp; max = tw.max_hp; } }
+    let name = hit.name || 'Target', hp = hit.hp || 0, max = hit.max_hp || 1;
+    if(hit.kind === 'hero'){
+      const e = state.heroes.find(h => h.slot === hit.slot);
+      if(e){ name = (e.team === 0 ? 'Radiant ' : 'Dire ') + heroLabelOf(e); hp = e.hp; max = e.max_hp; }
+    } else if(hit.kind === 'creep'){
+      const c = state.creeps.find(c => c.idx === hit.idx);
+      if(c){ name = c.is_neutral ? 'Neutral Creep' : (c.ranged ? 'Ranged Creep' : 'Melee Creep'); hp = c.hp; max = c.max_hp; }
+    } else if(hit.kind === 'tower'){
+      const tw = state.towers.find(tw => tw.idx === hit.idx);
+      if(tw){ name = tw.tier === 5 ? 'Dire Ancient' : ('Dire Tower T' + (tw.tier || 1)); hp = tw.hp; max = tw.max_hp; }
+    } else if(hit.kind === 'roshan'){
+      if(state.roshan){ name = 'Roshan'; hp = state.roshan.hp; max = state.roshan.max_hp; }
+    }
     $('tName').textContent = name + ' — right-click to attack';
     $('tBar').style.width = Math.max(0, Math.min(100, hp / Math.max(max,1) * 100)) + '%';
+  }
+
+  function updateScoreboard5v5(){
+    if(!is5v5()) return;
+    const rad = state.heroes.filter(h => h.team === 0).sort((a,b) => a.slot - b.slot);
+    const dire = state.heroes.filter(h => h.team === 1).sort((a,b) => a.slot - b.slot);
+    const key = rad.map(h => h.slot + ':' + h.hero_id).join(',') + '|' + dire.map(h => h.slot + ':' + h.hero_id).join(',');
+    if(key !== sbKey){
+      sbKey = key; sbRows = [];
+      const build = (container, list) => {
+        container.innerHTML = '';
+        for(const h of list){
+          const row = document.createElement('div'); row.className = 'sb-row';
+          const port = document.createElement('div'); port.className = 'sb-portrait'; port.textContent = heroLabelOf(h);
+          const info = document.createElement('div'); info.className = 'sb-info';
+          const nm = document.createElement('div'); nm.className = 'sb-name';
+          const n1 = document.createElement('span'); n1.textContent = heroLabelOf(h);
+          const n2 = document.createElement('span'); n2.textContent = 'Lv' + h.level;
+          nm.appendChild(n1); nm.appendChild(n2);
+          const bars = document.createElement('div'); bars.className = 'sb-bars';
+          const hb = document.createElement('div'); hb.className = 'sb-bar hp'; const hbi = document.createElement('i'); hb.appendChild(hbi);
+          const mb = document.createElement('div'); mb.className = 'sb-bar mp'; const mbi = document.createElement('i'); mb.appendChild(mbi);
+          bars.appendChild(hb); bars.appendChild(mb);
+          info.appendChild(nm); info.appendChild(bars);
+          const meta = document.createElement('div'); meta.className = 'sb-meta';
+          row.appendChild(port); row.appendChild(info); row.appendChild(meta);
+          container.appendChild(row);
+          sbRows.push({slot:h.slot, row, port, n1, n2, hbi, mbi, meta});
+        }
+      };
+      build($('sbRadRows'), rad);
+      build($('sbDireRows'), dire);
+    }
+    let rk = 0, dk = 0;
+    for(const h of state.heroes){ if(h.team === 0) rk += h.kills; else dk += h.kills; }
+    $('sbRadKills').textContent = rk;
+    $('sbDireKills').textContent = dk;
+    const bySlot = new Map(state.heroes.map(h => [h.slot, h]));
+    for(const ref of sbRows){
+      const h = bySlot.get(ref.slot);
+      if(!h) continue;
+      const label = heroLabelOf(h);
+      const col = heroColorOf(h);
+      ref.port.textContent = label;
+      ref.port.style.borderColor = h.team === 0 ? '#57d98a' : '#e2574c';
+      ref.port.style.background = `linear-gradient(160deg, ${hexA(col, 0.78)}, #0e141c)`;
+      ref.n1.textContent = label;
+      ref.n2.textContent = 'Lv' + h.level;
+      ref.hbi.style.width = Math.max(0, Math.min(100, h.hp / Math.max(h.max_hp, 1) * 100)) + '%';
+      ref.mbi.style.width = Math.max(0, Math.min(100, h.mp / Math.max(h.max_mp, 1) * 100)) + '%';
+      ref.row.classList.toggle('me', h.slot === mySlot && !isSpectator());
+      ref.row.classList.toggle('dead', !h.alive);
+      if(!h.alive){
+        ref.meta.textContent = Math.max(0, h.respawn_timer || 0).toFixed(0) + 's';
+        ref.meta.classList.add('dead');
+      } else {
+        ref.meta.textContent = h.kills + '/' + h.deaths;
+        ref.meta.classList.remove('dead');
+      }
+    }
   }
 
   function updateHud(now){
@@ -1158,6 +1651,8 @@
     $('mpFill').style.width = (me.mp / Math.max(me.max_mp, 1) * 100) + '%';
     $('mpTxt').textContent = `${Math.round(me.mp)} / ${Math.round(me.max_mp)}`;
     $('lvl').textContent = me.level;
+    $('portraitLbl').textContent = heroLabelOf(me);
+    $('heroNameTxt').textContent = is5v5() ? (heroLabelOf(me) + ' · ' + String(me.name || '').replace(/_/g, ' ')) : 'Shadow Fiend';
     $('soulsTxt').textContent = `${me.souls} souls`;
     $('soulsNum').textContent = me.souls;
     $('csTxt').textContent = me.cs;
@@ -1172,6 +1667,14 @@
     let rk = 0, dk = 0;
     for(const h of state.heroes){ if(h.team === 0) rk += h.kills; else dk += h.kills; }
     $('radKills').textContent = rk; $('direKills').textContent = dk;
+    updateScoreboard5v5();
+
+    // buyback HUD button state
+    const bb = $('btnBuyback');
+    const bbCost = 200 + (me.gold + (me.cs || 0) * 40) / 13;
+    const canBuyback = !me.alive && gt >= 420 && (me.buyback_cd || 0) <= 0.01 && me.gold >= bbCost;
+    bb.classList.toggle('on', canBuyback);
+    bb.textContent = (me.buyback_cd > 0.05) ? ('BUYBACK ' + Math.ceil(me.buyback_cd) + 's') : 'BUYBACK [B]';
 
     // ability cooldowns
     const cds = [me.cd_q, me.cd_w, me.cd_e, me.cd_r];
@@ -1193,12 +1696,17 @@
     if(!me.alive && state.winner < 0){
       rp.classList.add('show');
       $('respawnTime').textContent = Math.max(0, me.respawn_timer || 0).toFixed(1);
+      $('respawnSub').textContent = (is5v5() ? heroLabelOf(me) : 'SHADOW FIEND') + ' IS DEAD';
     } else rp.classList.remove('show');
     if(state.winner >= 0){
       ban.classList.add('show');
       ban.classList.toggle('win', state.winner === 0);
       ban.classList.toggle('lose', state.winner !== 0);
-      $('bannerTitle').textContent = state.winner === 0 ? 'VICTORY' : 'DEFEAT';
+      if(state.spectator){
+        $('bannerTitle').textContent = state.winner === 0 ? 'RADIANT VICTORY' : 'DIRE VICTORY';
+      } else {
+        $('bannerTitle').textContent = state.winner === 0 ? 'VICTORY' : 'DEFEAT';
+      }
       $('bannerSub').textContent = 'New match starting soon — or press RESET';
     } else {
       ban.classList.remove('show');
