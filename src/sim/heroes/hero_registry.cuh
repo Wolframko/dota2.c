@@ -3,8 +3,8 @@
 
 /*
  * Unified static dispatch table for clean-room DOTA_HD 1:1 Patch 7.42 hero hooks.
- * Dispatches 111 dedicated 1:1 Patch 7.42 heroes.
- * Returns 1 if handled, 0 for generic VM / D2_ABILITY_SPECS_742 fallback.
+ * Dispatches all 127/127 dedicated 1:1 Patch 7.42 heroes.
+ * Returns 1 if handled, 0 if unknown hero_id.
  */
 
 #include "hero_common.cuh"
@@ -116,9 +116,25 @@
 #include "hero_earth_spirit.cuh"
 #include "hero_abyssal_underlord.cuh"
 #include "hero_terrorblade.cuh"
+#include "hero_phoenix.cuh"
+#include "hero_oracle.cuh"
+#include "hero_winter_wyvern.cuh"
+#include "hero_arc_warden.cuh"
+#include "hero_monkey_king.cuh"
+#include "hero_dark_willow.cuh"
+#include "hero_pangolier.cuh"
+#include "hero_grimstroke.cuh"
+#include "hero_hoodwink.cuh"
 #include "hero_void_spirit.cuh"
+#include "hero_snapfire.cuh"
+#include "hero_mars.cuh"
+#include "hero_ringmaster.cuh"
 #include "hero_dawnbreaker.cuh"
+#include "hero_marci.cuh"
+#include "hero_primal_beast.cuh"
+#include "hero_muerta.cuh"
 #include "hero_kez.cuh"
+#include "hero_largo.cuh"
 
 DOTA_HD int d2_hero_registry_cast(D2EnvState *env, D2HeroExtState *ext,
                                   const D2MapData *map, int caster,
@@ -234,9 +250,25 @@ DOTA_HD int d2_hero_registry_cast(D2EnvState *env, D2HeroExtState *ext,
         case 107: return d2_hero_earth_spirit_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 108: return d2_hero_abyssal_underlord_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 109: return d2_hero_terrorblade_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 110: return d2_hero_phoenix_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 111: return d2_hero_oracle_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 112: return d2_hero_winter_wyvern_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 113: return d2_hero_arc_warden_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 114: return d2_hero_monkey_king_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 119: return d2_hero_dark_willow_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 120: return d2_hero_pangolier_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 121: return d2_hero_grimstroke_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 123: return d2_hero_hoodwink_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 126: return d2_hero_void_spirit_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 128: return d2_hero_snapfire_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 129: return d2_hero_mars_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 131: return d2_hero_ringmaster_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 135: return d2_hero_dawnbreaker_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 136: return d2_hero_marci_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 137: return d2_hero_primal_beast_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 138: return d2_hero_muerta_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         case 145: return d2_hero_kez_cast(env, ext, map, caster, slot, tx, ty, target_idx);
+        case 155: return d2_hero_largo_cast(env, ext, map, caster, slot, tx, ty, target_idx);
         default:  return 0;
     }
 }

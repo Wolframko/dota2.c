@@ -200,9 +200,9 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 float cp = (ord->cast_point >= 0.0f) ? ord->cast_point : 0.3f;
                 order_fire_t[oi] = t + cp;
             } else if (ord->kind == 1 && t_idx >= 0) {
-                /* Persistent auto-attack order */
+                /* Persistent auto-attack order (1-tick Source 2 server order latency) */
                 attack_target[u_idx] = t_idx;
-                next_atk_start[u_idx] = t;
+                next_atk_start[u_idx] = t + D2_DT;
                 order_fired[oi] = 1;
             } else {
                 order_fired[oi] = 1;
@@ -234,9 +234,10 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 float ap = h->attack_point / as_mult;
                 float dist = std::hypot(env.heroes[ti].x - h->x, env.heroes[ti].y - h->y);
                 float flight = (h->proj_speed > 50.0f) ? (dist / h->proj_speed) : 0.0f;
-                pending_atk_hit[i] = t + ap + flight;
+                float start_t = next_atk_start[i];
+                pending_atk_hit[i] = start_t + ap + flight;
                 pending_atk_target[i] = ti;
-                next_atk_start[i] = t + spa;
+                next_atk_start[i] = start_t + spa;
             }
         }
 
