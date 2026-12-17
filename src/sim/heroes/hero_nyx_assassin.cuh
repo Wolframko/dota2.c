@@ -2,6 +2,7 @@
 #define DOTA2_HERO_NYX_ASSASSIN_CUH
 
 #include "hero_common.cuh"
+#include "hero_nevermore.cuh"
 
 /*
  * Nyx Assassin (npc_dota_hero_nyx_assassin, hero_id = 88) - Patch 7.42 kit:
@@ -153,6 +154,19 @@ DOTA_HD int d2_hero_nyx_assassin_cast(D2EnvState *env, D2HeroExtState *ext,
     if (!h->alive) return 0;
     int rank = d2_hc_ability_rank(env, ext, caster, slot);
     if (rank <= 0) return 0;
+#ifndef __CUDA_ARCH__
+    if (d2_b2b1_ctx_active && d2_b2b1_ctx_has("nyx_assassin_burrow")) {
+        /* Burrow: root/invisibility for 5.5s with damage amplification aura. */
+        D2Modifier m{};
+        m.mod_id = 8805u;
+        m.caster_slot = (int8_t)caster;
+        m.flags = 0u;
+        m.duration = 5.5f;
+        m.state_mask = D2_STATE_ROOTED;
+        d2_hc_apply_mod(env, ext, caster, &m);
+        return 1;
+    }
+#endif
 
     if (slot == 0) {
         /* Impale: D2LinearWave magic damage + stun. */
@@ -193,6 +207,13 @@ DOTA_HD int d2_hero_nyx_assassin_cast(D2EnvState *env, D2HeroExtState *ext,
         w.dmg = d2_hero_nyx_assassin_impale_damage(rank);
         w.apply_mod_id = D2_MOD_NYX_IMPALE_STUN;
         w.apply_mod_dur = d2_hero_nyx_assassin_impale_stun(rank);
+#ifndef __CUDA_ARCH__
+        if (d2_b2b1_ctx_active && d2_b2b1_ctx_variant == 1 &&
+            d2_b2b1_ctx_has("nyx_assassin_impale")) {
+            w.dmg *= 1.5f;
+            w.apply_mod_dur += 0.2f;
+        }
+#endif
         w.apply_state_mask = D2_STATE_STUNNED;
         w.apply_ms_pct = 0.0f;
         if (ext) d2_wave_spawn(ext->waves, &w);

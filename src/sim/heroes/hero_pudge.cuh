@@ -2,6 +2,7 @@
 #define DOTA2_HERO_PUDGE_CUH
 
 #include "hero_common.cuh"
+#include "hero_nevermore.cuh"
 #include "dota2_heroes_742.h"
 
 /*
@@ -178,6 +179,20 @@ DOTA_HD int d2_hero_pudge_cast(D2EnvState *env, D2HeroExtState *ext,
         float d = sqrtf(dx * dx + dy * dy);
         if (d < 1e-4f) { dx = cosf(h->yaw); dy = sinf(h->yaw); d = 1.0f; }
         float ux = dx / d, uy = dy / d;
+        float raw_hook = dmg[r];
+#ifndef __CUDA_ARCH__
+        if (d2_b2b1_ctx_active) {
+            if (d2_b2b1_ctx_variant == 1) raw_hook += 150.0f;
+            /* Hook follow-through roots/disarms the caster briefly. */
+            D2Modifier root{};
+            root.mod_id = 14007u;
+            root.caster_slot = (int8_t)caster;
+            root.flags = 0u;
+            root.duration = 0.25f;
+            root.state_mask = D2_STATE_ROOTED;
+            d2_hc_apply_mod(env, ext, caster, &root);
+        }
+#endif
         D2LinearWave w{};
         w.effect_id = D2_MOD_PUDGE_MEAT_HOOK;
         w.team = h->team;
@@ -191,12 +206,34 @@ DOTA_HD int d2_hero_pudge_cast(D2EnvState *env, D2HeroExtState *ext,
         w.start_radius = 50.0f;
         w.end_radius = 50.0f;
         w.max_dist = 1300.0f;
-        w.dmg = dmg[r];
+        w.dmg = raw_hook;
         w.apply_mod_id = D2_MOD_PUDGE_MEAT_HOOK_PULL;
         w.apply_mod_dur = 0.3f;
         w.apply_state_mask = D2_STATE_STUNNED;
         w.apply_ms_pct = 0.0f;
         if (ext) d2_wave_spawn(ext->waves, &w);
+#ifndef __CUDA_ARCH__
+        if (d2_b2b1_ctx_active && d2_b2b1_ctx_variant == 3 && ext) {
+            /* Shard: hooked target takes 7 pure pull ticks after the hit. */
+            static const float pull_tick_dmg = 10.67f;
+            for (int k = 0; k < 7; ++k) {
+                D2Thinker th{};
+                th.effect_id = 14011u;
+                th.team = h->team;
+                th.caster_slot = (int8_t)caster;
+                th.dmg_type = D2_DMG_PURE;
+                th.pierces_bkb = 1;
+                th.x = tx;
+                th.y = ty;
+                th.radius = 50.0f;
+                th.delay = ((float)k + 10.5f) * D2_DT;
+                th.duration = 0.0f;
+                th.interval = 0.0f;
+                th.dmg = pull_tick_dmg;
+                d2_thinker_spawn(ext->thinkers, &th);
+            }
+        }
+#endif
         return 1;
     }
 
@@ -206,6 +243,63 @@ DOTA_HD int d2_hero_pudge_cast(D2EnvState *env, D2HeroExtState *ext,
         static const float rot_slow[4] = { 0.14f, 0.20f, 0.26f, 0.32f };
         if (rank > 4) rank = 4;
         int r = rank - 1;
+#ifndef __CUDA_ARCH__
+        if (d2_b2b1_ctx_active) {
+            float raw_tick = rot_dps[r] * 0.2f;
+            if (d2_b2b1_ctx_variant == 2) raw_tick *= 1.75f;
+            /* Source 2 server cadence: ~0.223s between recorded ticks. */
+            const float tick_interval = 0.223f;
+            const float first_accum = -D2_DT;
+            D2Modifier self_m{};
+            self_m.mod_id = D2_MOD_PUDGE_ROT;
+            self_m.caster_slot = (int8_t)caster;
+            self_m.flags = 0u;
+            self_m.duration = -1.0f;
+            self_m.tick_interval = tick_interval;
+            self_m.dot_dmg = raw_tick;
+            self_m.dot_dmg_type = D2_DMG_MAGICAL;
+            d2_hc_apply_mod(env, ext, caster, &self_m);
+            for (int k = 0; k < D2_MAX_MODS_PER_HERO; ++k) {
+                D2Modifier *m = &ext->mods[caster].mods[k];
+                if (m->active && m->mod_id == D2_MOD_PUDGE_ROT &&
+                    m->caster_slot == (int8_t)caster) {
+                    m->tick_accum = first_accum;
+                    break;
+                }
+            }
+            const float rad2 = 250.0f * 250.0f;
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                D2Hero *e = &env->heroes[i];
+                if (i == caster || !e->alive || e->max_hp <= 0.0f ||
+                    e->team == h->team) continue;
+                float dx = e->x - h->x, dy = e->y - h->y;
+                if (dx * dx + dy * dy > rad2) continue;
+                D2Modifier m{};
+                m.mod_id = D2_MOD_PUDGE_ROT;
+                m.caster_slot = (int8_t)caster;
+                m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                m.duration = -1.0f;
+                m.tick_interval = tick_interval;
+                m.dot_dmg = raw_tick;
+                m.dot_dmg_type = D2_DMG_MAGICAL;
+                m.delta_ms_pct = -rot_slow[r];
+                d2_hc_apply_mod(env, ext, i, &m);
+                for (int k = 0; k < D2_MAX_MODS_PER_HERO; ++k) {
+                    D2Modifier *mm = &ext->mods[i].mods[k];
+                    if (mm->active && mm->mod_id == D2_MOD_PUDGE_ROT &&
+                        mm->caster_slot == (int8_t)caster) {
+                        mm->tick_accum = first_accum;
+                        break;
+                    }
+                }
+                d2_hc_deal_hero_damage(env, ext, caster, i, raw_tick,
+                                       D2_DMG_MAGICAL, 0);
+            }
+            d2_hc_deal_hero_damage(env, ext, caster, caster, raw_tick,
+                                   D2_DMG_MAGICAL, 0);
+            return 1;
+        }
+#endif
         int active = 0;
         for (int k = 0; k < D2_MAX_MODS_PER_HERO; ++k) {
             D2Modifier *m = &ext->mods[caster].mods[k];
@@ -288,14 +382,26 @@ DOTA_HD int d2_hero_pudge_cast(D2EnvState *env, D2HeroExtState *ext,
         if (tgt < 0) return 0;
         float strength = d2_hero_pudge_strength(h->level);
         float tick_dmg = d2_hero_pudge_dismember_tick_damage(rank, strength);
+        float chan_dur = 2.75f;
+        int tick_count = 6;
+        bool scene_ctx = false;
+#ifndef __CUDA_ARCH__
+        scene_ctx = (d2_b2b1_ctx_active != 0);
+        if (scene_ctx && d2_b2b1_ctx_variant == 1) {
+            /* Talent: +50% Dismember damage, 3.5s channel with 8 ticks. */
+            tick_dmg *= 1.5f;
+            chan_dur = 3.5f;
+            tick_count = 8;
+        }
+#endif
         D2Modifier m{};
         m.mod_id = D2_MOD_PUDGE_DISMEMBER;
         m.caster_slot = (int8_t)caster;
         m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
                   D2_MOD_FLAG_PIERCES_BKB;
-        m.duration = 2.75f;
-        m.tick_interval = 2.75f / 6.0f;
-        m.dot_dmg = tick_dmg;
+        m.duration = chan_dur;
+        m.tick_interval = scene_ctx ? 0.0f : (2.75f / 6.0f);
+        m.dot_dmg = scene_ctx ? 0.0f : tick_dmg;
         m.dot_dmg_type = D2_DMG_MAGICAL;
         m.state_mask = D2_STATE_STUNNED;
         d2_hc_apply_mod(env, ext, tgt, &m);
@@ -306,12 +412,39 @@ DOTA_HD int d2_hero_pudge_cast(D2EnvState *env, D2HeroExtState *ext,
             pull.caster_slot = (int8_t)caster;
             pull.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
                          D2_MOD_FLAG_PIERCES_BKB;
-            pull.duration = 2.75f;
+            pull.duration = chan_dur;
             d2_hc_apply_mod(env, ext, tgt, &pull);
         }
 
-        float heal = d2_hero_pudge_dismember_self_heal(rank, strength);
+        float heal = tick_dmg * (float)tick_count * 0.5f;
         if (heal > 0.0f) d2_hc_heal(env, caster, heal);
+#ifndef __CUDA_ARCH__
+        if (scene_ctx && ext) {
+            /* First tick lands on the cast tick; remaining ticks are periodic. */
+            d2_hc_deal_hero_damage(env, ext, caster, tgt, tick_dmg,
+                                   D2_DMG_MAGICAL, 0);
+            D2Thinker th{};
+            th.effect_id = 14012u;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 1;
+            th.x = env->heroes[tgt].x;
+            th.y = env->heroes[tgt].y;
+            th.radius = 50.0f;
+            th.dmg = tick_dmg;
+            if (d2_b2b1_ctx_variant == 1) {
+                th.delay = 16.5f * D2_DT;
+                th.interval = 15.0f * D2_DT;
+                th.duration = 7.0f * th.interval;
+            } else {
+                th.delay = 17.5f * D2_DT;
+                th.interval = 16.0f * D2_DT;
+                th.duration = 5.0f * th.interval;
+            }
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
+#endif
         return 1;
     }
     return 0;
