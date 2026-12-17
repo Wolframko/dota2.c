@@ -15,14 +15,33 @@
  * so all 127 heroes compile cleanly on both CPU (g++ -std=c++17 -Werror) and CUDA (nvcc).
  */
 
-/* Per-match extended Wave 0 runtime banks (modifiers, thinkers, linear waves, PRD streaks) */
-typedef struct {
-    D2HeroModBank mods[D2_MAX_HEROES];
-    D2Thinker     thinkers[D2_MAX_THINKERS];
-    D2LinearWave  waves[D2_MAX_LINEAR_WAVES];
-    uint16_t      prd_streak[D2_MAX_HEROES][4]; /* per-hero per-slot PRD streak */
-    uint8_t       ability_lvl[D2_MAX_HEROES][4]; /* explicit Q/W/E/R learned ranks */
-} D2HeroExtState;
+/* D2HeroExtState (modifier/thinker/wave/PRD/ability banks) is defined in
+ * include/dota2_ext.h and embedded directly inside D2EnvState. */
+
+/* Secret-shop gated Patch 7.42 completed items (high-tier secret-shop components). */
+DOTA_HD int d2_item_requires_secret_shop(int item_id) {
+    switch (item_id) {
+        case 47: /* Radiance */
+        case 49: /* Daedalus */
+        case 50: /* Monkey King Bar */
+        case 51: /* Butterfly */
+        case 52: /* Eye of Skadi */
+        case 53: /* Satanic */
+        case 54: /* Heart of Tarrasque */
+        case 55: /* Assault Cuirass */
+        case 56: /* Shiva's Guard */
+        case 57: /* Scythe of Vyse */
+        case 59: /* Bloodthorn */
+        case 61: /* Abyssal Blade */
+        case 62: /* Refresher Orb */
+        case 64: /* Ethereal Blade */
+        case 65: /* Octarine Core */
+        case 66: /* Bloodstone */
+            return 1;
+        default:
+            return 0;
+    }
+}
 
 /* Exact Dota 2 Patch 7.42 armor multiplier: 1 - (0.06 * a) / (1 + 0.06 * |a|) */
 DOTA_HD float d2_hc_armor_mult(float armor) {
@@ -57,6 +76,7 @@ DOTA_HD float d2_hc_deal_hero_damage(D2EnvState *env, D2HeroExtState *ext,
     if (target < 0 || target >= D2_MAX_HEROES) return 0.0f;
     D2Hero *th = &env->heroes[target];
     if (!th->alive || th->max_hp <= 0.0f) return 0.0f;
+    if (th->aegis_reincarnate_timer > 0.0f) return 0.0f;
     D2ModAggStats agg = ext ? d2_mod_aggregate(&ext->mods[target]) : D2ModAggStats{};
     if (agg.state_mask & D2_STATE_INVULN) return 0.0f;
     int bkb = (th->bkb_timer > 0.0f) || ((agg.state_mask & D2_STATE_BKB) != 0);
@@ -67,6 +87,23 @@ DOTA_HD float d2_hc_deal_hero_damage(D2EnvState *env, D2HeroExtState *ext,
     float prev_hp = th->hp;
     th->hp -= dealt;
     if (th->hp <= 0.0f) {
+        if (th->has_aegis) {
+            th->has_aegis = 0u;
+            th->hp = th->max_hp;
+            th->mp = th->max_mp;
+            th->alive = 1u;
+            th->respawn_timer = 0.0f;
+            th->aegis_reincarnate_timer = 5.0f;
+            th->moving = 0u;
+            th->attack_windup = 0.0f;
+            th->cast_windup = 0.0f;
+            th->cast_ability = 0;
+            th->attack_target_kind = 0;
+            th->attack_target_idx = -1;
+            env->roshan.aegis_carrier = -1;
+            env->roshan.aegis_timer = 0.0f;
+            return prev_hp - th->hp;
+        }
         th->hp = 0.0f;
         th->alive = 0;
         th->deaths += 1;
