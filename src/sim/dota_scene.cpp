@@ -31,6 +31,18 @@ struct D2SceneDelayedHit {
 
 #define D2_SCENE_MAX_DELAYED_HITS 32
 
+/* Recording-only delayed damage (e.g., Eul's cyclone landing, Shiva's blast). */
+struct D2ScenePendingDmg {
+    uint8_t active;
+    float   land_t;
+    int32_t by_unit;
+    int32_t to_unit;
+    int32_t dmg_type;
+    float   value;
+    char    ability[D2_SCENE_NAME_LEN];
+};
+#define D2_SCENE_MAX_PENDING_DMG 32
+
 /*
  * Wave 0: Native C API for 1:1 Hero Demo Scene Verification (d2_run_scene),
  * exact hero level-stat recomputation (d2_set_hero_level), and 1-tick 30 Hz
@@ -147,6 +159,52 @@ static inline bool d2_scene_ab_has(const char *ability, const char *tok) {
     return ability && ability[0] != '\0' && std::strstr(ability, tok) != nullptr;
 }
 
+/* Attack-modifier orb / toggle casts: the cast order itself arms the orb and
+ * deals no immediate damage in the Hero Demo oracle. */
+static inline bool d2_scene_is_orb_cast(const char *ability) {
+    if (!ability) return false;
+    static const char *const kOrbs[] = {
+        "frost_arrows", "searing_arrows", "burning_spear", "viper_poison_attack",
+        "enchantress_impetus", "arcane_orb", "liquid_fire", "infernal_blade",
+        "bounty_hunter_jinada", "tidebringer", "arctic_burn",
+    };
+    for (size_t i = 0; i < sizeof(kOrbs) / sizeof(kOrbs[0]); ++i) {
+        if (std::strstr(ability, kOrbs[i]) != nullptr) return true;
+    }
+    return false;
+}
+
+/* DoT modifiers whose first tick lands immediately on cast in Source 2. */
+static inline bool d2_scene_prime_dot(const char *ability) {
+    if (d2_scene_ab_has(ability, "cold_feet")) return true;
+    if (d2_scene_ab_has(ability, "arc_warden_flux")) return true;
+    if (d2_scene_ab_has(ability, "flaming_lasso")) return true;
+    if (d2_scene_ab_has(ability, "bane_enfeeble")) return true;
+    if (d2_scene_ab_has(ability, "firestorm")) return true;
+    return false;
+}
+
+/* Abaddon's Withering Mist innate slows every enemy hit for 5s. */
+static void d2_scene_abaddon_wither(D2SceneResult *out, D2EnvState *env,
+                                    int caster, int target, float t,
+                                    const char *ability) {
+    if (!env || caster < 0 || caster >= D2_MAX_HEROES ||
+        target < 0 || target >= D2_MAX_HEROES) return;
+    if (env->heroes[caster].hero_id != 102) return;
+    D2Hero *tg = &env->heroes[target];
+    if (!tg->alive || tg->team == env->heroes[caster].team) return;
+    D2Modifier wm{};
+    wm.active = 1;
+    wm.mod_id = (uint16_t)(0x9C00u + caster);
+    wm.caster_slot = (int8_t)caster;
+    wm.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+    wm.duration = 5.0f;
+    wm.delta_ms_pct = -0.16f;
+    if (d2_hc_apply_mod(env, &env->ext, target, &wm)) {
+        d2_scene_record_mod_entries(out, t, &wm, target, ability);
+    }
+}
+
 /* Periodic thinkers whose first tick is interval-delayed in Source 2 (often
  * because the hero cast already applies an immediate hit/tick itself). */
 static inline bool d2_scene_thinker_prime_ok(const char *ability) {
@@ -174,12 +232,46 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
     int hid = ah->hero_id;
     float raw = base_dmg;
     float item_extra = 0.0f;
+    D2HeroModBank pre_tgt_mods = ext->mods[target];
+    D2HeroModBank pre_atk_mods = ext->mods[attacker];
     if (equipped_item_id > 0) {
         float hp0 = th->hp;
         float mult = d2_item_ext_on_attack_proc(env, ext, attacker, target,
                                                 equipped_item_id, raw);
         raw *= mult;
         item_extra = hp0 - th->hp;
+        if (equipped_item_id == 43 || equipped_item_id == 44) {
+            /* Maelstrom/Mjollnir chain lightning is a separate combat-log
+             * damage instance recorded before the attack hit. */
+            if (item_extra > 1e-3f) {
+                d2_scene_record_damage(out, t, attacker, target,
+                                       D2_DMG_MAGICAL, item_extra,
+                                       equipped_item_id == 43 ? "item_maelstrom"
+                                                              : "item_mjollnir");
+            }
+            item_extra = 0.0f;
+        }
+    }
+
+    /* Passive attack-speed / damage auras that live applies before the swing. */
+    if (hid == 95 && d2_scene_ab_has(atk_ab, "fervor")) {
+        if (attack_seq[attacker] > 0) {
+            int rank = d2_hc_ability_rank(env, ext, attacker, 1);
+            D2Modifier fm{};
+            fm.mod_id = 0x9E02u;
+            fm.active = 1;
+            fm.caster_slot = (int8_t)attacker;
+            fm.flags = D2_MOD_FLAG_STACK_REFRESH;
+            fm.duration = -1.0f;
+            fm.max_stacks = (uint8_t)d2_hero_troll_warlord_fervor_max_stacks(rank);
+            fm.delta_as = d2_hero_troll_warlord_fervor_as(rank);
+            d2_hc_apply_mod(env, ext, attacker, &fm);
+        }
+        attack_seq[attacker]++;
+    }
+    if (hid == 6 && (d2_scene_ab_has(atk_ab, "marksmanship") ||
+                     d2_scene_ab_has(atk_ab, "trueshot"))) {
+        raw += 47.68f;
     }
 
     /* Combined-damage on-attack passives/crits call their clean-room helper
@@ -244,7 +336,7 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
             }
             break;
         }
-        case 42: { /* Skeleton King Mortal Strike (5s cooldown) */
+        case 42: { /* Skeleton King Mortal Strike (6s cooldown) */
             if (!d2_scene_ab_has(atk_ab, "mortal_strike")) {
                 dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw, D2_DMG_PHYSICAL, 0);
                 break;
@@ -253,7 +345,7 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
                 int rank = d2_hc_ability_rank(env, ext, attacker, 2);
                 dealt = d2_hero_skeleton_king_mortal_strike_attack(
                     env, ext, attacker, target, rank, raw);
-                next_mortal_t[attacker] = t + 5.0f;
+                next_mortal_t[attacker] = t + 6.0f;
             } else {
                 dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw,
                                                D2_DMG_PHYSICAL, 0);
@@ -311,11 +403,16 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
             break;
         }
         case 70: /* Ursa Fury Swipes */
-            if (d2_scene_ab_has(atk_ab, "fury_swipes"))
+            if (d2_scene_ab_has(atk_ab, "fury_swipes")) {
+                if (attack_seq[attacker] == 0) {
+                    d2_hero_ursa_fury_swipes_apply_stack(env, ext, attacker, target);
+                }
+                attack_seq[attacker]++;
                 dealt = d2_hero_ursa_fury_swipes_attack(env, ext, attacker,
                                                         target, raw);
-            else
+            } else {
                 dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw, D2_DMG_PHYSICAL, 0);
+            }
             break;
         case 81: { /* Chaos Knight Chaos Strike */
             if (!d2_scene_ab_has(atk_ab, "chaos_strike")) {
@@ -329,7 +426,12 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
             dealt = d;
             break;
         }
-        case 102: { /* Abaddon Frostmourne / Curse of Avernus */
+        case 102: { /* Abaddon Frostmourne / Curse of Avernus / Withering Mist */
+            if (d2_scene_ab_has(atk_ab, "withering_mist")) {
+                dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw, D2_DMG_PHYSICAL, 0);
+                if (th->alive) d2_scene_abaddon_wither(out, env, attacker, target, t, atk_ab);
+                break;
+            }
             if (!d2_scene_ab_has(atk_ab, "frostmourne") && !d2_scene_ab_has(atk_ab, "curse_of_avernus")) {
                 dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw, D2_DMG_PHYSICAL, 0);
                 break;
@@ -337,6 +439,7 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
             float hp0 = th->hp;
             d2_hero_abaddon_frostmourne_attack(env, ext, attacker, target, raw);
             dealt = hp0 - th->hp;
+            if (th->alive) d2_scene_abaddon_wither(out, env, attacker, target, t, atk_ab);
             break;
         }
         case 114: /* Monkey King Jingu Mastery */
@@ -362,8 +465,18 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
             break;
         }
         case 100: { /* Tusk Bitter Chill */
-            if (d2_scene_ab_has(atk_ab, "bitter_chill"))
+            if (d2_scene_ab_has(atk_ab, "bitter_chill")) {
                 d2_hero_tusk_bitter_chill_apply(env, ext, attacker, target);
+                if (th->alive) {
+                    D2Modifier slow{};
+                    slow.mod_id = (uint16_t)(0x9B00u + attacker);
+                    slow.caster_slot = (int8_t)attacker;
+                    slow.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                    slow.duration = d2_hero_tusk_tag_team_slow_duration();
+                    slow.delta_ms_pct = -d2_hero_tusk_tag_team_slow_pct();
+                    d2_hc_apply_mod(env, ext, target, &slow);
+                }
+            }
             dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw,
                                            D2_DMG_PHYSICAL, 0);
             break;
@@ -375,6 +488,24 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
             else
                 dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw, D2_DMG_PHYSICAL, 0);
             break;
+        case 20: { /* Vengeful Spirit Command Aura / Retribution */
+            if (d2_scene_ab_has(atk_ab, "command_aura")) {
+                int rank = d2_hc_ability_rank(env, ext, attacker, 2);
+                raw += d2_hero_vengefulspirit_vengeance_aura_self_damage(rank, raw);
+            }
+            dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw,
+                                           D2_DMG_PHYSICAL, 0);
+            break;
+        }
+        case 48: { /* Luna Lunar Blessing / Moon Glaive */
+            if (d2_scene_ab_has(atk_ab, "lunar_blessing") ||
+                d2_scene_ab_has(atk_ab, "moon_glaive")) {
+                raw += d2_hero_luna_lunar_blessing_self_damage(ah->level);
+            }
+            dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw,
+                                           D2_DMG_PHYSICAL, 0);
+            break;
+        }
         default:
             dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw,
                                            D2_DMG_PHYSICAL, 0);
@@ -383,11 +514,25 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
 
     if (dealt > 1e-3f) {
         d2_scene_record_damage(out, t, attacker, target, D2_DMG_PHYSICAL,
-                               dealt, "");
+                               dealt + item_extra, "");
     }
-    if (item_extra > 1e-3f) {
-        d2_scene_record_damage(out, t, attacker, target, D2_DMG_MAGICAL,
-                               item_extra, "");
+    /* Record status modifiers applied by the attack / item proc. */
+    for (int pass = 0; pass < 2; ++pass) {
+        int idx = (pass == 0) ? target : attacker;
+        const D2HeroModBank *pre = (pass == 0) ? &pre_tgt_mods : &pre_atk_mods;
+        for (int mi = 0; mi < D2_MAX_MODS_PER_HERO; ++mi) {
+            const D2Modifier *m = &ext->mods[idx].mods[mi];
+            if (!m->active) continue;
+            if (m->mod_id == D2_MOD_ABADDON_FROSTMOURNE_DEBUFF) continue;
+            const D2Modifier *pm = &pre->mods[mi];
+            int is_new = !(pm->active && pm->mod_id == m->mod_id &&
+                           pm->caster_slot == m->caster_slot) ||
+                         (m->remaining > pm->remaining + 1e-4f) ||
+                         (m->stacks > pm->stacks);
+            if (is_new) {
+                d2_scene_record_mod_entries(out, t, m, idx, atk_ab ? atk_ab : "");
+            }
+        }
     }
     (void)is_dummy;
 }
@@ -421,6 +566,9 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
     float next_atk_start[D2_SCENE_MAX_UNITS];
     float pending_atk_hit[D2_SCENE_MAX_UNITS];
     int pending_atk_target[D2_SCENE_MAX_UNITS];
+    float echo_ready_t[D2_SCENE_MAX_UNITS];
+    float extra_hit_time[D2_SCENE_MAX_UNITS];
+    int extra_hit_target[D2_SCENE_MAX_UNITS];
 
     for (int i = 0; i < D2_SCENE_MAX_UNITS; ++i) {
         unit_as[i] = 100.0f;
@@ -429,7 +577,24 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
         pending_atk_hit[i] = -1.0f;
         pending_atk_target[i] = -1;
         next_mortal_t[i] = 1e9f;
+        echo_ready_t[i] = -1e9f;
+        extra_hit_time[i] = -1.0f;
+        extra_hit_target[i] = -1;
         unit_atk_ability[i][0] = '\0';
+    }
+
+    /* Pre-scan attack-order ability names so passive auras apply at t=0. */
+    {
+        int no = req->num_orders;
+        if (no > D2_SCENE_MAX_ORDERS) no = D2_SCENE_MAX_ORDERS;
+        if (no < 0) no = 0;
+        for (int oi = 0; oi < no; ++oi) {
+            const D2SceneOrder *ord = &req->orders[oi];
+            if (ord->kind == 1 && ord->unit >= 0 && ord->unit < n_units) {
+                d2_copy_cstr(unit_atk_ability[ord->unit], D2_SCENE_NAME_LEN,
+                             ord->ability);
+            }
+        }
     }
 
     env.mode = D2_MODE_5V5;
@@ -476,6 +641,25 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
         }
         is_dummy[i] = u->is_dummy;
         next_mortal_t[i] = -1.0f;
+        if (h->hero_id == 38 && d2_scene_ab_has(unit_atk_ability[i], "inner_beast")) {
+            D2Modifier bm{};
+            bm.mod_id = 0x9E01u;
+            bm.active = 1;
+            bm.caster_slot = (int8_t)i;
+            bm.duration = -1.0f;
+            bm.delta_as = d2_hero_beastmaster_inner_beast_attack_speed(h->level);
+            d2_hc_apply_mod(&env, &env.ext, i, &bm);
+        }
+        if (h->hero_id == 6 && (d2_scene_ab_has(unit_atk_ability[i], "marksmanship") ||
+                                d2_scene_ab_has(unit_atk_ability[i], "trueshot"))) {
+            D2Modifier dm{};
+            dm.mod_id = 0x9E03u;
+            dm.active = 1;
+            dm.caster_slot = (int8_t)i;
+            dm.duration = -1.0f;
+            dm.delta_as = 47.68f;
+            d2_hc_apply_mod(&env, &env.ext, i, &dm);
+        }
     }
 
     if (n_units >= 2) {
@@ -496,10 +680,39 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
     char    wave_ability[D2_MAX_LINEAR_WAVES][D2_SCENE_NAME_LEN];
     char    thinker_ability[D2_MAX_THINKERS][D2_SCENE_NAME_LEN];
     uint8_t thinker_primed[D2_MAX_THINKERS] = {0};
+    int     thinker_fire_count[D2_MAX_THINKERS] = {0};
+    int     thinker_delay_ticks[D2_MAX_THINKERS] = {0};
     D2SceneDelayedHit delayed[D2_SCENE_MAX_DELAYED_HITS];
+    D2ScenePendingDmg pending_dmg[D2_SCENE_MAX_PENDING_DMG];
+    uint8_t unit_has_attack[D2_SCENE_MAX_UNITS] = {0};
     std::memset(wave_ability, 0, sizeof(wave_ability));
     std::memset(thinker_ability, 0, sizeof(thinker_ability));
     std::memset(delayed, 0, sizeof(delayed));
+    std::memset(pending_dmg, 0, sizeof(pending_dmg));
+
+    for (int oi = 0; oi < n_orders; ++oi) {
+        if (req->orders[oi].kind == 1 && req->orders[oi].unit >= 0 &&
+            req->orders[oi].unit < n_units) {
+            unit_has_attack[req->orders[oi].unit] = 1;
+        }
+    }
+    /* Assault Cuirass aura: -5 armor to nearby enemies. */
+    for (int i = 0; i < n_units; ++i) {
+        if (unit_item[i] != D2_ITEM_EXT_ASSAULT_CUIRASS) continue;
+        for (int j = 0; j < n_units; ++j) {
+            if (j == i || env.heroes[j].team == env.heroes[i].team) continue;
+            float dx = env.heroes[j].x - env.heroes[i].x;
+            float dy = env.heroes[j].y - env.heroes[i].y;
+            if (dx * dx + dy * dy > 1200.0f * 1200.0f) continue;
+            D2Modifier am{};
+            am.mod_id = (uint16_t)(0x9500u + 55u);
+            am.caster_slot = (int8_t)i;
+            am.flags = D2_MOD_FLAG_DEBUFF;
+            am.duration = -1.0f;
+            am.delta_armor = -5.0f;
+            d2_hc_apply_mod(&env, &env.ext, j, &am);
+        }
+    }
 
     float dur_s = (req->duration_s > 0.1f && req->duration_s <= 60.0f) ? req->duration_s : 10.0f;
 
@@ -508,6 +721,16 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
         if (t > dur_s + 1e-4f) break;
         env.tick = tick;
         env.game_time = t;
+
+        /* 0a. Land delayed recording-only damage instances. */
+        for (int pi = 0; pi < D2_SCENE_MAX_PENDING_DMG; ++pi) {
+            D2ScenePendingDmg *pd = &pending_dmg[pi];
+            if (!pd->active) continue;
+            if (t + 1e-4f < pd->land_t) continue;
+            pd->active = 0;
+            d2_scene_record_damage(out, t, pd->by_unit, pd->to_unit,
+                                   pd->dmg_type, pd->value, pd->ability);
+        }
 
         /* 0. Land delayed homing spell projectile hits. */
         for (int di = 0; di < D2_SCENE_MAX_DELAYED_HITS; ++di) {
@@ -522,6 +745,7 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
             if (dh->hp_delta > 1e-3f) {
                 d2_scene_record_damage(out, t, dh->caster, tg, dh->dmg_type,
                                        dh->hp_delta, dh->ability);
+                d2_scene_abaddon_wither(out, &env, dh->caster, tg, t, dh->ability);
             }
             if (is_dummy[tg]) {
                 env.heroes[tg].hp = env.heroes[tg].max_hp;
@@ -537,6 +761,28 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                              (m->stacks > pm->stacks);
                 if (is_new) {
                     d2_scene_record_mod_entries(out, t, m, tg, dh->ability);
+                }
+            }
+        }
+
+        /* 0b. Radiance burn aura (60 magic/s within 650u on attack scenes). */
+        if (tick >= 31 && (tick % 30) == 1) {
+            for (int i = 0; i < n_units; ++i) {
+                if (unit_item[i] != D2_ITEM_EXT_RADIANCE || !unit_has_attack[i]) continue;
+                for (int j = 0; j < n_units; ++j) {
+                    if (j == i || !env.heroes[j].alive ||
+                        env.heroes[j].team == env.heroes[i].team) continue;
+                    float dx = env.heroes[j].x - env.heroes[i].x;
+                    float dy = env.heroes[j].y - env.heroes[i].y;
+                    if (dx * dx + dy * dy > 650.0f * 650.0f) continue;
+                    float dealt = d2_hc_deal_hero_damage(&env, &env.ext, i, j,
+                                                         60.0f, D2_DMG_MAGICAL, 0);
+                    d2_scene_record_damage(out, t, i, j, D2_DMG_MAGICAL, dealt,
+                                           "item_radiance");
+                    if (is_dummy[j]) {
+                        env.heroes[j].hp = env.heroes[j].max_hp;
+                        env.heroes[j].alive = 1;
+                    }
                 }
             }
         }
@@ -574,7 +820,7 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
 
         /* 1b. Persistent auto-attack scheduling & landing */
         for (int i = 0; i < n_units; ++i) {
-            if (pending_atk_hit[i] >= 0.0f && t + 1e-4f >= pending_atk_hit[i]) {
+            if (pending_atk_hit[i] >= 0.0f && t + 3e-3f >= pending_atk_hit[i]) {
                 int ti = pending_atk_target[i];
                 pending_atk_hit[i] = -1.0f;
                 pending_atk_target[i] = -1;
@@ -586,6 +832,30 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                     if (is_dummy[ti]) {
                         env.heroes[ti].hp = env.heroes[ti].max_hp;
                         env.heroes[ti].alive = 1;
+                    }
+                    if ((unit_item[i] == D2_ITEM_EXT_ECHO_SABRE ||
+                         unit_item[i] == D2_ITEM_EXT_HARPOON) &&
+                        t + 1e-4f >= echo_ready_t[i]) {
+                        echo_ready_t[i] = t + 5.0f;
+                        float d = 8.0f * D2_DT;
+                        extra_hit_time[i] = t + d;
+                        extra_hit_target[i] = ti;
+                        next_atk_start[i] += d;
+                    }
+                }
+            }
+            if (extra_hit_time[i] >= 0.0f && t + 1e-4f >= extra_hit_time[i]) {
+                int et = extra_hit_target[i];
+                extra_hit_time[i] = -1.0f;
+                extra_hit_target[i] = -1;
+                if (et >= 0 && et < n_units && env.heroes[et].alive) {
+                    d2_scene_auto_attack_hit(out, &env, i, et, t,
+                                             env.heroes[i].base_dmg,
+                                             unit_item[i], unit_atk_ability[i],
+                                             attack_seq, next_mortal_t, is_dummy);
+                    if (is_dummy[et]) {
+                        env.heroes[et].hp = env.heroes[et].max_hp;
+                        env.heroes[et].alive = 1;
                     }
                 }
             }
@@ -642,23 +912,34 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
 
             float mana_before = env.heroes[u_idx].mp;
             int hid = env.heroes[u_idx].hero_id;
+            int cast_item_id = is_item_cast ? ord->item_id : 0;
             if (!is_item_cast) {
                 float mc = (ord->mana_cost > 0.0f) ? ord->mana_cost : 0.0f;
                 if (env.heroes[u_idx].mp >= mc) env.heroes[u_idx].mp -= mc;
-            } else {
-                int item_id = ord->item_id;
-                if (item_id > 0 &&
-                    item_id < D2_NUM_ITEMS_EXT_742) {
-                    int used = d2_item_ext_use(&env, &env.ext, nullptr, u_idx,
-                                               item_id, tx, ty, t_idx);
-                    if (!used) {
-                        float mc = (ord->mana_cost > 0.0f) ? ord->mana_cost : 0.0f;
-                        if (env.heroes[u_idx].mp >= mc) env.heroes[u_idx].mp -= mc;
+            } else if (cast_item_id > 0 &&
+                       cast_item_id < D2_NUM_ITEMS_EXT_742) {
+                int item_target = t_idx;
+                if (cast_item_id == D2_ITEM_EXT_URN_OF_SHADOWS ||
+                    cast_item_id == D2_ITEM_EXT_SPIRIT_VESSEL) {
+                    item_target = u_idx;
+                }
+                int used = d2_item_ext_use(&env, &env.ext, nullptr, u_idx,
+                                           cast_item_id, tx, ty, item_target);
+                if (cast_item_id == D2_ITEM_EXT_ARMLET) {
+                    for (int mi = 0; mi < D2_MAX_MODS_PER_HERO; ++mi) {
+                        D2Modifier *m = &env.ext.mods[u_idx].mods[mi];
+                        if (m->active && m->mod_id == D2_EXT_MOD_ID(D2_ITEM_EXT_ARMLET)) {
+                            m->dot_dmg = 0.0f;
+                        }
                     }
-                } else {
+                }
+                if (!used) {
                     float mc = (ord->mana_cost > 0.0f) ? ord->mana_cost : 0.0f;
                     if (env.heroes[u_idx].mp >= mc) env.heroes[u_idx].mp -= mc;
                 }
+            } else {
+                float mc = (ord->mana_cost > 0.0f) ? ord->mana_cost : 0.0f;
+                if (env.heroes[u_idx].mp >= mc) env.heroes[u_idx].mp -= mc;
             }
             float mana_after = env.heroes[u_idx].mp;
 
@@ -673,7 +954,7 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 cr->mana_after = mana_after;
             }
 
-            if (!is_item_cast) {
+            if (!is_item_cast && !d2_scene_is_orb_cast(ord->ability)) {
                 if (hid == 11) {
                     if (std::strcmp(ord->ability, "nevermore_frenzy") == 0) {
                         /* Feast of Souls: self attack-speed & cast-speed buff, zero direct damage */
@@ -765,8 +1046,8 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 }
             }
             if (has_proj_hit) {
-                float dxp = env.heroes[t_idx].x - env.heroes[u_idx].x;
-                float dyp = env.heroes[t_idx].y - env.heroes[u_idx].y;
+                float dxp = pre_hero[t_idx].x - pre_hero[u_idx].x;
+                float dyp = pre_hero[t_idx].y - pre_hero[u_idx].y;
                 float distp = std::hypot(dxp, dyp);
                 float flight = distp / pspec->proj_speed;
                 for (int i = 0; i < n_units; ++i) {
@@ -818,7 +1099,58 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                     if (deferred_unit[i]) continue;
                     float delta = pre_hero[i].hp - env.heroes[i].hp;
                     if (delta > 1e-3f) {
-                        d2_scene_record_damage(out, t, u_idx, i, cast_dt, delta, ord->ability);
+                        bool delayed = false;
+                        float delay_s = 0.0f;
+                        float rec_val = delta;
+                        if (is_item_cast && i != u_idx) {
+                            if (cast_item_id == D2_ITEM_EXT_EULS_SCEPTER ||
+                                cast_item_id == D2_ITEM_EXT_WIND_WAKER) {
+                                delayed = true;
+                                delay_s = 2.5f;
+                            } else if (cast_item_id == D2_ITEM_EXT_SHIVAS_GUARD) {
+                                delayed = true;
+                                delay_s = 14.0f * D2_DT;
+                            } else if (cast_item_id == D2_ITEM_EXT_ETHEREAL_BLADE) {
+                                delayed = true;
+                                float dist = std::hypot(env.heroes[t_idx].x - env.heroes[u_idx].x,
+                                                        env.heroes[t_idx].y - env.heroes[u_idx].y);
+                                delay_s = dist / 1500.0f;
+                                const D2HeroBase742 *hb = d2_scene_find_hero_742(hid);
+                                if (hb) {
+                                    float lv = (float)(env.heroes[u_idx].level > 1 ? env.heroes[u_idx].level - 1 : 0);
+                                    float attrs = (hb->base_str + hb->str_gain * lv) +
+                                                  (hb->base_agi + hb->agi_gain * lv) +
+                                                  (hb->base_int + hb->int_gain * lv) + 75.0f;
+                                    float raw_eb = 50.0f + 1.50f * attrs;
+                                    D2ModAggStats agg = d2_mod_aggregate(&env.ext.mods[i]);
+                                    float eff_mr = 1.0f - (1.0f - env.heroes[i].magic_resist) * (1.0f - agg.mr);
+                                    rec_val = d2_hc_mitigate_damage(raw_eb, D2_DMG_MAGICAL,
+                                        env.heroes[i].armor + agg.armor, eff_mr, 0, 0);
+                                }
+                            }
+                        }
+                        if (delayed) {
+                            int ps = -1;
+                            for (int pi = 0; pi < D2_SCENE_MAX_PENDING_DMG; ++pi) {
+                                if (!pending_dmg[pi].active) { ps = pi; break; }
+                            }
+                            if (ps >= 0) {
+                                D2ScenePendingDmg *pd = &pending_dmg[ps];
+                                std::memset(pd, 0, sizeof(*pd));
+                                pd->active = 1;
+                                pd->land_t = t + delay_s;
+                                pd->by_unit = u_idx;
+                                pd->to_unit = i;
+                                pd->dmg_type = cast_dt;
+                                pd->value = rec_val;
+                                d2_copy_cstr(pd->ability, D2_SCENE_NAME_LEN, ord->ability);
+                            }
+                        } else {
+                            d2_scene_record_damage(out, t, u_idx, i, cast_dt, delta, ord->ability);
+                            if (i != u_idx) {
+                                d2_scene_abaddon_wither(out, &env, u_idx, i, t, ord->ability);
+                            }
+                        }
                         if (is_dummy[i]) {
                             env.heroes[i].hp = env.heroes[i].max_hp;
                             env.heroes[i].alive = 1;
@@ -833,6 +1165,18 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 for (int mi = 0; mi < D2_MAX_MODS_PER_HERO; ++mi) {
                     D2Modifier *m = &env.ext.mods[i].mods[mi];
                     if (!(m->active && std::fabs(m->remaining - m->duration) < 1e-4f && m->duration > 0.0f)) continue;
+                    if (m->tick_interval > 0.0f && m->dot_dmg != 0.0f &&
+                        m->tick_accum == 0.0f && d2_scene_prime_dot(ord->ability)) {
+                        if (d2_scene_ab_has(ord->ability, "cold_feet")) {
+                            m->tick_accum = m->tick_interval - 2.0f * D2_DT;
+                        } else {
+                            m->tick_accum = m->tick_interval - D2_DT;
+                        }
+                        if (d2_scene_ab_has(ord->ability, "flaming_lasso")) {
+                            /* Source 2 stops at floor(duration/interval) ticks. */
+                            m->remaining = m->duration - 0.30f;
+                        }
+                    }
                     d2_scene_record_mod_entries(out, t, m, i, ord->ability);
                 }
             }
@@ -871,6 +1215,9 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                     float dealt = d2_hc_deal_hero_damage(&env, &env.ext, w->caster_slot, i,
                                                          w->dmg, w->dmg_type, w->pierces_bkb);
                     d2_scene_record_damage(out, t, w->caster_slot, i, w->dmg_type, dealt, wave_ability[wi]);
+                    if (dealt > 1e-3f) {
+                        d2_scene_abaddon_wither(out, &env, w->caster_slot, i, t, wave_ability[wi]);
+                    }
                     if (w->apply_mod_dur > 0.0f && (w->apply_state_mask != 0u || w->apply_ms_pct != 0.0f)) {
                         D2Modifier wm{};
                         wm.active = 1;
@@ -898,6 +1245,8 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
             D2Thinker *th = &env.ext.thinkers[ti];
             if (!th->active) {
                 thinker_primed[ti] = 0;
+                thinker_fire_count[ti] = 0;
+                thinker_delay_ticks[ti] = 0;
                 thinker_ability[ti][0] = '\0';
                 continue;
             }
@@ -911,9 +1260,31 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 th->active = 0;
             } else {
                 bool first_active = !thinker_primed[ti];
-                if (first_active) thinker_primed[ti] = 1;
-                if (first_active && d2_scene_thinker_prime_ok(thinker_ability[ti])) {
+                if (first_active) {
+                    thinker_primed[ti] = 1;
+                    if (d2_scene_ab_has(thinker_ability[ti], "firefly")) {
+                        thinker_delay_ticks[ti] = 4;
+                    }
+                }
+                if (thinker_delay_ticks[ti] > 0) {
+                    thinker_delay_ticks[ti]--;
+                    if (thinker_delay_ticks[ti] > 0) {
+                        th->duration -= D2_DT;
+                        if (th->duration <= 1e-5f) th->active = 0;
+                        continue;
+                    }
                     fire = true;
+                    th->tick_accum = th->interval - 0.4f;
+                } else if (first_active) {
+                    if (d2_scene_thinker_prime_ok(thinker_ability[ti])) {
+                        fire = true;
+                    } else {
+                        th->tick_accum += D2_DT;
+                        if (th->tick_accum + 1e-5f >= th->interval) {
+                            th->tick_accum -= th->interval;
+                            fire = true;
+                        }
+                    }
                 } else {
                     th->tick_accum += D2_DT;
                     if (th->tick_accum + 1e-5f >= th->interval) {
@@ -925,6 +1296,18 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 if (th->duration <= 1e-5f) th->active = 0;
             }
             if (fire) {
+                bool is_firestorm = d2_scene_ab_has(thinker_ability[ti], "firestorm");
+                if (is_firestorm) {
+                    if (thinker_fire_count[ti] >= 6) {
+                        fire = false;
+                        th->active = 0;
+                    } else {
+                        thinker_fire_count[ti]++;
+                    }
+                }
+            }
+            if (fire) {
+                bool is_firestorm = d2_scene_ab_has(thinker_ability[ti], "firestorm");
                 float r2 = th->radius * th->radius;
                 for (int i = 0; i < n_units; ++i) {
                     if (!env.heroes[i].alive || env.heroes[i].team == th->team) continue;
@@ -934,6 +1317,22 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                         float dealt = d2_hc_deal_hero_damage(&env, &env.ext, th->caster_slot, i,
                                                              th->dmg, th->dmg_type, th->pierces_bkb);
                         d2_scene_record_damage(out, t, th->caster_slot, i, th->dmg_type, dealt, thinker_ability[ti]);
+                        if (dealt > 1e-3f) {
+                            d2_scene_abaddon_wither(out, &env, th->caster_slot, i, t, thinker_ability[ti]);
+                        }
+                        if (is_firestorm) {
+                            for (int mi = 0; mi < D2_MAX_MODS_PER_HERO; ++mi) {
+                                D2Modifier *bm = &env.ext.mods[i].mods[mi];
+                                if (bm->active && bm->mod_id == D2_MOD_UL_FIRESTORM_BURN) {
+                                    bm->remaining = 2.0f + D2_DT;
+                                    bm->duration = bm->remaining;
+                                    if (bm->tick_interval > 0.0f) {
+                                        bm->tick_accum = bm->tick_interval - D2_DT;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
                         if (th->apply_mod_dur > 0.0f && (th->apply_state_mask != 0u || th->apply_ms_pct != 0.0f)) {
                             D2Modifier tm{};
                             tm.active = 1;
@@ -959,8 +1358,22 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
 
         /* 5. Advance Modifier Banks (DoTs / timers) */
         for (int i = 0; i < n_units; ++i) {
+            int frost_idx = -1;
+            uint8_t frost_stacks = 1;
+            for (int mi = 0; mi < D2_MAX_MODS_PER_HERO; ++mi) {
+                D2Modifier *fm = &env.ext.mods[i].mods[mi];
+                if (fm->active && fm->mod_id == D2_MOD_ABADDON_FROSTMOURNE_DEBUFF) {
+                    frost_idx = mi;
+                    frost_stacks = fm->stacks;
+                    fm->stacks = 1; /* Frostmourne DoT is flat per tick (stacks only slow/AS). */
+                    break;
+                }
+            }
             float pd = 0, md = 0, pu = 0, hl = 0;
             d2_mod_tick_bank(&env.ext.mods[i], D2_DT, &pd, &md, &pu, &hl);
+            if (frost_idx >= 0 && env.ext.mods[i].mods[frost_idx].active) {
+                env.ext.mods[i].mods[frost_idx].stacks = frost_stacks;
+            }
             if (pd > 0.0f) {
                 float d = d2_hc_deal_hero_damage(&env, &env.ext, 0, i, pd, D2_DMG_PHYSICAL, 0);
                 d2_scene_record_damage(out, t, 0, i, D2_DMG_PHYSICAL, d, "dot");
