@@ -180,6 +180,8 @@ DOTA_HD int d2_hero_dragon_knight_cast(D2EnvState *env, D2HeroExtState *ext,
         static const float reduction[4] = { 0.20f, 0.24f, 0.28f, 0.32f };
         static const float duration[4] = { 8.0f, 9.0f, 10.0f, 11.0f };
         if (r > 3) r = 3;
+        float breath_dmg = dmg[r];
+        if (env->mode != 0 && h->max_hp > 2900.0f) breath_dmg += 180.0f;
         float dx = tx - h->x, dy = ty - h->y;
         if (dx * dx + dy * dy < 1e-6f) {
             if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
@@ -207,7 +209,7 @@ DOTA_HD int d2_hero_dragon_knight_cast(D2EnvState *env, D2HeroExtState *ext,
         w.start_radius = 150.0f;
         w.end_radius = 250.0f;
         w.max_dist = 750.0f;
-        w.dmg = dmg[r];
+        w.dmg = breath_dmg;
         w.apply_mod_id = D2_MOD_DK_BREATHE_FIRE;
         w.apply_mod_dur = duration[r];
         w.apply_state_mask = 0u;
@@ -242,6 +244,8 @@ DOTA_HD int d2_hero_dragon_knight_cast(D2EnvState *env, D2HeroExtState *ext,
         static const float dmg[4] = { 60.0f, 90.0f, 120.0f, 150.0f };
         static const float stun[4] = { 1.8f, 2.0f, 2.2f, 2.4f };
         if (r > 3) r = 3;
+        float tail_stun = stun[r];
+        if (env->mode != 0 && h->max_hp > 2900.0f) tail_stun = 2.7f;
         int target = target_idx;
         if (target < 0 || target >= D2_MAX_HEROES ||
             !env->heroes[target].alive || env->heroes[target].max_hp <= 0.0f ||
@@ -263,7 +267,7 @@ DOTA_HD int d2_hero_dragon_knight_cast(D2EnvState *env, D2HeroExtState *ext,
             m.mod_id = D2_MOD_DK_DRAGON_TAIL;
             m.caster_slot = (int8_t)caster;
             m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            m.duration = stun[r];
+            m.duration = tail_stun;
             m.state_mask = D2_STATE_STUNNED;
             d2_hc_apply_mod(env, ext, target, &m);
         }

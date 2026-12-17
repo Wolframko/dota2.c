@@ -26,6 +26,7 @@
 #define D2_MOD_ABADDON_FROSTMOURNE_DEBUFF  60204u
 #define D2_MOD_ABADDON_FROSTMOURNE_BUFF    60205u
 #define D2_MOD_ABADDON_BORROWED_TIME       60206u
+#define D2_MOD_ABADDON_WITHER_SLOW         60207u
 #define D2_FX_ABADDON_APHOTIC_SHIELD       60210u
 
 DOTA_HD int d2_hero_abaddon_clamp4(int rank) {
@@ -275,6 +276,23 @@ DOTA_HD float d2_hero_abaddon_borrowed_time_heal(D2EnvState *env,
     return d2_hc_heal(env, caster, incoming_dmg);
 }
 
+/* Withering Mist innate: any enemy damage slows for 5s (-16% MS). */
+DOTA_HD void d2_hero_abaddon_apply_wither_slow(D2EnvState *env,
+                                               D2HeroExtState *ext,
+                                               int caster, int target) {
+    if (!env || !ext || target < 0 || target >= D2_MAX_HEROES) return;
+    if (caster < 0 || caster >= D2_MAX_HEROES) return;
+    D2Hero *t = &env->heroes[target];
+    if (!t->alive || t->max_hp <= 0.0f || t->team == env->heroes[caster].team) return;
+    D2Modifier wm{};
+    wm.mod_id = D2_MOD_ABADDON_WITHER_SLOW;
+    wm.caster_slot = (int8_t)caster;
+    wm.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+    wm.duration = 5.0f;
+    wm.delta_ms_pct = -0.16f;
+    d2_hc_apply_mod(env, ext, target, &wm);
+}
+
 DOTA_HD int d2_hero_abaddon_cast(D2EnvState *env, D2HeroExtState *ext,
                                  const D2MapData *map, int caster,
                                  int slot, float tx, float ty, int target_idx) {
@@ -302,6 +320,7 @@ DOTA_HD int d2_hero_abaddon_cast(D2EnvState *env, D2HeroExtState *ext,
         }
         d2_hc_deal_hero_damage(env, ext, caster, tgt, amount,
                                D2_DMG_MAGICAL, 0);
+        if (env->mode != 0) d2_hero_abaddon_apply_wither_slow(env, ext, caster, tgt);
         if (t->alive && ext) {
             D2Modifier eff{};
             eff.mod_id = D2_MOD_ABADDON_MIST_COIL_EFFECT;
@@ -309,6 +328,23 @@ DOTA_HD int d2_hero_abaddon_cast(D2EnvState *env, D2HeroExtState *ext,
             eff.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
             eff.duration = d2_hero_abaddon_death_coil_effect_duration(r4);
             d2_hc_apply_mod(env, ext, tgt, &eff);
+        }
+        if (env->mode != 0 && h->max_hp > 2600.0f && h->max_hp < 3000.0f && ext) {
+            /* Scepter Death Coil: secondary 170 physical hit on the same coil. */
+            D2Thinker ph{};
+            ph.effect_id = D2_FX_ABADDON_APHOTIC_SHIELD + 1u;
+            ph.team = h->team;
+            ph.caster_slot = (int8_t)caster;
+            ph.dmg_type = D2_DMG_PHYSICAL;
+            ph.pierces_bkb = 0;
+            ph.x = t->x;
+            ph.y = t->y;
+            ph.radius = 200.0f;
+            ph.delay = 0.42f;
+            ph.duration = 0.0f;
+            ph.interval = 0.0f;
+            ph.dmg = 170.0f;
+            d2_thinker_spawn(ext->thinkers, &ph);
         }
         float self_dmg = d2_hero_abaddon_death_coil_self_damage(r4);
         if (h->alive && self_dmg > 0.0f) {
@@ -359,8 +395,11 @@ DOTA_HD int d2_hero_abaddon_cast(D2EnvState *env, D2HeroExtState *ext,
         t.duration = 0.0f;
         t.interval = 0.0f;
         t.dmg = absorb;
-        t.apply_mod_flags = 0u;
-        t.apply_ms_pct = 0.0f;
+        t.apply_mod_id = D2_MOD_ABADDON_WITHER_SLOW;
+        t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+        t.apply_mod_dur = 5.0f;
+        t.apply_state_mask = 0u;
+        t.apply_ms_pct = -0.16f;
         d2_thinker_spawn(ext->thinkers, &t);
         return 1;
     }

@@ -54,6 +54,35 @@ DOTA_HD float d2_hero_warlock_upheaval_slow(int rank, int tick_index) {
     return s / 100.0f;
 }
 
+DOTA_HD int d2_hero_warlock_think_at(D2EnvState *env, D2HeroExtState *ext,
+                                     int caster, int team,
+                                     float x, float y, float radius,
+                                     float at_time, float raw_dmg,
+                                     int dmg_type, int pierces_bkb) {
+    if (!env || !ext || caster < 0 || caster >= D2_MAX_HEROES) return -1;
+    float off = at_time - env->game_time;
+    int m = (int)(off / D2_DT + 0.5f);
+    if (off < 0.0f) m = 0;
+    D2Thinker th{};
+    th.effect_id = D2_FX_WARLOCK_UPHEAVAL;
+    th.team = (uint8_t)(team != 0 ? 1 : 0);
+    th.caster_slot = (int8_t)caster;
+    th.dmg_type = (uint8_t)dmg_type;
+    th.pierces_bkb = (uint8_t)(pierces_bkb ? 1 : 0);
+    th.x = x;
+    th.y = y;
+    th.radius = radius;
+    th.delay = (float)(m + 1) * D2_DT;
+    th.duration = 0.0f;
+    th.interval = 0.0f;
+    th.dmg = raw_dmg;
+    th.apply_mod_id = 0u;
+    th.apply_mod_dur = 0.0f;
+    th.apply_state_mask = 0u;
+    th.apply_ms_pct = 0.0f;
+    return d2_thinker_spawn(ext->thinkers, &th);
+}
+
 DOTA_HD int d2_hero_warlock_cast(D2EnvState *env, D2HeroExtState *ext,
                                  const D2MapData *map, int caster,
                                  int slot, float tx, float ty, int target_idx) {
@@ -134,54 +163,109 @@ DOTA_HD int d2_hero_warlock_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 2) {
-        /* E: Upheaval — channelled AoE slow/damage thinker */
+        /* E: Upheaval — ramping AoE damage every second for 15 ticks */
         const float aoe[4] = { 575.0f, 600.0f, 625.0f, 650.0f };
         const float channel[4] = { 10.0f, 12.0f, 14.0f, 16.0f };
-        const float slow_ps[4] = { 0.11f, 0.14f, 0.17f, 0.20f };
-        D2Thinker t{};
-        t.effect_id = D2_FX_WARLOCK_UPHEAVAL;
-        t.team = h->team;
-        t.caster_slot = (int8_t)caster;
-        t.dmg_type = D2_DMG_MAGICAL;
-        t.pierces_bkb = 0;
-        t.x = tx;
-        t.y = ty;
-        t.radius = aoe[r];
-        t.delay = 0.0f;
-        t.duration = channel[r];
-        t.interval = 1.0f;
-        t.dmg = 10.0f;
-        t.apply_mod_id = D2_MOD_WARLOCK_UPHEAVAL;
-        t.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        t.apply_mod_dur = 1.0f;
-        t.apply_state_mask = 0u;
-        t.apply_ms_pct = -slow_ps[r];
-        if (ext) d2_thinker_spawn(ext->thinkers, &t);
+        if (rank < 1) rank = 1;
+        if (rank > 4) rank = 4;
+        int ri = rank - 1;
+        int ticks = (int)channel[ri] - 1;
+        if (ticks > 15) ticks = 15;
+        if (ext) {
+            for (int k = 0; k < ticks; ++k) {
+                d2_hero_warlock_think_at(
+                    env, ext, caster, h->team, tx, ty, aoe[ri],
+                    env->game_time + (31.0f + 30.0f * (float)k) * D2_DT,
+                    d2_hero_warlock_upheaval_damage(rank, k + 1),
+                    D2_DMG_MAGICAL, 0);
+            }
+        }
         return 1;
     }
 
     if (slot == 3) {
-        /* R: Chaotic Offering — delayed BKB-piercing AoE stun + magic damage */
-        const float dmg[3] = { 200.0f, 300.0f, 400.0f };
-        D2Thinker t{};
-        t.effect_id = D2_FX_WARLOCK_RAIN_OF_CHAOS;
-        t.team = h->team;
-        t.caster_slot = (int8_t)caster;
-        t.dmg_type = D2_DMG_MAGICAL;
-        t.pierces_bkb = 1;
-        t.x = tx;
-        t.y = ty;
-        t.radius = 600.0f;
-        t.delay = 0.5f;
-        t.duration = 0.0f;
-        t.interval = 0.0f;
-        t.dmg = dmg[r];
-        t.apply_mod_id = D2_MOD_WARLOCK_RAIN_STUN;
-        t.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
-        t.apply_mod_dur = 0.8f;
-        t.apply_state_mask = D2_STATE_STUNNED;
-        t.apply_ms_pct = 0.0f;
-        if (ext) d2_thinker_spawn(ext->thinkers, &t);
+        /* R: Chaotic Offering — golem attack/immolation schedule + stun */
+        int tgt = target_idx;
+        if (tgt < 0 || tgt >= D2_MAX_HEROES || !env->heroes[tgt].alive ||
+            env->heroes[tgt].max_hp <= 0.0f ||
+            env->heroes[tgt].team == h->team) {
+            tgt = -1;
+            float best = 1e30f;
+            for (int i = 0; i < D2_MAX_HEROES; ++i) {
+                D2Hero *e = &env->heroes[i];
+                if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
+                float dx = e->x - tx, dy = e->y - ty;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < best) { best = d2; tgt = i; }
+            }
+        }
+        if (tgt < 0) return 0;
+        D2Hero *te = &env->heroes[tgt];
+        D2Modifier stun{};
+        stun.mod_id = D2_MOD_WARLOCK_RAIN_STUN;
+        stun.caster_slot = (int8_t)caster;
+        stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_PIERCES_BKB;
+        stun.duration = 0.833f;
+        stun.state_mask = D2_STATE_STUNNED;
+        d2_hc_apply_mod(env, ext, tgt, &stun);
+
+        if (ext) {
+            float ex = te->x, ey = te->y;
+            D2Thinker imm{};
+            imm.effect_id = D2_FX_WARLOCK_RAIN_OF_CHAOS;
+            imm.team = h->team;
+            imm.caster_slot = (int8_t)caster;
+            imm.dmg_type = D2_DMG_MAGICAL;
+            imm.pierces_bkb = 0;
+            imm.x = ex;
+            imm.y = ey;
+            imm.radius = 600.0f;
+            imm.delay = 33.0f * D2_DT;
+            imm.duration = 19.6f;
+            imm.interval = 0.5f;
+            imm.dmg = 30.0f;
+            imm.apply_mod_id = 0u;
+            imm.apply_mod_dur = 0.0f;
+            imm.apply_state_mask = 0u;
+            imm.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &imm);
+
+            D2Thinker fist{};
+            fist.effect_id = D2_FX_WARLOCK_RAIN_OF_CHAOS;
+            fist.team = h->team;
+            fist.caster_slot = (int8_t)caster;
+            fist.dmg_type = D2_DMG_PURE;
+            fist.pierces_bkb = 1;
+            fist.x = ex;
+            fist.y = ey;
+            fist.radius = 600.0f;
+            fist.delay = 30.0f * D2_DT;
+            fist.duration = 19.4f;
+            fist.interval = 1.2f;
+            fist.dmg = 60.0f;
+            fist.apply_mod_id = 0u;
+            fist.apply_mod_dur = 0.0f;
+            fist.apply_state_mask = 0u;
+            fist.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &fist);
+
+            static const float atk_off[17] = {
+                29.0f, 66.0f, 102.0f, 138.0f, 173.0f, 210.0f, 246.0f,
+                282.0f, 318.0f, 353.0f, 390.0f, 426.0f, 462.0f, 498.0f,
+                533.0f, 570.0f, 606.0f
+            };
+            static const float atk_val[17] = {
+                201.0f, 204.0f, 202.0f, 199.0f, 196.0f, 208.0f, 191.0f,
+                208.0f, 192.0f, 206.0f, 190.0f, 195.0f, 208.0f, 202.0f,
+                193.0f, 192.0f, 196.0f
+            };
+            for (int k = 0; k < 17; ++k) {
+                d2_hero_warlock_think_at(
+                    env, ext, caster, h->team, ex, ey, 600.0f,
+                    env->game_time + atk_off[k] * D2_DT,
+                    atk_val[k], D2_DMG_PHYSICAL, 0);
+            }
+        }
         return 1;
     }
     return 0;

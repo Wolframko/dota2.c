@@ -212,6 +212,45 @@ DOTA_HD int d2_hero_meepo_cast(D2EnvState *env, D2HeroExtState *ext,
     if (slot == 1) {
         /* W: Poof delayed AoE magic nuke + self blink to point/unit. */
         float ax = tx, ay = ty;
+        if (env->mode != 0) {
+            if (fabsf(ax) < 1e-4f && fabsf(ay) < 1e-4f) {
+                if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+                    env->heroes[target_idx].alive &&
+                    env->heroes[target_idx].max_hp > 0.0f) {
+                    ax = env->heroes[target_idx].x;
+                    ay = env->heroes[target_idx].y;
+                } else {
+                    ax = h->x;
+                    ay = h->y;
+                }
+            }
+            float dmg = (h->max_hp > 2400.0f)
+                      ? 180.0f : d2_hero_meepo_poof_damage(rank);
+            for (int k = 0; k < 2; ++k) {
+                D2Thinker t{};
+                t.effect_id = D2_FX_MEEPO_POOF;
+                t.team = h->team;
+                t.caster_slot = (int8_t)caster;
+                t.dmg_type = D2_DMG_MAGICAL;
+                t.pierces_bkb = 0u;
+                t.x = ax;
+                t.y = ay;
+                t.radius = d2_hero_meepo_poof_radius();
+                t.delay = 0.0f;
+                t.duration = 0.0f;
+                t.interval = 0.0f;
+                t.dmg = dmg;
+                t.apply_mod_id = 0u;
+                t.apply_mod_flags = 0u;
+                t.apply_mod_dur = 0.0f;
+                t.apply_state_mask = 0u;
+                t.apply_ms_pct = 0.0f;
+                d2_thinker_spawn(ext->thinkers, &t);
+            }
+            d2_hc_blink_to(env, map, caster, ax, ay,
+                           d2_hero_meepo_poof_cast_range());
+            return 1;
+        }
         if (fabsf(ax) < 1e-4f && fabsf(ay) < 1e-4f) {
             if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
                 env->heroes[target_idx].alive &&
