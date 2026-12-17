@@ -1586,6 +1586,14 @@ DOTA_HD void d2_sim_reset_env(D2EnvState *env, const D2MapData *map,
 
 /* ---------------- Abilities / Wards / Actions ---------------- */
 
+DOTA_HD const D2HeroAbilityKit *d2_sim_exact_kit(int32_t hero_id) {
+    int n = (int)(sizeof(D2_HERO_KITS_742) / sizeof(D2_HERO_KITS_742[0]));
+    for (int i = 0; i < n; ++i) {
+        if (D2_HERO_KITS_742[i].hero_id == hero_id) return &D2_HERO_KITS_742[i];
+    }
+    return NULL;
+}
+
 DOTA_HD const D2AbilitySpec *d2_sim_kit_spec(const D2HeroAbilityKit *kit, int ab) {
     if (!kit) return NULL;
     if (ab == 1) return &kit->q;
@@ -1808,7 +1816,7 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
             h->cast_windup = (ab == 4) ? D2_SF_REQUIEM_CAST_POINT : 0.55f;
             return;
         }
-        const D2HeroAbilityKit *kit = d2_get_hero_ability_kit(h->hero_id);
+        const D2HeroAbilityKit *kit = d2_sim_exact_kit(h->hero_id);
         const D2AbilitySpec *spec = d2_sim_kit_spec(kit, ab);
         const D2AbilitySpec742 *spec742 = d2_get_ability_spec_742(h->hero_id, ab - 1);
         int is_passive = 0;
@@ -2198,7 +2206,7 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
         return;
     }
 
-    const D2HeroAbilityKit *kit = d2_get_hero_ability_kit(h->hero_id);
+    const D2HeroAbilityKit *kit = d2_sim_exact_kit(h->hero_id);
     const D2AbilitySpec *spec = d2_sim_kit_spec(kit, ab);
     const D2AbilitySpec742 *spec742 = d2_get_ability_spec_742(h->hero_id, ab - 1);
     if (!spec && !spec742) return;
@@ -2444,6 +2452,33 @@ DOTA_HD void d2_sim_hero_tick_timers(D2EnvState *env, const D2MapData *map, int 
         if (h->mp > h->max_mp) h->mp = h->max_mp;
         if (h->bottle_timer < 0.0f) h->bottle_timer = 0.0f;
     }
+    /* Passive Patch 7.42 HP & MP regeneration (base + 0.1*STR HP/s, base + 0.05*INT MP/s). */
+    if (h->hp > 0.0f && (h->hp < h->max_hp || h->mp < h->max_mp)) {
+        const D2HeroBase742 *b = d2_sim_hero_base(h->hero_id);
+        const D2HeroInnate742 *inn = d2_find_innate_742(b->hero_id);
+        uint16_t iflags = inn ? inn->flags : 0u;
+        int l = d2_sim_sf_clamp_level(h->level);
+        int bonus = (iflags & D2_INNATE_NO_BONUS_ATTR_LVLS) ? 0 : d2_sim_sf_attr_bonus(l);
+        float str = b->base_str + b->str_gain * (float)(l - 1) + (float)bonus;
+        float intv = (iflags & D2_INNATE_ZERO_INT) ? 0.0f
+                   : (b->base_int + b->int_gain * (float)(l - 1) + (float)bonus);
+        if (h->hp < h->max_hp) {
+            float hpr = b->base_hp_regen + 0.1f * str;
+            if (hpr > 0.0f) {
+                h->hp += hpr * D2_DT;
+                if (h->hp > h->max_hp) h->hp = h->max_hp;
+            }
+        }
+        if (h->mp < h->max_mp && !(iflags & D2_INNATE_NO_MANA)) {
+            float mpr = (iflags & D2_INNATE_STR_TO_MANA)
+                      ? (b->base_mp_regen + 0.03f * str)
+                      : (b->base_mp_regen + 0.05f * intv);
+            if (mpr > 0.0f) {
+                h->mp += mpr * D2_DT;
+                if (h->mp > h->max_mp) h->mp = h->max_mp;
+            }
+        }
+    }
     if (h->stun_timer <= 0.0f) {
         if (h->attack_windup > 0.0f) {
             h->attack_windup -= D2_DT;
@@ -2469,7 +2504,9 @@ DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int s
     if (h->cast_windup > 0.0f || h->attack_windup > 0.0f) return;
     float turn_rate = (h->turn_rate > 0.0f) ? h->turn_rate : D2_SIM_TURN_RATE_RAD_PER_003;
     if (h->hero_id == 11 || h->hero_id <= 0) turn_rate = D2_SIM_TURN_RATE_RAD_PER_003;
-    float max_turn = turn_rate * (D2_DT / 0.03f);
+    /* Source 2 7.42 empirical per-tick yaw step (verified on 9145684445 .dem across TR 0.6..0.9):
+     * TR 0.6 -> 0.380 rad/t, 0.7 -> 0.397, 0.8 -> 0.413, 0.9 -> 0.430 rad/t. */
+    float max_turn = 0.28f + 0.1667f * turn_rate;
 
     if (h->attack_target_kind != 0) {
         int kind = h->attack_target_kind;
@@ -2523,7 +2560,7 @@ DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int s
             }
         } else {
             float rem = d2_sim_rotate_toward(&h->yaw, desired, max_turn);
-            if (d2_sim_absf(rem) <= 0.5f) {
+            if (d2_sim_absf(rem) <= D2_TURN_MOVE_THRESH) {
                 float step = d2_sim_hero_mspeed(h) * D2_DT;
                 if (step > dist) step = dist;
                 d2_sim_move_step_goal(map, &h->x, &h->y, dx, dy, step, tx, ty);

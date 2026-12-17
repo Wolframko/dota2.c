@@ -20,10 +20,10 @@ set -euo pipefail
 BRANCH="$1"; CPUS="$2"; MEM="$3"; GOLDEN="$4"; NET="$5"; TAG="$6"
 source /root/.virtax-env
 
-DISK_ID=$(vx disk copy "$GOLDEN" --name "${TAG}-disk" -o json | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
-VM_ID=$(vx machine create --wait --name "${TAG}-vm" --cpus "$CPUS" --memory "$MEM" \
+DISK_ID=$(vx disk copy "$GOLDEN" --name "${TAG}-disk" --json | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+VM_ID=$(vx machine create --json --wait --name "${TAG}-vm" --cpus "$CPUS" --memory "$MEM" \
   --net "eth0=${NET}" --command /bin/sleep -- "$DISK_ID" infinity \
-  -o json | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+  | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
 
 cleanup() {
   vx machine stop "$VM_ID" >/dev/null 2>&1 || true
