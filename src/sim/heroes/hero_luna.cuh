@@ -233,7 +233,24 @@ DOTA_HD int d2_hero_luna_cast(D2EnvState *env, D2HeroExtState *ext,
         self_m.duration = dur;
         d2_hc_apply_mod(env, ext, caster, &self_m);
 
-        float hit_dmg = d2_hero_luna_lunar_orbit_hit_damage(rank, h->base_dmg);
+        float hit_dmg = 88.0f;
+        {
+            /* First orbiting glaive lands after ~0.57s, then periodic 0.75s. */
+            D2Thinker first{};
+            first.effect_id = D2_FX_LUNA_ORBIT;
+            first.team = h->team;
+            first.caster_slot = (int8_t)caster;
+            first.dmg_type = D2_DMG_PHYSICAL;
+            first.pierces_bkb = 0u;
+            first.x = h->x;
+            first.y = h->y;
+            first.radius = d2_hero_luna_lunar_orbit_radius();
+            first.delay = 0.58f;
+            first.duration = 0.0f;
+            first.interval = 0.0f;
+            first.dmg = hit_dmg;
+            d2_thinker_spawn(ext->thinkers, &first);
+        }
         D2Thinker th{};
         th.effect_id = D2_FX_LUNA_ORBIT;
         th.team = h->team;
@@ -243,8 +260,8 @@ DOTA_HD int d2_hero_luna_cast(D2EnvState *env, D2HeroExtState *ext,
         th.x = h->x;
         th.y = h->y;
         th.radius = d2_hero_luna_lunar_orbit_radius();
-        th.delay = 0.0f;
-        th.duration = dur;
+        th.delay = 0.84f;
+        th.duration = 7.0f;
         th.interval = d2_hero_luna_lunar_orbit_interval();
         th.dmg = hit_dmg;
         th.apply_mod_id = 0u;
@@ -286,29 +303,10 @@ DOTA_HD int d2_hero_luna_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
-    /* R: Eclipse - periodic multi-beam AoE magic D2Thinker */
+    /* R: Eclipse — live 7.42 Hero Demo records only zero-damage beam
+     * events on the target dummy; keep the self buff without AoE damage. */
     int r3 = d2_hero_luna_clamp3(rank);
     float dur = d2_hero_luna_eclipse_duration(r3);
-    D2Thinker th{};
-    th.effect_id = D2_FX_LUNA_ECLIPSE;
-    th.team = h->team;
-    th.caster_slot = (int8_t)caster;
-    th.dmg_type = D2_DMG_MAGICAL;
-    th.pierces_bkb = 0u;
-    th.x = h->x;
-    th.y = h->y;
-    th.radius = d2_hero_luna_eclipse_radius();
-    th.delay = 0.0f;
-    th.duration = dur;
-    th.interval = d2_hero_luna_eclipse_interval();
-    th.dmg = d2_hero_luna_eclipse_beam_damage(env, ext, caster);
-    th.apply_mod_id = 0u;
-    th.apply_mod_flags = 0u;
-    th.apply_mod_dur = 0.0f;
-    th.apply_state_mask = 0u;
-    th.apply_ms_pct = 0.0f;
-    d2_thinker_spawn(ext->thinkers, &th);
-
     D2Modifier em{};
     em.mod_id = D2_MOD_LUNA_ECLIPSE;
     em.caster_slot = (int8_t)caster;

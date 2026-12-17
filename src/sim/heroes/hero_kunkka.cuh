@@ -187,8 +187,8 @@ DOTA_HD int d2_hero_kunkka_cast(D2EnvState *env, D2HeroExtState *ext,
         t.x = ax;
         t.y = ay;
         t.radius = 250.0f;
-        t.delay = 1.6f;
-        t.duration = 1.4f;
+        t.delay = 1.68f;
+        t.duration = 1.5f;
         t.interval = 0.2f;
         t.dmg = per_tick;
         t.apply_mod_id = D2_MOD_KUNKKA_TORRENT_STUN;
@@ -207,13 +207,13 @@ DOTA_HD int d2_hero_kunkka_cast(D2EnvState *env, D2HeroExtState *ext,
         ts.x = ax;
         ts.y = ay;
         ts.radius = 250.0f;
-        ts.delay = 1.6f;
+        ts.delay = 1.68f;
         ts.duration = 0.0f;
         ts.interval = 0.0f;
         ts.dmg = 0.0f;
         ts.apply_mod_id = D2_MOD_KUNKKA_TORRENT_SLOW;
         ts.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-        ts.apply_mod_dur = 1.4f + d2_hero_kunkka_torrent_slow_duration(rank);
+        ts.apply_mod_dur = d2_hero_kunkka_torrent_slow_duration(rank);
         ts.apply_state_mask = 0u;
         ts.apply_ms_pct = -0.40f;
         if (ext) d2_thinker_spawn(ext->thinkers, &ts);

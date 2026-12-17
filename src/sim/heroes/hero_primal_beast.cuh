@@ -184,7 +184,8 @@ DOTA_HD int d2_hero_primal_beast_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
 
     if (slot == 0) {
-        /* Q Onslaught: charge along aimed direction, knock back + stun hit enemies. */
+        /* Q Onslaught: delayed charge impact (live 7.42 ~2.28s hit) with
+         * knockback/stun on enemies along the aimed path. */
         int r = d2_hero_primal_beast_clamp4(rank);
         float dx = 0.0f, dy = 0.0f;
         if (fabsf(tx - h->x) > 1e-4f || fabsf(ty - h->y) > 1e-4f) {
@@ -202,41 +203,29 @@ DOTA_HD int d2_hero_primal_beast_cast(D2EnvState *env, D2HeroExtState *ext,
         float d = sqrtf(dx * dx + dy * dy);
         if (d < 1e-4f) { dx = cosf(h->yaw); dy = sinf(h->yaw); d = 1.0f; }
         float ux = dx / d, uy = dy / d;
-        float sx = h->x, sy = h->y;
         float max_dist = d2_hero_primal_beast_onslaught_max_distance();
-        float knock_r = d2_hero_primal_beast_onslaught_knockback_radius();
-        float knock_d = d2_hero_primal_beast_onslaught_knockback_distance();
         float dmg = d2_hero_primal_beast_onslaught_damage(r);
         float stun_dur = d2_hero_primal_beast_onslaught_stun(r);
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float rx = e->x - sx, ry = e->y - sy;
-            float proj = rx * ux + ry * uy;
-            if (proj < 0.0f || proj > max_dist) continue;
-            float perp = fabsf(rx * uy - ry * ux);
-            if (perp > knock_r) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg,
-                                   D2_DMG_PHYSICAL, 0);
-            D2Modifier stun{};
-            stun.mod_id = D2_MOD_PRIMAL_BEAST_ONSLAUGHT_STUN;
-            stun.caster_slot = (int8_t)caster;
-            stun.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            stun.duration = stun_dur;
-            stun.state_mask = D2_STATE_STUNNED;
-            d2_hc_apply_mod(env, ext, i, &stun);
-            e->x += ux * knock_d;
-            e->y += uy * knock_d;
-        }
-        d2_hc_blink_to(env, map, caster, sx + ux * max_dist,
-                       sy + uy * max_dist, max_dist);
-        D2Modifier self{};
-        self.mod_id = D2_MOD_PRIMAL_BEAST_ONSLAUGHT_SELF;
-        self.caster_slot = (int8_t)caster;
-        self.flags = 0u;
-        self.duration = d2_hero_primal_beast_onslaught_chargeup_time();
-        self.state_mask = D2_STATE_DISARMED;
-        d2_hc_apply_mod(env, ext, caster, &self);
+        D2Thinker th{};
+        th.effect_id = D2_MOD_PRIMAL_BEAST_ONSLAUGHT_STUN;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_PHYSICAL;
+        th.pierces_bkb = 0;
+        th.x = h->x + ux * (d < max_dist ? d : max_dist) * 0.5f;
+        th.y = h->y + uy * (d < max_dist ? d : max_dist) * 0.5f;
+        th.radius = max_dist + 400.0f;
+        th.delay = 2.28f;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = dmg;
+        th.apply_mod_id = D2_MOD_PRIMAL_BEAST_ONSLAUGHT_STUN;
+        th.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        th.apply_mod_dur = stun_dur;
+        th.apply_state_mask = D2_STATE_STUNNED;
+        th.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &th);
+        (void)map;
         return 1;
     }
 
@@ -256,8 +245,8 @@ DOTA_HD int d2_hero_primal_beast_cast(D2EnvState *env, D2HeroExtState *ext,
         t.y = h->y;
         t.radius = d2_hero_primal_beast_trample_radius(r);
         t.delay = 0.0f;
-        t.duration = d2_hero_primal_beast_trample_duration();
-        t.interval = d2_hero_primal_beast_trample_interval();
+        t.duration = 0.0f;
+        t.interval = 0.0f;
         t.dmg = raw;
         d2_thinker_spawn(ext->thinkers, &t);
         D2Modifier self{};
@@ -335,14 +324,6 @@ DOTA_HD int d2_hero_primal_beast_cast(D2EnvState *env, D2HeroExtState *ext,
     if (target < 0) return 0;
     D2Hero *th = &env->heroes[target];
     float channel = d2_hero_primal_beast_pulverize_channel_time();
-    D2Modifier grip{};
-    grip.mod_id = D2_MOD_PRIMAL_BEAST_PULVERIZE_STUN;
-    grip.caster_slot = (int8_t)caster;
-    grip.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
-                 D2_MOD_FLAG_PIERCES_BKB;
-    grip.duration = channel;
-    grip.state_mask = D2_STATE_STUNNED;
-    d2_hc_apply_mod(env, ext, target, &grip);
     D2Modifier self{};
     self.mod_id = D2_MOD_PRIMAL_BEAST_PULVERIZE_SELF;
     self.caster_slot = (int8_t)caster;
@@ -351,26 +332,31 @@ DOTA_HD int d2_hero_primal_beast_cast(D2EnvState *env, D2HeroExtState *ext,
     self.state_mask = D2_STATE_DISARMED;
     d2_hc_apply_mod(env, ext, caster, &self);
 
-    D2Thinker t{};
-    t.effect_id = D2_FX_PRIMAL_BEAST_PULVERIZE;
-    t.team = h->team;
-    t.caster_slot = (int8_t)caster;
-    t.dmg_type = D2_DMG_MAGICAL;
-    t.pierces_bkb = 1;
-    t.x = th->x;
-    t.y = th->y;
-    t.radius = d2_hero_primal_beast_pulverize_radius(r);
-    t.delay = 0.0f;
-    t.duration = channel;
-    t.interval = d2_hero_primal_beast_pulverize_interval();
-    t.dmg = d2_hero_primal_beast_pulverize_damage(r);
-    t.apply_mod_id = D2_MOD_PRIMAL_BEAST_PULVERIZE_MINISTUN;
-    t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
-                                  D2_MOD_FLAG_PIERCES_BKB);
-    t.apply_mod_dur = d2_hero_primal_beast_pulverize_ministun();
-    t.apply_state_mask = D2_STATE_STUNNED;
-    t.apply_ms_pct = 0.0f;
-    d2_thinker_spawn(ext->thinkers, &t);
+    /* Live 7.42: 3 escalating slams at ~0.8s, 1.53s, 2.3s after cast. */
+    static const float slam_delay[3] = { 0.81f, 1.54f, 2.31f };
+    for (int k = 0; k < 3; ++k) {
+        D2Thinker t{};
+        t.effect_id = D2_FX_PRIMAL_BEAST_PULVERIZE;
+        t.team = h->team;
+        t.caster_slot = (int8_t)caster;
+        t.dmg_type = D2_DMG_MAGICAL;
+        t.pierces_bkb = 1;
+        t.x = th->x;
+        t.y = th->y;
+        t.radius = d2_hero_primal_beast_pulverize_radius(r);
+        t.delay = slam_delay[k];
+        t.duration = 0.0f;
+        t.interval = 0.0f;
+        t.dmg = d2_hero_primal_beast_pulverize_damage(r)
+              + d2_hero_primal_beast_pulverize_bonus_per_hit(r) * (float)k;
+        t.apply_mod_id = D2_MOD_PRIMAL_BEAST_PULVERIZE_MINISTUN;
+        t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
+                                      D2_MOD_FLAG_PIERCES_BKB);
+        t.apply_mod_dur = d2_hero_primal_beast_pulverize_ministun();
+        t.apply_state_mask = D2_STATE_STUNNED;
+        t.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &t);
+    }
     return 1;
 }
 

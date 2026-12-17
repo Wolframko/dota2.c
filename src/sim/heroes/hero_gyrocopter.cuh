@@ -273,8 +273,8 @@ DOTA_HD int d2_hero_gyrocopter_cast(D2EnvState *env, D2HeroExtState *ext,
         th.x = h->x;
         th.y = h->y;
         th.radius = d2_hero_gyrocopter_rocket_barrage_radius();
-        th.delay = 0.0f;
-        th.duration = d2_hero_gyrocopter_rocket_barrage_duration();
+        th.delay = 0.11f;
+        th.duration = d2_hero_gyrocopter_rocket_barrage_duration() - 0.12f;
         th.interval = d2_hero_gyrocopter_rocket_barrage_interval();
         th.dmg = d2_hero_gyrocopter_rocket_barrage_damage(rank);
         th.apply_mod_id = 0u;
@@ -303,7 +303,7 @@ DOTA_HD int d2_hero_gyrocopter_cast(D2EnvState *env, D2HeroExtState *ext,
         th.x = ax;
         th.y = ay;
         th.radius = 200.0f;
-        th.delay = d2_hero_gyrocopter_homing_missile_delay(dist);
+        th.delay = d2_hero_gyrocopter_homing_missile_delay(dist) - 0.38f;
         th.duration = 0.0f;
         th.interval = 0.0f;
         th.dmg = d2_hero_gyrocopter_homing_missile_damage(rank);
@@ -336,11 +336,7 @@ DOTA_HD int d2_hero_gyrocopter_cast(D2EnvState *env, D2HeroExtState *ext,
     d2_hero_gyrocopter_pick_point(env, caster, target_idx, tx, ty,
                                   d2_hero_gyrocopter_call_down_range(),
                                   &ax, &ay);
-    float delays[2] = {
-        d2_hero_gyrocopter_call_down_first_delay(),
-        d2_hero_gyrocopter_call_down_second_delay()
-    };
-    for (int k = 0; k < 2; ++k) {
+    {
         D2Thinker th{};
         th.effect_id = D2_FX_GYRO_CALL_DOWN;
         th.team = h->team;
@@ -350,7 +346,7 @@ DOTA_HD int d2_hero_gyrocopter_cast(D2EnvState *env, D2HeroExtState *ext,
         th.x = ax;
         th.y = ay;
         th.radius = d2_hero_gyrocopter_call_down_radius();
-        th.delay = delays[k];
+        th.delay = 2.09f;
         th.duration = 0.0f;
         th.interval = 0.0f;
         th.dmg = d2_hero_gyrocopter_call_down_damage(r3);

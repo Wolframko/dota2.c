@@ -138,7 +138,7 @@ DOTA_HD int d2_hero_ursa_cast(D2EnvState *env, D2HeroExtState *ext,
     int r = rank - 1;
 
     if (slot == 0) {
-        /* Earthshock: hop 250u, then AoE magic damage + MS slow. */
+        /* Earthshock: hop 250u, then delayed AoE magic damage + MS slow. */
         static const float dmg[4] = { 80.0f, 140.0f, 200.0f, 260.0f };
         static const float slow[4] = { -0.16f, -0.24f, -0.32f, -0.40f };
         if (r > 3) r = 3;
@@ -159,23 +159,25 @@ DOTA_HD int d2_hero_ursa_cast(D2EnvState *env, D2HeroExtState *ext,
             float hy = h->y + (dy / d) * 250.0f;
             d2_hc_blink_to(env, map, caster, hx, hy, 250.0f);
         }
-        const float rad2 = 385.0f * 385.0f;
-        for (int i = 0; i < D2_MAX_HEROES; ++i) {
-            D2Hero *e = &env->heroes[i];
-            if (!e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
-            float ex = e->x - h->x, ey = e->y - h->y;
-            if (ex * ex + ey * ey > rad2) continue;
-            d2_hc_deal_hero_damage(env, ext, caster, i, dmg[r], D2_DMG_MAGICAL, 0);
-            if (e->alive) {
-                D2Modifier m{};
-                m.mod_id = D2_MOD_URSA_EARTHSHOCK;
-                m.caster_slot = (int8_t)caster;
-                m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-                m.duration = 3.5f;
-                m.delta_ms_pct = slow[r];
-                d2_hc_apply_mod(env, ext, i, &m);
-            }
-        }
+        D2Thinker th{};
+        th.effect_id = D2_MOD_URSA_EARTHSHOCK;
+        th.team = h->team;
+        th.caster_slot = (int8_t)caster;
+        th.dmg_type = D2_DMG_MAGICAL;
+        th.pierces_bkb = 0;
+        th.x = h->x;
+        th.y = h->y;
+        th.radius = 385.0f;
+        th.delay = 0.25f;
+        th.duration = 0.0f;
+        th.interval = 0.0f;
+        th.dmg = dmg[r];
+        th.apply_mod_id = D2_MOD_URSA_EARTHSHOCK;
+        th.apply_mod_flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+        th.apply_mod_dur = 3.5f;
+        th.apply_state_mask = 0u;
+        th.apply_ms_pct = slow[r];
+        d2_thinker_spawn(ext->thinkers, &th);
         return 1;
     }
 

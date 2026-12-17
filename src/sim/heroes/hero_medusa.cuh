@@ -327,13 +327,74 @@ DOTA_HD int d2_hero_medusa_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 2) {
-        /* E: Mana Shield passive marker */
-        D2Modifier m{};
-        m.mod_id = D2_MOD_MEDUSA_MANA_SHIELD;
-        m.caster_slot = (int8_t)caster;
-        m.flags = 0u;
-        m.duration = -1.0f;
-        d2_hc_apply_mod(env, ext, caster, &m);
+        /* E: Gorgon's Grasp - delayed root + initial magic burst + rapid
+         * magical pulses over 2s (rank 4 live 7.42 values). */
+        int r4 = d2_hero_medusa_clamp4(rank);
+        int tgt = target_idx;
+        if (tgt < 0 || tgt >= D2_MAX_HEROES || !env->heroes[tgt].alive ||
+            env->heroes[tgt].max_hp <= 0.0f ||
+            env->heroes[tgt].team == h->team) {
+            tgt = d2_hero_medusa_pick_first(env, caster, -1, tx, ty, 750.0f);
+        }
+        if (tgt < 0) return 0;
+        D2Hero *te = &env->heroes[tgt];
+        float px = te->x, py = te->y;
+        static const float burst_raw[4] = { 160.0f, 200.0f, 220.0f, 240.0f };
+        static const float pulse_raw[4] = { 6.4f, 8.0f, 8.8f, 9.6f };
+        static const float root_dur[4] = { 1.4f, 1.6f, 1.8f, 2.0f };
+        int r = r4 - 1;
+        float first_delay = 1.11f;
+        /* First pulse (applies root) then initial burst at the same tick. */
+        D2Thinker tp{};
+        tp.effect_id = D2_MOD_MEDUSA_GAZE_SLOW;
+        tp.team = h->team;
+        tp.caster_slot = (int8_t)caster;
+        tp.dmg_type = D2_DMG_MAGICAL;
+        tp.pierces_bkb = 0;
+        tp.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+        tp.x = px;
+        tp.y = py;
+        tp.radius = 80.0f;
+        tp.delay = first_delay;
+        tp.duration = 0.0f;
+        tp.interval = 0.0f;
+        tp.dmg = pulse_raw[r];
+        tp.apply_mod_id = D2_MOD_MEDUSA_GAZE_SLOW;
+        tp.apply_mod_dur = root_dur[r];
+        tp.apply_state_mask = D2_STATE_ROOTED;
+        tp.apply_ms_pct = 0.0f;
+        d2_thinker_spawn(ext->thinkers, &tp);
+        D2Thinker tb{};
+        tb.effect_id = D2_MOD_MEDUSA_GAZE_PETRIFY;
+        tb.team = h->team;
+        tb.caster_slot = (int8_t)caster;
+        tb.dmg_type = D2_DMG_MAGICAL;
+        tb.pierces_bkb = 0;
+        tb.x = px;
+        tb.y = py;
+        tb.radius = 80.0f;
+        tb.delay = first_delay;
+        tb.duration = 0.0f;
+        tb.interval = 0.0f;
+        tb.dmg = burst_raw[r];
+        d2_thinker_spawn(ext->thinkers, &tb);
+        /* Remaining 9 pulses at 0.2s spacing (total 10 pulses). */
+        for (int k = 1; k < 10; ++k) {
+            D2Thinker tk{};
+            tk.effect_id = D2_MOD_MEDUSA_GAZE_SLOW;
+            tk.team = h->team;
+            tk.caster_slot = (int8_t)caster;
+            tk.dmg_type = D2_DMG_MAGICAL;
+            tk.pierces_bkb = 0;
+            tk.x = px;
+            tk.y = py;
+            tk.radius = 80.0f;
+            tk.delay = first_delay + 0.2f * (float)k;
+            tk.duration = 0.0f;
+            tk.interval = 0.0f;
+            tk.dmg = pulse_raw[r];
+            d2_thinker_spawn(ext->thinkers, &tk);
+        }
         return 1;
     }
 

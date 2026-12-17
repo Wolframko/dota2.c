@@ -167,7 +167,7 @@ DOTA_HD int d2_hero_crystal_maiden_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 1) {
-        /* Frostbite: periodic 100 magic DPS (25 per 0.25s tick) + root + disarm */
+        /* Frostbite: root + disarm, periodic 100 magic DPS (12 live ticks). */
         static const float fb_dur[4] = { 1.5f, 2.0f, 2.5f, 3.0f };
         if (rank > 4) rank = 4;
         int t = d2_hero_crystal_maiden_pick_enemy(env, caster, target_idx, tx, ty, 600.0f);
@@ -177,11 +177,32 @@ DOTA_HD int d2_hero_crystal_maiden_cast(D2EnvState *env, D2HeroExtState *ext,
         m.caster_slot = (int8_t)caster;
         m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
         m.duration = fb_dur[rank - 1];
-        m.tick_interval = 0.25f;
-        m.dot_dmg = 25.0f; /* 100 DPS / 4 ticks per second, magical */
+        m.tick_interval = 0.0f;
+        m.dot_dmg = 0.0f;
         m.dot_dmg_type = D2_DMG_MAGICAL;
         m.state_mask = D2_STATE_ROOTED | D2_STATE_DISARMED;
-        return d2_hc_apply_mod(env, ext, t, &m) ? 1 : 0;
+        int applied = d2_hc_apply_mod(env, ext, t, &m) ? 1 : 0;
+        if (applied) {
+            D2Hero *te = &env->heroes[t];
+            float px = te->x, py = te->y;
+            for (int k = 0; k < 12; ++k) {
+                D2Thinker th{};
+                th.effect_id = D2_MOD_CM_FROSTBITE;
+                th.team = h->team;
+                th.caster_slot = (int8_t)caster;
+                th.dmg_type = D2_DMG_MAGICAL;
+                th.pierces_bkb = 0;
+                th.x = px;
+                th.y = py;
+                th.radius = 100.0f;
+                th.delay = 0.31f + 0.25f * (float)k;
+                th.duration = 0.0f;
+                th.interval = 0.0f;
+                th.dmg = 25.0f;
+                d2_thinker_spawn(ext->thinkers, &th);
+            }
+        }
+        return applied;
     }
 
     if (slot == 2) {

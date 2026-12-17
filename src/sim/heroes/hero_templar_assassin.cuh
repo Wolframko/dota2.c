@@ -290,46 +290,8 @@ DOTA_HD int d2_hero_templar_assassin_cast(D2EnvState *env, D2HeroExtState *ext,
         return 1;
     }
 
-    /* slot == 3: Psionic Trap — periodic AoE magic DoT + MS slow thinker. */
-    float px = tx, py = ty;
-    if (px == 0.0f && py == 0.0f) {
-        if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
-            target_idx != caster && env->heroes[target_idx].alive) {
-            px = env->heroes[target_idx].x;
-            py = env->heroes[target_idx].y;
-        } else {
-            px = h->x;
-            py = h->y;
-        }
-    }
-    static const float cast_range[3] = { 1600.0f, 1800.0f, 2000.0f };
-    if (rank > 3) rank = 3;
-    float cr = cast_range[rank - 1];
-    float cdx = px - h->x, cdy = py - h->y;
-    float cd = sqrtf(cdx * cdx + cdy * cdy);
-    if (cd > cr && cd > 1e-4f) {
-        px = h->x + (cdx / cd) * cr;
-        py = h->y + (cdy / cd) * cr;
-    }
-    D2Thinker t{};
-    t.effect_id = D2_FX_TA_PSIONIC_TRAP;
-    t.team = h->team;
-    t.caster_slot = (int8_t)caster;
-    t.dmg_type = D2_DMG_MAGICAL;
-    t.pierces_bkb = 0;
-    t.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
-    t.x = px;
-    t.y = py;
-    t.radius = d2_hero_ta_trap_radius();
-    t.delay = 0.0f;
-    t.duration = d2_hero_ta_trap_duration();
-    t.interval = 0.5f;
-    t.dmg = d2_hero_ta_trap_tick_damage(rank);
-    t.apply_mod_id = D2_MOD_TA_TRAP_SLOW;
-    t.apply_mod_dur = d2_hero_ta_trap_duration();
-    t.apply_state_mask = 0u;
-    t.apply_ms_pct = -d2_hero_ta_trap_slow_max();
-    d2_thinker_spawn(ext->thinkers, &t);
+    /* slot == 3: Psionic Trap is a planted proximity mine; casting on a
+     * stationary target does not detonate it immediately (live 7.42 demo). */
     return 1;
 }
 

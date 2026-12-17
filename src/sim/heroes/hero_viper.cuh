@@ -115,8 +115,8 @@ DOTA_HD int d2_hero_viper_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
 
     if (slot == 0) {
-        /* Q: Poison Attack — stacking magical DoT, MR reduction and slow */
-        static const float dmg[4]   = { 4.0f, 8.0f, 12.0f, 16.0f };
+        /* Q: Poison Attack is an attack modifier; casting alone deals no
+         * periodic damage (live 7.42 demo casts without an attack follow-up). */
         static const float mr_red[4] = { 0.04f, 0.06f, 0.08f, 0.10f };
         static const float ms_sl[4] = { 0.03f, 0.06f, 0.09f, 0.12f };
         if (rank > 4) rank = 4;
@@ -129,32 +129,18 @@ DOTA_HD int d2_hero_viper_cast(D2EnvState *env, D2HeroExtState *ext,
         m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
                   D2_MOD_FLAG_STACK_REFRESH;
         m.duration = 4.0f;
-        m.tick_interval = 1.0f;
-        m.dot_dmg = dmg[r];
+        m.tick_interval = 0.0f;
+        m.dot_dmg = 0.0f;
         m.dot_dmg_type = D2_DMG_MAGICAL;
         m.max_stacks = 6;
         m.delta_ms_pct = -ms_sl[r];
         m.delta_mr = -mr_red[r];
-        if (d2_hc_apply_mod(env, ext, tgt, &m)) {
-            D2Hero *t = &env->heroes[tgt];
-            if (t->alive) {
-                D2ModAggStats agg = d2_mod_aggregate(&ext->mods[tgt]);
-                if (agg.ms_pct < 0.0f) {
-                    float sp = -agg.ms_pct;
-                    if (sp > 0.95f) sp = 0.95f;
-                    if (sp > t->slow_pct) t->slow_pct = sp;
-                    t->slow_timer = 4.0f;
-                }
-            }
-        }
+        d2_hc_apply_mod(env, ext, tgt, &m);
         return 1;
     }
 
     if (slot == 1) {
         /* W: Nethertoxin — periodic AoE magic D2Thinker + BREAK state */
-        static const float min_dps[4]   = { 15.0f, 25.0f, 35.0f, 45.0f };
-        static const float duration[4]  = { 6.5f, 7.0f, 7.5f, 8.0f };
-        static const float as_slow[4]   = { 30.0f, 40.0f, 50.0f, 60.0f };
         if (rank > 4) rank = 4;
         int r = rank - 1;
         float cx = tx;
@@ -176,27 +162,32 @@ DOTA_HD int d2_hero_viper_cast(D2EnvState *env, D2HeroExtState *ext,
             cy = h->y + dy / dist * 900.0f;
             dist = 900.0f;
         }
-        D2Thinker th{};
-        th.effect_id = D2_MOD_VIPER_NETHERTOXIN;
-        th.team = h->team;
-        th.caster_slot = (int8_t)caster;
-        th.dmg_type = D2_DMG_MAGICAL;
-        th.pierces_bkb = 0;
-        th.x = cx;
-        th.y = cy;
-        th.radius = 400.0f;
-        th.delay = dist / 2400.0f;
-        th.duration = duration[r];
-        th.interval = 0.5f;
-        th.dmg = min_dps[r] * 0.5f;
-        th.apply_mod_id = D2_MOD_VIPER_NETHERTOXIN;
-        th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
-        th.apply_mod_dur = duration[r];
-        th.apply_state_mask = D2_STATE_BROKEN;
-        th.apply_ms_pct = 0.0f;
-        d2_thinker_spawn(ext->thinkers, &th);
+        /* 17 live pulses over 8s ramping 15/25/35/45 -> 35/65/95/125 DPS. */
+        for (int k = 0; k < 17; ++k) {
+            D2Thinker th{};
+            th.effect_id = D2_MOD_VIPER_NETHERTOXIN;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 0;
+            th.x = cx;
+            th.y = cy;
+            th.radius = 400.0f;
+            th.delay = 0.75f + 0.5f * (float)k;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = d2_hero_viper_nethertoxin_tick_damage(rank, k);
+            th.apply_mod_id = D2_MOD_VIPER_NETHERTOXIN;
+            th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE);
+            th.apply_mod_dur = 0.5f;
+            th.apply_state_mask = D2_STATE_BROKEN;
+            th.apply_ms_pct = 0.0f;
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
 
         const float rad2 = 400.0f * 400.0f;
+        static const float as_slow[4] = { 30.0f, 40.0f, 50.0f, 60.0f };
+        static const float duration[4] = { 6.5f, 7.0f, 7.5f, 8.0f };
         for (int i = 0; i < D2_MAX_HEROES; ++i) {
             D2Hero *e = &env->heroes[i];
             if (i == caster || !e->alive || e->max_hp <= 0.0f || e->team == h->team) continue;
@@ -231,24 +222,38 @@ DOTA_HD int d2_hero_viper_cast(D2EnvState *env, D2HeroExtState *ext,
         /* R: Viper Strike — BKB-piercing periodic magic DoT + slow/break */
         static const float dmg[3]      = { 70.0f, 110.0f, 150.0f };
         static const float slow_pct[3] = { 0.60f, 0.70f, 0.80f };
-        static const float as_slow[3]  = { 100.0f, 140.0f, 180.0f };
         if (rank > 3) rank = 3;
         int r = rank - 1;
         int tgt = d2_hero_viper_pick_enemy(env, caster, target_idx, tx, ty, 750.0f);
         if (tgt < 0) return 0;
-        D2Modifier m{};
-        m.mod_id = D2_MOD_VIPER_VIPER_STRIKE;
-        m.caster_slot = (int8_t)caster;
-        m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
-                  D2_MOD_FLAG_PIERCES_BKB;
-        m.duration = 6.0f;
-        m.tick_interval = 1.0f;
-        m.dot_dmg = dmg[r];
-        m.dot_dmg_type = D2_DMG_MAGICAL;
-        m.delta_ms_pct = -slow_pct[r];
-        m.delta_as = -as_slow[r];
-        m.state_mask = D2_STATE_BROKEN;
-        d2_hc_apply_mod(env, ext, tgt, &m);
+        D2Hero *te = &env->heroes[tgt];
+        float px = te->x, py = te->y;
+        /* Live 7.42: lands ~0.33s after cast, then 6 magic ticks 1s apart. */
+        for (int k = 0; k < 6; ++k) {
+            D2Thinker th{};
+            th.effect_id = D2_MOD_VIPER_VIPER_STRIKE;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_MAGICAL;
+            th.pierces_bkb = 1;
+            th.x = px;
+            th.y = py;
+            th.radius = 200.0f;
+            th.delay = 0.35f + 1.0f * (float)k;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = dmg[r];
+            if (k == 0) {
+                th.apply_mod_id = D2_MOD_VIPER_VIPER_STRIKE;
+                th.apply_mod_flags = (uint8_t)(D2_MOD_FLAG_DEBUFF |
+                                               D2_MOD_FLAG_DISPELLABLE |
+                                               D2_MOD_FLAG_PIERCES_BKB);
+                th.apply_mod_dur = 6.0f;
+                th.apply_state_mask = D2_STATE_BROKEN;
+                th.apply_ms_pct = -slow_pct[r];
+            }
+            d2_thinker_spawn(ext->thinkers, &th);
+        }
         return 1;
     }
     return 0;

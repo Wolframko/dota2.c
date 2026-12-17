@@ -303,16 +303,37 @@ DOTA_HD int d2_hero_skeleton_king_cast(D2EnvState *env, D2HeroExtState *ext,
             stun.state_mask = D2_STATE_STUNNED;
             d2_hc_apply_mod(env, ext, tgt, &stun);
 
-            D2Modifier burn{};
-            burn.mod_id = D2_MOD_SK_HELLFIRE_BLAST;
-            burn.caster_slot = (int8_t)caster;
-            burn.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-            burn.duration = d2_hero_skeleton_king_hellfire_blast_debuff_duration(rank);
-            burn.tick_interval = 1.0f;
-            burn.dot_dmg = d2_hero_skeleton_king_hellfire_blast_dot(rank);
-            burn.dot_dmg_type = D2_DMG_MAGICAL;
-            burn.delta_ms_pct = -d2_hero_skeleton_king_hellfire_blast_slow_pct();
-            d2_hc_apply_mod(env, ext, tgt, &burn);
+            D2Modifier slow_m{};
+            slow_m.mod_id = D2_MOD_SK_HELLFIRE_BLAST;
+            slow_m.caster_slot = (int8_t)caster;
+            slow_m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            slow_m.duration = d2_hero_skeleton_king_hellfire_blast_debuff_duration(rank);
+            slow_m.delta_ms_pct = -d2_hero_skeleton_king_hellfire_blast_slow_pct();
+            d2_hc_apply_mod(env, ext, tgt, &slow_m);
+
+            /* Live 7.42: delayed Burn ticks begin after the stun ends. */
+            float dist = sqrtf((t->x - h->x) * (t->x - h->x) +
+                               (t->y - h->y) * (t->y - h->y));
+            float flight = dist / 1200.0f;
+            float base_delay = flight +
+                d2_hero_skeleton_king_hellfire_blast_stun(rank) + 0.01f;
+            float dot = d2_hero_skeleton_king_hellfire_blast_dot(rank);
+            for (int k = 0; k < 3; ++k) {
+                D2Thinker th{};
+                th.effect_id = D2_MOD_SK_HELLFIRE_BLAST;
+                th.team = h->team;
+                th.caster_slot = (int8_t)caster;
+                th.dmg_type = D2_DMG_MAGICAL;
+                th.pierces_bkb = 0;
+                th.x = t->x;
+                th.y = t->y;
+                th.radius = 200.0f;
+                th.delay = base_delay + 1.0f * (float)k;
+                th.duration = 0.0f;
+                th.interval = 0.0f;
+                th.dmg = dot;
+                d2_thinker_spawn(ext->thinkers, &th);
+            }
         }
         return 1;
     }

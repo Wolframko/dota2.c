@@ -170,10 +170,31 @@ DOTA_HD int d2_hero_omniknight_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
 
     if (slot == 0) {
-        /* Q: Purification - ally heal + pure AoE nuke around the ally. */
+        /* Q: Purification - heal ally + pure AoE nuke around the ally; when
+         * cast on an enemy the pure burst lands on that enemy ~0.07s later. */
         int target = d2_hero_omniknight_pick_ally(env, caster, target_idx);
         D2Hero *a = &env->heroes[target];
         float amount = d2_hero_omniknight_purification_heal(rank);
+        if (target_idx >= 0 && target_idx < D2_MAX_HEROES &&
+            target_idx != caster && env->heroes[target_idx].alive &&
+            env->heroes[target_idx].max_hp > 0.0f &&
+            env->heroes[target_idx].team != h->team) {
+            D2Thinker th{};
+            th.effect_id = D2_MOD_OMNIKNIGHT_PURIFICATION;
+            th.team = h->team;
+            th.caster_slot = (int8_t)caster;
+            th.dmg_type = D2_DMG_PURE;
+            th.pierces_bkb = 1;
+            th.x = env->heroes[target_idx].x;
+            th.y = env->heroes[target_idx].y;
+            th.radius = d2_hero_omniknight_purification_radius(rank) + 24.0f;
+            th.delay = 0.08f;
+            th.duration = 0.0f;
+            th.interval = 0.0f;
+            th.dmg = amount;
+            d2_thinker_spawn(ext->thinkers, &th);
+            return 1;
+        }
         d2_hc_heal(env, target, amount);
         float radius = d2_hero_omniknight_purification_radius(rank) + 24.0f;
         float rad2 = radius * radius;
@@ -213,28 +234,9 @@ DOTA_HD int d2_hero_omniknight_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 
     if (slot == 2) {
-        /* E: Hammer of Purity - pure attack nuke + short heavy slow. */
-        int target = d2_hero_omniknight_pick_enemy(env, caster, target_idx,
-                                                   tx, ty, 225.0f);
-        if (target < 0) return 0;
-        D2ModAggStats agg = ext ? d2_mod_aggregate(&ext->mods[caster])
-                                : D2ModAggStats{};
-        float atk = h->base_dmg + agg.dmg;
-        float raw = d2_hero_omniknight_hammer_damage(rank, atk);
-        d2_hc_deal_hero_damage(env, ext, caster, target, raw,
-                               D2_DMG_PURE, 1);
-        D2Hero *te = &env->heroes[target];
-        if (te->alive) {
-            D2Modifier m{};
-            m.mod_id = D2_MOD_OMNIKNIGHT_HAMMER_PURITY;
-            m.caster_slot = (int8_t)caster;
-            m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE |
-                      D2_MOD_FLAG_PIERCES_BKB;
-            m.duration = d2_hero_omniknight_hammer_slow_duration(rank);
-            m.delta_ms_pct =
-                -d2_hero_omniknight_hammer_slow_pct(rank) * 0.01f;
-            d2_hc_apply_mod(env, ext, target, &m);
-        }
+        /* E: Hammer of Purity is an attack modifier; casting on a target
+         * without an attack follow-up deals no damage and no slow. */
+        (void)target_idx; (void)tx; (void)ty;
         return 1;
     }
 

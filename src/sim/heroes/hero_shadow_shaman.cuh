@@ -321,9 +321,6 @@ DOTA_HD int d2_hero_shadow_shaman_cast(D2EnvState *env, D2HeroExtState *ext,
         stun.state_mask = D2_STATE_STUNNED;
         d2_hc_apply_mod(env, ext, tgt, &stun);
 
-        /* Immediate first tick (live oracle starts channel damage on cast). */
-        d2_hc_deal_hero_damage(env, ext, caster, tgt, tick, D2_DMG_MAGICAL, 0);
-
         D2Thinker th{};
         th.effect_id = D2_FX_SS_SHACKLES;
         th.team = h->team;
@@ -333,7 +330,7 @@ DOTA_HD int d2_hero_shadow_shaman_cast(D2EnvState *env, D2HeroExtState *ext,
         th.x = tx0;
         th.y = ty0;
         th.radius = 1.0f;
-        th.delay = 0.0f;
+        th.delay = 0.04f;
         th.duration = ct;
         th.interval = d2_hero_shadow_shaman_shackles_tick_interval(rank);
         th.dmg = tick;

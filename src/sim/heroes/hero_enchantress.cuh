@@ -216,23 +216,13 @@ DOTA_HD int d2_hero_enchantress_cast(D2EnvState *env, D2HeroExtState *ext,
     if (rank <= 0) return 0;
 
     if (slot == 0) {
-        /* Q: Impetus - distance-scaled pure bonus attack/cast damage. */
+        /* Q: Impetus is an attack modifier; casting alone deals no damage. */
         D2Modifier mark{};
         mark.mod_id = D2_MOD_ENCHANTRESS_IMPETUS;
         mark.caster_slot = (int8_t)caster;
         mark.flags = 0u;
         mark.duration = -1.0f;
         d2_hc_apply_mod(env, ext, caster, &mark);
-        int target = d2_hero_enchantress_pick_enemy(
-            env, caster, target_idx, tx, ty,
-            d2_hero_enchantress_impetus_distance_cap(rank));
-        if (target < 0) return 1;
-        D2Hero *t = &env->heroes[target];
-        float dx = t->x - h->x, dy = t->y - h->y;
-        float dist = sqrtf(dx * dx + dy * dy);
-        float raw = d2_hero_enchantress_impetus_damage(rank, dist);
-        d2_hc_deal_hero_damage(env, ext, caster, target, raw,
-                               D2_DMG_PURE, 0);
         return 1;
     }
 
