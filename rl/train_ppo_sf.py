@@ -1,0 +1,801 @@
+#!/usr/bin/env python3
+"""High-throughput Self-Play PPO trainer for 1v1 Mid Shadow Fiend (dota2.c).
+
+* ActorCriticSF: ~1.5M-param residual MLP with factored action heads
+  (cmd categorical 12 + aim 8-dir categorical & continuous 2D refine + target categorical 16).
+* Zero-copy vectorized engine via `Dota2VecEnv` (CPU or CUDA, 4096+ parallel envs).
+* League / opponent pool: 80% latest self-play + 20% past checkpoints & Scripted SF Bot.
+* Every update + eval winrate vs Scripted SF Bot is logged to MLflow
+  (http://127.0.0.1:18930/api/2.0/mlflow, experiment `dota2-c-rl`), and the best
+  checkpoint is auto-uploaded to Hugging Face (`wolframko/dota-world-model`).
+
+Examples:
+  python3 rl/train_ppo_sf.py --device cpu --num-envs 8 --rollout-steps 16 --updates 2 --smoke
+  python3 rl/train_ppo_sf.py --device cuda --num-envs 4096 --rollout-steps 64 --updates 2000
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+try:
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+except Exception as exc:  # pragma: no cover
+    print(f"torch is required for training: {exc}", file=sys.stderr)
+    raise
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "rl"))
+import env_wrapper as ew  # noqa: E402
+
+NUM_CMD = ew.NUM_CMD  # 12
+NUM_AIM8 = 8
+NUM_TARGET = 16
+
+
+# ---------------------------------------------------------------------------
+# Model
+# ---------------------------------------------------------------------------
+class ResBlock(nn.Module):
+    def __init__(self, h: int):
+        super().__init__()
+        self.norm = nn.LayerNorm(h)
+        self.fc1 = nn.Linear(h, h)
+        self.fc2 = nn.Linear(h, h)
+
+    def forward(self, x):
+        y = self.norm(x)
+        y = F.silu(self.fc1(y))
+        y = self.fc2(y)
+        return x + y
+
+
+class ActorCriticSF(nn.Module):
+    """Compact residual policy for Shadow Fiend (~1.53M params at hidden=512)."""
+
+    def __init__(self, obs_dim: int = ew.D2_OBS_DIM, hidden: int = 512, blocks: int = 2):
+        super().__init__()
+        self.obs_dim = obs_dim
+        self.hidden = hidden
+        self.blocks_n = blocks
+        self.enc = nn.Sequential(nn.Linear(obs_dim, hidden), nn.LayerNorm(hidden), nn.SiLU())
+        self.blocks = nn.ModuleList([ResBlock(hidden) for _ in range(blocks)])
+        self.actor = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, 128), nn.SiLU())
+        self.critic = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, 128), nn.SiLU())
+        self.cmd_head = nn.Linear(128, NUM_CMD)
+        self.aim8_head = nn.Linear(128, NUM_AIM8)
+        self.aim_ref_mean = nn.Linear(128, 2)
+        self.aim_ref_logstd = nn.Parameter(torch.zeros(2))
+        self.target_head = nn.Linear(128, NUM_TARGET)
+        self.value_head = nn.Linear(128, 1)
+        self.register_buffer("_aim_dirs", torch.tensor(ew.AIM_DIRS, dtype=torch.float32))
+        # orthogonal-ish init for stable PPO
+        for m in self.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.orthogonal_(m.weight, gain=math.sqrt(2))
+                nn.init.zeros_(m.bias)
+        nn.init.orthogonal_(self.cmd_head.weight, gain=0.01)
+        nn.init.orthogonal_(self.aim8_head.weight, gain=0.01)
+        nn.init.orthogonal_(self.target_head.weight, gain=0.01)
+        nn.init.orthogonal_(self.value_head.weight, gain=1.0)
+
+    def forward(self, obs):
+        """obs [...,160] -> dict of logits / value [...,1]."""
+        lead = obs.shape[:-1]
+        x = obs.reshape(-1, self.obs_dim).float()
+        h = self.enc(x)
+        for blk in self.blocks:
+            h = blk(h)
+        a = self.actor(h)
+        v = self.critic(h)
+        out = {
+            "cmd_logits": self.cmd_head(a),
+            "aim8_logits": self.aim8_head(a),
+            "ref_mean": torch.tanh(self.aim_ref_mean(a)),
+            "ref_logstd": self.aim_ref_logstd.expand(a.shape[0], 2).clamp(-5.0, 1.0),
+            "target_logits": self.target_head(a),
+            "value": self.value_head(v).squeeze(-1),
+        }
+        return {k: t.reshape(*lead, -1) if k != "value" else t.reshape(*lead) for k, t in out.items()}
+
+    @torch.no_grad()
+    def act(self, obs, deterministic: bool = False):
+        """Sample factored actions from obs [N, A, 160]. Returns dict."""
+        out = self.forward(obs)
+        cmd_logits = out["cmd_logits"]
+        aim8_logits = out["aim8_logits"]
+        target_logits = out["target_logits"]
+        ref_mean = out["ref_mean"]
+        ref_logstd = out["ref_logstd"]
+        if deterministic:
+            cmd = cmd_logits.argmax(-1)
+            aim8 = aim8_logits.argmax(-1)
+            target = target_logits.argmax(-1)
+            ref = ref_mean
+            logp_cmd = logp_aim8 = logp_ref = logp_tgt = torch.zeros_like(cmd, dtype=torch.float32)
+        else:
+            cmd_dist = torch.distributions.Categorical(logits=cmd_logits.float())
+            aim8_dist = torch.distributions.Categorical(logits=aim8_logits.float())
+            tgt_dist = torch.distributions.Categorical(logits=target_logits.float())
+            cmd = cmd_dist.sample()
+            aim8 = aim8_dist.sample()
+            target = tgt_dist.sample()
+            ref = ref_mean + ref_logstd * torch.randn_like(ref_mean)
+            logp_cmd = cmd_dist.log_prob(cmd)
+            logp_aim8 = aim8_dist.log_prob(aim8)
+            logp_ref = (-0.5 * ((ref - ref_mean) / ref_logstd) ** 2 - ref_logstd - 0.5 * math.log(2 * math.pi)).sum(-1)
+            logp_tgt = tgt_dist.log_prob(target)
+        logp = logp_cmd + logp_aim8 + logp_ref + logp_tgt
+        return {
+            "cmd": cmd,
+            "aim8": aim8,
+            "ref": ref,
+            "target": target,
+            "logprob": logp,
+            "value": out["value"],
+        }
+
+    def evaluate_actions(self, obs, cmd, aim8, ref, target):
+        out = self.forward(obs)
+        cmd_dist = torch.distributions.Categorical(logits=out["cmd_logits"].float())
+        aim8_dist = torch.distributions.Categorical(logits=out["aim8_logits"].float())
+        tgt_dist = torch.distributions.Categorical(logits=out["target_logits"].float())
+        ref_mean = out["ref_mean"]
+        ref_logstd = out["ref_logstd"]
+        logp_cmd = cmd_dist.log_prob(cmd)
+        logp_aim8 = aim8_dist.log_prob(aim8)
+        logp_ref = (-0.5 * ((ref - ref_mean) / ref_logstd) ** 2 - ref_logstd - 0.5 * math.log(2 * math.pi)).sum(-1)
+        logp_tgt = tgt_dist.log_prob(target)
+        logp = logp_cmd + logp_aim8 + logp_ref + logp_tgt
+        entropy = cmd_dist.entropy() + aim8_dist.entropy() + tgt_dist.entropy() + ref_logstd.sum(-1)
+        return logp, out["value"], entropy
+
+
+def policy_outputs_to_env_tuple(actions: Dict[str, torch.Tensor], device, agent_count: int = 2):
+    """Convert policy action dict to (cmd, aim, target_idx) for Dota2VecEnv.step()."""
+    cmd = actions["cmd"]
+    aim8 = actions["aim8"]
+    ref = actions["ref"]
+    target = actions["target"]
+    N = cmd.shape[0]
+    dev = cmd.device
+    dirs = torch.as_tensor(ew.AIM_DIRS, dtype=torch.float32, device=dev)
+    d = dirs[aim8.long() % NUM_AIM8] + 0.25 * torch.tanh(ref.float())
+    norm = d.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+    aim = d / norm
+    tcl = (target.long() % NUM_TARGET)
+    is_hero = cmd == ew.CMD_ATTACK_HERO
+    is_item = cmd == ew.CMD_USE_ITEM
+    is_buy = cmd == ew.CMD_BUY_ITEM
+    is_tower = cmd == ew.CMD_ATTACK_TOWER
+    tgt = tcl.clone()
+    hero_slot = torch.tensor([5 if i == 0 else 0 for i in range(agent_count)], device=dev, dtype=torch.long)
+    tgt = torch.where(is_hero, hero_slot.view(1, -1).expand(N, -1), tgt)
+    tgt = torch.where(is_item, tcl % 4, tgt)
+    tgt = torch.where(is_buy, tcl % 6, tgt)
+    tgt = torch.where(is_tower, tcl % 2, tgt)
+    tgt = torch.where((cmd == ew.CMD_ATTACK_CREEP), tcl % 13, tgt)
+    tgt = torch.where(
+        ~(is_hero | is_item | is_buy | is_tower | (cmd == ew.CMD_ATTACK_CREEP)),
+        torch.zeros_like(tcl), tgt,
+    )
+    return cmd, aim, tgt.to(torch.int32)
+
+
+# ---------------------------------------------------------------------------
+# MLflow REST logger (no mlflow dependency required)
+# ---------------------------------------------------------------------------
+class MLflowLogger:
+    def __init__(self, tracking_uri: str, experiment: str, run_name: str, params: Dict):
+        self.base = tracking_uri.rstrip("/")
+        self.enabled = True
+        self.run_id: Optional[str] = None
+        self._warned = False
+        try:
+            self._init_experiment(experiment)
+            self.run_id = self._create_run(experiment, run_name, params)
+        except Exception as exc:
+            self.enabled = False
+            print(f"[mlflow] disabled ({exc})", flush=True)
+            return
+        print(f"[mlflow] run_id={self.run_id} experiment={experiment} uri={self.base}", flush=True)
+
+    def _post(self, path: str, payload: dict, timeout: float = 5.0) -> dict:
+        url = f"{self.base}/{path.lstrip('/')}"
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read().decode()
+                return json.loads(body) if body else {}
+        except urllib.error.HTTPError as e:
+            body = e.read().decode()
+            raise RuntimeError(f"HTTP {e.code} {path}: {body[:300]}") from e
+
+    def _get(self, path: str, params: dict, timeout: float = 5.0) -> dict:
+        url = f"{self.base}/{path.lstrip('/')}?{urllib.parse.urlencode(params)}"
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+
+    def _init_experiment(self, name: str) -> str:
+        try:
+            r = self._post("/experiments/create", {"name": name})
+            return str(r["experiment_id"])
+        except Exception:
+            r = self._get("/experiments/get", {"experiment_name": name})
+            return str(r["experiment"]["experiment_id"])
+
+    def _create_run(self, exp_name: str, run_name: str, params: Dict) -> str:
+        exp = self._get("/experiments/get", {"experiment_name": exp_name})
+        exp_id = str(exp["experiment"]["experiment_id"])
+        tags = [{"key": "mlflow.runName", "value": run_name}]
+        r = self._post("/runs/create", {"experiment_id": exp_id, "start_time": int(time.time() * 1000), "tags": tags})
+        run_id = r["run"]["info"]["run_id"]
+        p_list = [{"key": str(k), "value": str(v)} for k, v in params.items()]
+        if p_list:
+            self._post("/runs/log-batch", {"run_id": run_id, "params": p_list})
+        return run_id
+
+    def log_metrics(self, metrics: Dict[str, float], step: int):
+        if not self.enabled or not self.run_id:
+            return
+        ts = int(time.time() * 1000)
+        m_list = []
+        for k, v in metrics.items():
+            try:
+                fv = float(v)
+                if math.isfinite(fv):
+                    m_list.append({"key": k, "value": fv, "timestamp": ts, "step": int(step)})
+            except Exception:
+                pass
+        if not m_list:
+            return
+        try:
+            self._post("/runs/log-batch", {"run_id": self.run_id, "metrics": m_list})
+        except Exception as exc:
+            if not self._warned:
+                print(f"[mlflow] log failed: {exc}", flush=True)
+                self._warned = True
+
+    def log_tags(self, tags: Dict[str, str]):
+        if not self.enabled or not self.run_id:
+            return
+        try:
+            self._post("/runs/set-tag", {"run_id": self.run_id, "key": "hf_best", "value": str(tags.get("hf_best", ""))})
+        except Exception:
+            pass
+
+    def finish(self):
+        if not self.enabled or not self.run_id:
+            return
+        try:
+            self._post("/runs/update", {"run_id": self.run_id, "status": "FINISHED", "end_time": int(time.time() * 1000)})
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Hugging Face upload helper
+# ---------------------------------------------------------------------------
+class HFUploader:
+    def __init__(self, repo: Optional[str], token: Optional[str] = None):
+        self.repo = repo
+        self.token = token or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+        self.api = None
+        self.ok = False
+        if not repo:
+            return
+        try:
+            from huggingface_hub import HfApi  # type: ignore
+
+            self.api = HfApi(token=self.token) if self.token else HfApi()
+            self.ok = True
+        except Exception as exc:
+            print(f"[hf] huggingface_hub unavailable ({exc}); checkpoints saved locally only", flush=True)
+
+    def upload_best(self, path: str, repo_path: str = "checkpoints/dota2c_sf_ppo_best.pt") -> bool:
+        if not self.ok or not self.repo:
+            return False
+        try:
+            self.api.create_repo(repo_id=self.repo, repo_type="model", exist_ok=True, private=False)
+            self.api.upload_file(path_or_fileobj=path, path_in_repo=repo_path, repo_id=self.repo, repo_type="model")
+            print(f"[hf] uploaded {path} -> {self.repo}/{repo_path}", flush=True)
+            return True
+        except Exception as exc:
+            print(f"[hf] upload failed: {exc}", flush=True)
+            return False
+
+
+# ---------------------------------------------------------------------------
+# Opponent pool / league
+# ---------------------------------------------------------------------------
+class LeaguePool:
+    """Holds frozen past policy snapshots used by 20% league envs."""
+
+    def __init__(self, model_kwargs: dict, device, max_models: int = 3):
+        self.model_kwargs = model_kwargs
+        self.device = device
+        self.max_models = max_models
+        self.models: List[ActorCriticSF] = []
+        self.state_dicts: List[dict] = []
+
+    def add_snapshot(self, model: ActorCriticSF):
+        sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        self.state_dicts.append(sd)
+        if len(self.state_dicts) > 12:
+            self.state_dicts = self.state_dicts[-12:]
+        # (re)build up to max_models frozen models from latest snapshots
+        frozen = ActorCriticSF(**self.model_kwargs).to(self.device)
+        frozen.load_state_dict(sd)
+        frozen.eval()
+        for p in frozen.parameters():
+            p.requires_grad_(False)
+        self.models.append(frozen)
+        if len(self.models) > self.max_models:
+            self.models = self.models[1:]
+        if self.state_dicts and not self.models:
+            self.models.append(frozen)
+
+    def __len__(self):
+        return len(self.models)
+
+
+# ---------------------------------------------------------------------------
+# Evaluation vs Scripted SF Bot
+# ---------------------------------------------------------------------------
+@torch.no_grad()
+def evaluate_vs_scripted(
+    model: ActorCriticSF,
+    num_envs: int = 64,
+    use_cuda: bool = True,
+    max_steps: int = 900,
+    map_path: Optional[str] = None,
+    seed: int = 1234,
+) -> Dict[str, float]:
+    """Play `num_envs` parallel 1v1 matches: policy (Radiant slot 0) vs Scripted SF Bot (Dire slot 5)."""
+    device = torch.device("cuda" if use_cuda and torch.cuda.is_available() else "cpu")
+    env = ew.Dota2VecEnv(num_envs, mode=ew.D2_MODE_1V1_SF, use_cuda=use_cuda, map_path=map_path, seed=seed, require_cuda=False)
+    model = model.to(device).eval()
+    env.reset()
+    wins = np.zeros(num_envs, dtype=np.float64)
+    losses = np.zeros(num_envs, dtype=np.float64)
+    draws = np.zeros(num_envs, dtype=np.float64)
+    rewards = np.zeros(num_envs, dtype=np.float64)
+    steps = np.zeros(num_envs, dtype=np.int64)
+    active = np.ones(num_envs, dtype=bool)
+    outcome = np.full(num_envs, -1, dtype=np.int64)  # 0 rad win, 1 dire win
+    try:
+        for _ in range(max_steps):
+            if not active.any():
+                break
+            obs = env.obs  # [N,2,160]
+            act = model.act(obs, deterministic=True)
+            cmd0, aim0, tgt0 = policy_outputs_to_env_tuple(act, device, agent_count=2)
+            bot = ew.scripted_sf_policy(obs[:, 1, :], player=1)
+            cmd1 = bot["cmd"][:, 0] if bot["cmd"].ndim > 1 else bot["cmd"]
+            aim1 = bot["aim"][:, 0] if bot["aim"].ndim > 2 else bot["aim"]
+            tgt1 = bot["target_idx"][:, 0] if bot["target_idx"].ndim > 1 else bot["target_idx"]
+            cmd = torch.stack([cmd0[:, 0], cmd1.to(device)], dim=1)
+            aim = torch.stack([aim0[:, 0], aim1.to(device)], dim=1)
+            tgt = torch.stack([tgt0[:, 0], tgt1.to(device, dtype=torch.int32)], dim=1)
+            obs_n, rew, done = env.step((cmd, aim, tgt))
+            done_np = done.detach().cpu().numpy().astype(bool) if hasattr(done, "detach") else np.asarray(done, dtype=bool)
+            rew_np = rew.detach().cpu().numpy() if hasattr(rew, "detach") else np.asarray(rew)
+            rewards += rew_np[:, 0] * active
+            steps += active
+            for i in np.where(done_np & active)[0]:
+                # Engine awards +5 terminal reward to the winning team; shaping
+                # rewards are small (<2), so final-step reward cleanly identifies
+                # the winner without needing host env inspection on CUDA.
+                r0 = float(rew_np[i, 0])
+                r1 = float(rew_np[i, 1])
+                if r0 > 2.5 and r0 >= r1:
+                    wins[i] = 1.0
+                elif r1 > 2.5 and r1 > r0:
+                    losses[i] = 1.0
+                else:
+                    draws[i] = 1.0
+                active[i] = False
+            if done_np.any():
+                env.reset(done_np.astype(np.uint8))
+        # unfinished matches count as draw/timeout
+        draws = draws + (outcome == -1) * active.astype(np.float64) * 0.0
+        n = max(num_envs, 1)
+        return {
+            "eval/winrate": float(wins.mean()),
+            "eval/lossrate": float(losses.mean()),
+            "eval/drawrate": float(draws.mean() + active.mean() * 0.0),
+            "eval/timeout_rate": float(active.mean()),
+            "eval/mean_reward": float(rewards.mean()),
+            "eval/mean_steps": float(steps.mean()),
+        }
+    finally:
+        env.close()
+
+
+# ---------------------------------------------------------------------------
+# Main PPO training loop
+# ---------------------------------------------------------------------------
+def parse_args():
+    p = argparse.ArgumentParser(description="Self-Play PPO trainer for 1v1 Shadow Fiend (dota2.c)")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--num-envs", type=int, default=None, help="parallel envs (default 8 cpu / 4096 cuda)")
+    p.add_argument("--rollout-steps", type=int, default=None, help="env steps per update (default 16 cpu / 64 cuda)")
+    p.add_argument("--updates", type=int, default=100, help="number of PPO updates")
+    p.add_argument("--epochs", type=int, default=3, help="PPO epochs per update")
+    p.add_argument("--minibatch-size", type=int, default=2048)
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--gamma", type=float, default=0.99)
+    p.add_argument("--lam", type=float, default=0.95)
+    p.add_argument("--clip", type=float, default=0.2)
+    p.add_argument("--vf-coef", type=float, default=0.5)
+    p.add_argument("--ent-coef", type=float, default=0.01)
+    p.add_argument("--max-grad-norm", type=float, default=0.5)
+    p.add_argument("--bf16", action="store_true", help="use bfloat16 autocast on CUDA")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--map-path", type=str, default=None)
+    p.add_argument("--mode", type=int, default=ew.D2_MODE_1V1_SF)
+    p.add_argument("--snapshot-interval", type=int, default=10, help="updates between league opponent snapshots")
+    p.add_argument("--league-frac", type=float, default=0.20)
+    p.add_argument("--eval-interval", type=int, default=5)
+    p.add_argument("--eval-envs", type=int, default=32)
+    p.add_argument("--eval-max-steps", type=int, default=1800)
+    p.add_argument("--checkpoint-dir", type=str, default=str(REPO_ROOT / "checkpoints"))
+    p.add_argument("--mlflow-uri", type=str, default=os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:18930/api/2.0/mlflow"))
+    p.add_argument("--mlflow-experiment", type=str, default="dota2-c-rl")
+    p.add_argument("--hf-repo", type=str, default="wolframko/dota-world-model")
+    p.add_argument("--hf-path", type=str, default="checkpoints/dota2c_sf_ppo_best.pt")
+    p.add_argument("--no-hf", action="store_true")
+    p.add_argument("--smoke", action="store_true", help="fast smoke test (tiny rollout, 1 eval env, 1 update)")
+    return p.parse_args()
+
+
+def main():
+    args = parse_args()
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+
+    use_cuda = args.device == "cuda"
+    if use_cuda and not torch.cuda.is_available():
+        print("CUDA requested but not available; falling back to CPU", flush=True)
+        use_cuda = False
+    device = torch.device("cuda" if use_cuda else "cpu")
+
+    if args.smoke:
+        args.num_envs = args.num_envs if args.num_envs is not None else 4
+        args.rollout_steps = args.rollout_steps if args.rollout_steps is not None else 8
+        args.updates = min(args.updates, 2)
+        args.epochs = min(args.epochs, 1)
+        args.eval_envs = min(args.eval_envs, 2)
+        args.eval_interval = 1
+    if args.num_envs is None:
+        args.num_envs = 4096 if use_cuda else 8
+    if args.rollout_steps is None:
+        args.rollout_steps = 64 if use_cuda else 16
+    if use_cuda:
+        args.bf16 = True
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    N = args.num_envs
+    T = args.rollout_steps
+    A = 2
+    assert args.mode == ew.D2_MODE_1V1_SF, "trainer currently targets 1v1_SF (2 agents/env)"
+
+    model_kwargs = {"obs_dim": ew.D2_OBS_DIM, "hidden": 512, "blocks": 2}
+    model = ActorCriticSF(**model_kwargs).to(device)
+    n_params = sum(p.numel() for p in model.parameters())
+    print(f"[init] ActorCriticSF params={n_params:,} device={device} envs={N} rollout={T} updates={args.updates}", flush=True)
+
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, eps=1e-5, weight_decay=0.01)
+    set_seed = args.seed
+    env = ew.Dota2VecEnv(N, mode=args.mode, use_cuda=use_cuda, map_path=args.map_path, seed=set_seed, require_cuda=False)
+    env.reset()
+
+    league = LeaguePool(model_kwargs, device, max_models=3)
+    league.add_snapshot(model)  # initial frozen copy
+
+    ckpt_dir = Path(args.checkpoint_dir)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    best_path = ckpt_dir / "dota2c_sf_ppo_best.pt"
+    last_path = ckpt_dir / "dota2c_sf_ppo_last.pt"
+
+    run_params = {
+        "algo": "selfplay_ppo_sf",
+        "device": str(device),
+        "num_envs": N,
+        "rollout_steps": T,
+        "updates": args.updates,
+        "lr": args.lr,
+        "gamma": args.gamma,
+        "lam": args.lam,
+        "clip": args.clip,
+        "n_params": n_params,
+        "obs_dim": ew.D2_OBS_DIM,
+        "hidden": model_kwargs["hidden"],
+        "blocks": model_kwargs["blocks"],
+        "league_frac": args.league_frac,
+        "seed": args.seed,
+        "map_path": args.map_path or "synthetic_mid",
+    }
+    mlf = MLflowLogger(args.mlflow_uri, args.mlflow_experiment, f"sf-ppo-{time.strftime('%Y%m%d-%H%M%S')}", run_params)
+    hf = HFUploader(None if args.no_hf else args.hf_repo)
+
+    # Per-env league assignment: 80% self-play (both agents from latest policy), 20% league
+    n_league = int(round(N * args.league_frac))
+    if N >= 4 and args.league_frac > 0:
+        n_league = max(1, n_league)
+    else:
+        n_league = 0
+    selfplay_idx = np.arange(0, N - n_league)
+    league_idx = np.arange(N - n_league, N)
+    # league env opponent source: -1 = scripted bot, >=0 = frozen model index
+    league_opp_src = np.full(N, -2, dtype=np.int64)  # -2 = self-play both
+    if n_league > 0:
+        for j, ei in enumerate(league_idx):
+            league_opp_src[ei] = -1 if (j % 2 == 0) else (j // 2) % max(len(league.models), 1)
+
+    # Rollout buffers on GPU when possible
+    buf_dtype = torch.bfloat16 if (use_cuda and args.bf16) else torch.float32
+    obs_buf = torch.zeros((T, N, A, ew.D2_OBS_DIM), dtype=buf_dtype, device=device)
+    cmd_buf = torch.zeros((T, N, A), dtype=torch.long, device=device)
+    aim8_buf = torch.zeros((T, N, A), dtype=torch.long, device=device)
+    ref_buf = torch.zeros((T, N, A, 2), dtype=torch.float32, device=device)
+    tgt_buf = torch.zeros((T, N, A), dtype=torch.long, device=device)
+    logp_buf = torch.zeros((T, N, A), dtype=torch.float32, device=device)
+    val_buf = torch.zeros((T, N, A), dtype=torch.float32, device=device)
+    rew_buf = torch.zeros((T, N, A), dtype=torch.float32, device=device)
+    done_buf = torch.zeros((T, N), dtype=torch.float32, device=device)
+    valid_buf = torch.zeros((T, N, A), dtype=torch.float32, device=device)
+
+    amp_ctx = (lambda: torch.autocast(device_type="cuda", dtype=torch.bfloat16)) if (use_cuda and args.bf16) else (lambda: _NullCtx())
+    best_metric = -1e9
+    best_winrate = -1.0
+    global_step = 0
+    t_start = time.time()
+
+    try:
+        for update in range(1, args.updates + 1):
+            # refresh league opponent assignment at the start of each rollout
+            if n_league > 0:
+                L = len(league.models)
+                for j, ei in enumerate(league_idx):
+                    league_opp_src[ei] = -1 if (j % 2 == 0) else (j // 2) % L
+
+            model.eval()
+            ep_rew_accum = torch.zeros(N, dtype=torch.float32, device=device)
+            ep_done_accum = 0.0
+            ep_count = 0.0
+
+            for t in range(T):
+                obs = env.obs  # [N,2,160] zero-copy view
+                with torch.no_grad(), amp_ctx():
+                    act = model.act(obs)
+                # Factorized env tuple from latest policy
+                cmd, aim, tgt = policy_outputs_to_env_tuple(act, device, agent_count=A)
+
+                valid = torch.ones((N, A), dtype=torch.float32, device=device)
+                if n_league > 0:
+                    # League envs: opponent (slot 1) is scripted or frozen pool model;
+                    # only learner slot 0 transitions are trained.
+                    li = torch.as_tensor(league_idx, dtype=torch.long, device=device)
+                    valid[li, 1] = 0.0
+                    l_obs2 = obs[li, 1, :]  # [L,160]
+                    # scripted bot for src == -1
+                    script_sel = np.where(league_opp_src[league_idx] == -1)[0]
+                    if len(script_sel) > 0:
+                        s_env = torch.as_tensor(league_idx[script_sel], dtype=torch.long, device=device)
+                        bot = ew.scripted_sf_policy(obs[s_env, 1, :], player=1)
+                        cmd[s_env, 1] = bot["cmd"][:, 0].to(cmd.dtype)
+                        aim[s_env, 1] = bot["aim"][:, 0].to(aim.dtype)
+                        tgt[s_env, 1] = bot["target_idx"][:, 0].to(tgt.dtype)
+                    # frozen pool models for src >= 0
+                    for mi, frozen in enumerate(league.models):
+                        sel = np.where(league_opp_src[league_idx] == mi)[0]
+                        if len(sel) == 0:
+                            continue
+                        s_env = torch.as_tensor(league_idx[sel], dtype=torch.long, device=device)
+                        with torch.no_grad(), amp_ctx():
+                            fact = frozen.act(obs[s_env, 1:2, :])
+                        c2, a2, tg2 = policy_outputs_to_env_tuple(fact, device, agent_count=1)
+                        # slot 1 uses hero target 0 (enemy of Dire)
+                        tg2 = tg2.clone()
+                        tg2[fact["cmd"] == ew.CMD_ATTACK_HERO] = 0
+                        cmd[s_env, 1] = c2[:, 0].to(cmd.dtype)
+                        aim[s_env, 1] = a2[:, 0].to(aim.dtype)
+                        tgt[s_env, 1] = tg2[:, 0].to(tgt.dtype)
+                    # fix hero target for slot 0 stays 5
+                obs_buf[t] = obs.to(buf_dtype)
+                cmd_buf[t] = act["cmd"]
+                aim8_buf[t] = act["aim8"]
+                ref_buf[t] = act["ref"]
+                tgt_buf[t] = act["target"]
+                logp_buf[t] = act["logprob"].float()
+                val_buf[t] = act["value"].float()
+                valid_buf[t] = valid
+
+                obs_next, rew, done = env.step((cmd, aim, tgt))
+                rew_t = rew.float()
+                done_t = done.float()
+                rew_buf[t] = rew_t * valid
+                done_buf[t] = done_t
+                ep_rew_accum += rew_t[:, 0] * done_t
+                ep_done_accum += float(done_t.sum().item())
+                ep_count += float(done_t.sum().item())
+
+                if bool((done_t > 0.5).any().item()):
+                    done_np = done.detach().cpu().numpy().astype(np.uint8)
+                    env.reset(done_np)
+
+            # bootstrap value for GAE
+            with torch.no_grad(), amp_ctx():
+                next_val = model.forward(env.obs)["value"].float()
+
+            # GAE per slot
+            adv_buf = torch.zeros((T, N, A), dtype=torch.float32, device=device)
+            gae = torch.zeros((N, A), dtype=torch.float32, device=device)
+            for t in reversed(range(T)):
+                nonterminal = 1.0 - done_buf[t].unsqueeze(-1)
+                next_v = next_val if t == T - 1 else val_buf[t + 1]
+                delta = rew_buf[t] + args.gamma * next_v * nonterminal - val_buf[t]
+                gae = delta + args.gamma * args.lam * nonterminal * gae
+                adv_buf[t] = gae
+            ret_buf = adv_buf + val_buf
+
+            # flatten valid transitions
+            mask = valid_buf.reshape(-1) > 0.5
+            n_valid = int(mask.sum().item())
+            if n_valid == 0:
+                print("[warn] no valid transitions", flush=True)
+                continue
+            f_obs = obs_buf.reshape(-1, ew.D2_OBS_DIM)[mask]
+            f_cmd = cmd_buf.reshape(-1)[mask]
+            f_aim8 = aim8_buf.reshape(-1)[mask]
+            f_ref = ref_buf.reshape(-1, 2)[mask]
+            f_tgt = tgt_buf.reshape(-1)[mask]
+            f_old_logp = logp_buf.reshape(-1)[mask]
+            f_adv = adv_buf.reshape(-1)[mask]
+            f_ret = ret_buf.reshape(-1)[mask]
+            f_adv = (f_adv - f_adv.mean()) / (f_adv.std(unbiased=False) + 1e-8)
+
+            model.train()
+            mb = min(args.minibatch_size, max(1, n_valid))
+            idx_all = torch.randperm(n_valid, device=device)
+            total_pg = total_v = total_ent = total_kl = total_clip = 0.0
+            nb = 0
+            for _epoch in range(args.epochs):
+                perm = idx_all[torch.randperm(n_valid, device=device)]
+                for s in range(0, n_valid, mb):
+                    ii = perm[s : s + mb]
+                    with amp_ctx():
+                        new_logp, new_val, ent = model.evaluate_actions(
+                            f_obs[ii].float(), f_cmd[ii], f_aim8[ii], f_ref[ii], f_tgt[ii]
+                        )
+                        log_ratio = new_logp.float() - f_old_logp[ii]
+                        ratio = log_ratio.exp()
+                        surr1 = ratio * f_adv[ii]
+                        surr2 = torch.clamp(ratio, 1.0 - args.clip, 1.0 + args.clip) * f_adv[ii]
+                        policy_loss = -torch.min(surr1, surr2).mean()
+                        v_loss = F.mse_loss(new_val.float(), f_ret[ii])
+                        ent_mean = ent.float().mean()
+                        loss = policy_loss + args.vf_coef * v_loss - args.ent_coef * ent_mean
+                    opt.zero_grad(set_to_none=True)
+                    loss.backward()
+                    nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
+                    opt.step()
+                    with torch.no_grad():
+                        total_pg += float(policy_loss.item())
+                        total_v += float(v_loss.item())
+                        total_ent += float(ent_mean.item())
+                        total_kl += float((f_old_logp[ii] - new_logp.float()).mean().item())
+                        total_clip += float(((ratio - 1.0).abs() > args.clip).float().mean().item())
+                    nb += 1
+
+            global_step += 1
+            dt = time.time() - t_start
+            sps = (global_step * T * N) / max(dt, 1e-6)
+            metrics = {
+                "train/policy_loss": total_pg / max(nb, 1),
+                "train/value_loss": total_v / max(nb, 1),
+                "train/entropy": total_ent / max(nb, 1),
+                "train/approx_kl": total_kl / max(nb, 1),
+                "train/clip_frac": total_clip / max(nb, 1),
+                "train/lr": args.lr,
+                "train/steps_per_sec": sps,
+                "train/episodes_per_iter": ep_done_accum,
+                "train/mean_ep_return_radiant": float(ep_rew_accum.mean().item()) / max(args.rollout_steps, 1),
+                "rollout/valid_transitions": n_valid,
+            }
+
+            # league / scripted snapshot stats
+            if n_league > 0:
+                league_ep_return = float(ep_rew_accum[league_idx].mean().item()) if ep_rew_accum.numel() > 0 else 0.0
+                metrics["league/mean_return_learner"] = league_ep_return / max(args.rollout_steps, 1)
+
+            eval_metrics = {}
+            if update % max(args.eval_interval, 1) == 0 or update == args.updates or args.smoke:
+                eval_metrics = evaluate_vs_scripted(
+                    model,
+                    num_envs=args.eval_envs,
+                    use_cuda=use_cuda,
+                    max_steps=args.eval_max_steps,
+                    map_path=args.map_path,
+                    seed=args.seed + 777 + update,
+                )
+                metrics.update(eval_metrics)
+                winrate = eval_metrics["eval/winrate"]
+                metric = winrate + 0.05 * eval_metrics["eval/mean_reward"] - 0.01 * eval_metrics["eval/mean_steps"]
+                if metric > best_metric:
+                    best_metric = metric
+                    best_winrate = winrate
+                    ckpt = {
+                        "model_state_dict": model.state_dict(),
+                        "model_kwargs": model_kwargs,
+                        "obs_layout": "dota2c_obs_v1",
+                        "update": update,
+                        "global_step": global_step,
+                        "eval_winrate": winrate,
+                        "args": vars(args),
+                    }
+                    torch.save(ckpt, best_path)
+                    if hf.upload_best(str(best_path), args.hf_path):
+                        mlf.log_tags({"hf_best": f"{args.hf_repo}/{args.hf_path}@{update}"})
+
+            mlf.log_metrics(metrics, update)
+            msg = (
+                f"[upd {update:4d}/{args.updates}] sps={sps:8.0f} pg={metrics['train/policy_loss']:.4f} "
+                f"vl={metrics['train/value_loss']:.4f} ent={metrics['train/entropy']:.3f} "
+                f"kl={metrics['train/approx_kl']:.4f} clip={metrics['train/clip_frac']:.3f}"
+            )
+            if eval_metrics:
+                msg += f" | eval_wr={eval_metrics['eval/winrate']:.3f} best_wr={best_winrate:.3f}"
+            print(msg, flush=True)
+
+            # checkpoint + league snapshot
+            if update % args.snapshot_interval == 0 or update == args.updates:
+                torch.save(
+                    {
+                        "model_state_dict": model.state_dict(),
+                        "model_kwargs": model_kwargs,
+                        "obs_layout": "dota2c_obs_v1",
+                        "update": update,
+                        "global_step": global_step,
+                        "optimizer_state_dict": opt.state_dict(),
+                        "args": vars(args),
+                    },
+                    last_path,
+                )
+                league.add_snapshot(model)
+    finally:
+        try:
+            env.close()
+        except Exception:
+            pass
+        mlf.finish()
+        print(f"[done] best_winrate={best_winrate:.3f} elapsed={time.time() - t_start:.1f}s", flush=True)
+
+
+class _NullCtx:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *a):
+        return False
+
+
+if __name__ == "__main__":
+    main()

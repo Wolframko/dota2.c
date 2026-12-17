@@ -1,0 +1,1704 @@
+#ifndef DOTA2_SIM_CUH
+#define DOTA2_SIM_CUH
+
+#include "dota2.h"
+#include <math.h>
+#include <stdint.h>
+
+/* Single-source CPU + CUDA Dota 2 simulation core.
+ * Pure POD, no STL, no dynamic allocation.  Under nvcc DOTA_HD is
+ * __host__ __device__ __forceinline__; under g++/clang it is static inline.
+ * This header is intentionally the only place where simulation rules live so
+ * CPU and CUDA backends are bit-identical. */
+
+#define D2_SIM_PI               3.14159265358979323846f
+#define D2_SIM_TWO_PI           6.28318530717958647692f
+#define D2_SIM_LANE_UNIT        0.70710678118654752440f
+#define D2_SIM_HIGH_GROUND_Z    200.0f
+#define D2_SIM_HERO_VIS_DAY     1800.0f
+#define D2_SIM_HERO_VIS_NIGHT   800.0f
+#define D2_SIM_TOWER_VIS_DAY    1900.0f
+#define D2_SIM_TOWER_VIS_NIGHT  800.0f
+#define D2_SIM_CREEP_VIS        750.0f
+#define D2_SIM_TICK_PER_DAY     9000    /* 300 s at 30 Hz */
+#define D2_SIM_TICK_PER_CYCLE   18000   /* 600 s full day/night */
+#define D2_SIM_TICK_PER_WAVE    900     /* 30 s */
+#define D2_SIM_TICK_PER_RUNE    3600    /* 120 s */
+#define D2_SIM_TICK_MATCH_END   27000   /* 15 min */
+#define D2_SIM_TURN_RATE_RAD_PER_003 0.9f
+
+DOTA_HD void d2_sim_zero(void *ptr, unsigned long bytes) {
+    uint8_t *p = (uint8_t *)ptr;
+    for (unsigned long i = 0; i < bytes; ++i) p[i] = 0u;
+}
+
+DOTA_HD uint32_t d2_sim_rand_u32(uint32_t *state) {
+    uint32_t x = *state;
+    if (x == 0u) x = 0x6C8E9CF5u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
+}
+
+DOTA_HD float d2_sim_rand01(uint32_t *state) {
+    return (float)(d2_sim_rand_u32(state) >> 8) * (1.0f / 16777216.0f);
+}
+
+DOTA_HD int d2_sim_clampi(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+DOTA_HD float d2_sim_clampf(float v, float lo, float hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+DOTA_HD float d2_sim_absf(float v) {
+    return v < 0.0f ? -v : v;
+}
+
+DOTA_HD float d2_sim_wrap_pi(float a) {
+    if (a > D2_SIM_PI) a -= D2_SIM_TWO_PI;
+    if (a < -D2_SIM_PI) a += D2_SIM_TWO_PI;
+    if (a > D2_SIM_PI) a -= D2_SIM_TWO_PI;
+    if (a < -D2_SIM_PI) a += D2_SIM_TWO_PI;
+    return a;
+}
+
+DOTA_HD float d2_sim_rotate_toward(float *yaw, float target, float max_step) {
+    float d = d2_sim_wrap_pi(target - *yaw);
+    if (d > max_step) d = max_step;
+    else if (d < -max_step) d = -max_step;
+    *yaw = d2_sim_wrap_pi(*yaw + d);
+    return d2_sim_wrap_pi(target - *yaw);
+}
+
+DOTA_HD int d2_sim_agents_per_env(int mode) {
+    return (mode == D2_MODE_1V1_SF) ? 2 : 10;
+}
+
+DOTA_HD int d2_sim_agent_to_slot(int mode, int agent) {
+    if (mode == D2_MODE_1V1_SF) {
+        if (agent == 0) return 0;
+        if (agent == 1) return 5;
+        return -1;
+    }
+    if (agent >= 0 && agent < D2_MAX_HEROES) return agent;
+    return -1;
+}
+
+DOTA_HD int d2_sim_is_day(int tick) {
+    int phase = tick % D2_SIM_TICK_PER_CYCLE;
+    if (phase < 0) phase += D2_SIM_TICK_PER_CYCLE;
+    return phase < D2_SIM_TICK_PER_DAY ? 1 : 0;
+}
+
+/* ---------------- Synthetic Mid Map (-8192..8192, 256x256 NavGrid) ---------------- */
+
+DOTA_HD void d2_sim_init_synthetic_map(D2MapData *map) {
+    d2_sim_zero(map, (unsigned long)sizeof(D2MapData));
+    map->magic = D2_MAP_MAGIC;
+    map->version = 1u;
+    map->nav_size = (uint32_t)D2_NAV_SIZE;
+
+    map->rad_fountain_x = -6600.0f;
+    map->rad_fountain_y = -6600.0f;
+    map->dire_fountain_x = 6600.0f;
+    map->dire_fountain_y = 6600.0f;
+    map->rad_mid_t1_x = -2400.0f;
+    map->rad_mid_t1_y = -2400.0f;
+    map->dire_mid_t1_x = 2400.0f;
+    map->dire_mid_t1_y = 2400.0f;
+    map->rune_top_x = -900.0f;
+    map->rune_top_y = 900.0f;
+    map->rune_bot_x = 900.0f;
+    map->rune_bot_y = -900.0f;
+
+    int tree_count = 0;
+    for (int cy = 0; cy < D2_NAV_SIZE; ++cy) {
+        float y = -D2_MAP_HALF + ((float)cy + 0.5f) * D2_NAV_CELL;
+        for (int cx = 0; cx < D2_NAV_SIZE; ++cx) {
+            float x = -D2_MAP_HALF + ((float)cx + 0.5f) * D2_NAV_CELL;
+            float s = x + y;       /* along mid diagonal: negative Radiant, positive Dire */
+            float d = x - y;       /* perpendicular to mid lane */
+            uint8_t flags = 1u;    /* bit 0 walkable */
+            int16_t z = 128;       /* low ground */
+
+            if (d2_sim_absf(s) < 360.0f) {
+                z = 0;
+                flags |= 4u;       /* bit 2 river */
+            } else if (d2_sim_absf(s) >= 3000.0f) {
+                z = 256;           /* Radiant / Dire mid highground */
+            }
+
+            uint32_t hsh = ((uint32_t)cx * 73856093u) ^ ((uint32_t)cy * 19349663u);
+            hsh ^= hsh >> 13;
+            hsh *= 0x85ebca6bu;
+            hsh ^= hsh >> 16;
+            if (d2_sim_absf(d) > 1900.0f && d2_sim_absf(s) > 420.0f &&
+                tree_count < D2_MAX_TREES && (hsh % 25u) == 0u) {
+                flags = 2u;        /* bit 1 tree, not walkable */
+                float jx = ((float)((hsh >> 8) & 31u) / 31.0f - 0.5f) * 40.0f;
+                float jy = ((float)((hsh >> 16) & 31u) / 31.0f - 0.5f) * 40.0f;
+                map->tree_x[tree_count] = x + jx;
+                map->tree_y[tree_count] = y + jy;
+                ++tree_count;
+            }
+
+            map->walk_grid[cy * D2_NAV_SIZE + cx] = flags;
+            map->elev_grid[cy * D2_NAV_SIZE + cx] = z;
+        }
+    }
+    map->num_trees = (uint32_t)tree_count;
+}
+
+DOTA_HD int d2_sim_cell_index(const D2MapData *map, float x, float y) {
+    (void)map;
+    int cx = (int)floorf((x + D2_MAP_HALF) / D2_NAV_CELL);
+    int cy = (int)floorf((y + D2_MAP_HALF) / D2_NAV_CELL);
+    cx = d2_sim_clampi(cx, 0, D2_NAV_SIZE - 1);
+    cy = d2_sim_clampi(cy, 0, D2_NAV_SIZE - 1);
+    return cy * D2_NAV_SIZE + cx;
+}
+
+DOTA_HD float d2_sim_map_z(const D2MapData *map, float x, float y) {
+    return (float)map->elev_grid[d2_sim_cell_index(map, x, y)];
+}
+
+DOTA_HD int d2_sim_walkable(const D2MapData *map, float x, float y) {
+    if (x < -D2_MAP_HALF || x > D2_MAP_HALF || y < -D2_MAP_HALF || y > D2_MAP_HALF) return 0;
+    uint8_t f = map->walk_grid[d2_sim_cell_index(map, x, y)];
+    return (f & 1u) != 0u;
+}
+
+DOTA_HD int d2_sim_move_unit(const D2MapData *map, float *x, float *y, float nx, float ny) {
+    if (d2_sim_walkable(map, nx, ny)) { *x = nx; *y = ny; return 1; }
+    if (d2_sim_walkable(map, nx, *y)) { *x = nx; return 1; }
+    if (d2_sim_walkable(map, *x, ny)) { *y = ny; return 1; }
+    return 0;
+}
+
+DOTA_HD int d2_sim_los_clear(const D2MapData *map, float x0, float y0, float x1, float y1) {
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float dist2 = dx * dx + dy * dy;
+    if (dist2 < 1.0f) return 1;
+    float dist = sqrtf(dist2);
+    int steps = (int)(dist * (1.0f / 24.0f)) + 1;
+    if (steps > 256) steps = 256;
+    float inv = 1.0f / (float)steps;
+    for (int i = 1; i < steps; ++i) {
+        float t = (float)i * inv;
+        float x = x0 + dx * t;
+        float y = y0 + dy * t;
+        uint8_t f = map->walk_grid[d2_sim_cell_index(map, x, y)];
+        if (f & 2u) return 0;
+    }
+    return 1;
+}
+
+DOTA_HD int d2_sim_source_sees(const D2MapData *map,
+                               float sx, float sy, float sz, float vis_radius,
+                               float tx, float ty, float tz) {
+    float dx = tx - sx;
+    float dy = ty - sy;
+    if (dx * dx + dy * dy > vis_radius * vis_radius) return 0;
+    /* Units on lower ground cannot see uphill onto mid highground clifftops. */
+    if (tz > sz + 32.0f && tz >= D2_SIM_HIGH_GROUND_Z) return 0;
+    return d2_sim_los_clear(map, sx, sy, tx, ty);
+}
+
+DOTA_HD int d2_sim_team_sees_point(const D2EnvState *env, const D2MapData *map,
+                                   int team, float tx, float ty, float tz, int day) {
+    float hero_r = day ? D2_SIM_HERO_VIS_DAY : D2_SIM_HERO_VIS_NIGHT;
+    float tower_r = day ? D2_SIM_TOWER_VIS_DAY : D2_SIM_TOWER_VIS_NIGHT;
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        const D2Hero *h = &env->heroes[i];
+        if (h->max_hp <= 0.0f || !h->alive || (int)h->team != team) continue;
+        if (d2_sim_source_sees(map, h->x, h->y, h->z, hero_r, tx, ty, tz)) return 1;
+    }
+    for (int i = 0; i < env->num_towers; ++i) {
+        const D2Tower *t = &env->towers[i];
+        if (!t->alive || (int)t->team != team) continue;
+        if (d2_sim_source_sees(map, t->x, t->y, t->z, tower_r, tx, ty, tz)) return 1;
+    }
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        const D2Creep *c = &env->creeps[i];
+        if (!c->alive || (int)c->team != team) continue;
+        if (d2_sim_source_sees(map, c->x, c->y, c->z, D2_SIM_CREEP_VIS, tx, ty, tz)) return 1;
+    }
+    return 0;
+}
+
+DOTA_HD void d2_sim_compute_vis(const D2EnvState *env, const D2MapData *map,
+                                int team, int day, uint8_t *hero_vis,
+                                uint8_t *creep_vis, uint8_t *tower_vis) {
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        const D2Hero *h = &env->heroes[i];
+        uint8_t v = 0u;
+        if (h->max_hp > 0.0f && h->alive) {
+            if ((int)h->team == team) v = 1u;
+            else if (d2_sim_team_sees_point(env, map, team, h->x, h->y, h->z, day)) v = 1u;
+        }
+        hero_vis[i] = v;
+    }
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        const D2Creep *c = &env->creeps[i];
+        uint8_t v = 0u;
+        if (c->alive) {
+            if ((int)c->team == team) v = 1u;
+            else if (d2_sim_team_sees_point(env, map, team, c->x, c->y, c->z, day)) v = 1u;
+        }
+        creep_vis[i] = v;
+    }
+    for (int i = 0; i < D2_MAX_TOWERS; ++i) {
+        const D2Tower *t = &env->towers[i];
+        uint8_t v = 0u;
+        if (i < env->num_towers && t->alive) {
+            if ((int)t->team == team) v = 1u;
+            else if (d2_sim_team_sees_point(env, map, team, t->x, t->y, t->z, day)) v = 1u;
+        }
+        tower_vis[i] = v;
+    }
+}
+
+DOTA_HD void d2_sim_update_vis(D2EnvState *env, const D2MapData *map) {
+    int day = d2_sim_is_day(env->tick);
+    uint8_t hv[2][D2_MAX_HEROES];
+    uint8_t cv[2][D2_MAX_CREEPS];
+    uint8_t tv[2][D2_MAX_TOWERS];
+    for (int t = 0; t < 2; ++t) {
+        d2_sim_compute_vis(env, map, t, day, hv[t], cv[t], tv[t]);
+    }
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        D2Hero *h = &env->heroes[i];
+        if (h->max_hp <= 0.0f) { h->vis_mask = 0u; continue; }
+        uint8_t m = 0u;
+        if (hv[0][i]) m |= 1u;
+        if (hv[1][i]) m |= 2u;
+        h->vis_mask = m;
+    }
+    for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+        D2Creep *c = &env->creeps[i];
+        if (!c->alive) { c->vis_mask = 0u; continue; }
+        uint8_t m = 0u;
+        if (cv[0][i]) m |= 1u;
+        if (cv[1][i]) m |= 2u;
+        c->vis_mask = m;
+    }
+}
+
+/* ---------------- Rewards / progression ---------------- */
+
+DOTA_HD void d2_sim_add_reward(D2EnvState *env, int team, float value) {
+    if (team != 0 && team != 1) return;
+    env->step_reward[team] += value;
+    env->step_reward[1 - team] -= value;
+}
+
+DOTA_HD float d2_sim_hero_mspeed(const D2Hero *h) {
+    return h->move_speed;
+}
+
+DOTA_HD void d2_sim_add_xp(D2Hero *h, float xp_add) {
+    if (h->max_hp <= 0.0f) return;
+    h->xp += xp_add;
+    while (h->level < 30) {
+        float need = 120.0f * (float)h->level;
+        if (h->xp < need) break;
+        h->xp -= need;
+        h->level += 1;
+        h->max_hp += 80.0f;
+        h->hp += 80.0f;
+        if (h->hp > h->max_hp) h->hp = h->max_hp;
+        h->max_mp += 25.0f;
+        h->mp += 25.0f;
+        if (h->mp > h->max_mp) h->mp = h->max_mp;
+        h->base_dmg += 3.0f;
+    }
+}
+
+DOTA_HD void d2_sim_damage_tower(D2EnvState *env, int tower_idx, float dmg, int src_team) {
+    if (tower_idx < 0 || tower_idx >= env->num_towers) return;
+    D2Tower *t = &env->towers[tower_idx];
+    if (!t->alive || dmg <= 0.0f) return;
+    float actual = dmg < t->hp ? dmg : t->hp;
+    t->hp -= dmg;
+    if (t->hp < 0.0f) t->hp = 0.0f;
+    d2_sim_add_reward(env, src_team, actual * 0.001f);
+    if (t->hp <= 0.0f) {
+        t->alive = 0u;
+        t->target_kind = 0;
+        t->target_idx = -1;
+    }
+}
+
+DOTA_HD void d2_sim_damage_hero(D2EnvState *env, int target_slot, float dmg,
+                                int src_kind, int src_idx, int src_team, int is_hero_dmg) {
+    if (target_slot < 0 || target_slot >= D2_MAX_HEROES) return;
+    D2Hero *t = &env->heroes[target_slot];
+    if (t->max_hp <= 0.0f || !t->alive || dmg <= 0.0f) return;
+    float actual = dmg < t->hp ? dmg : t->hp;
+    if (is_hero_dmg && src_team != (int)t->team) {
+        d2_sim_add_reward(env, src_team, actual * 0.0005f);
+    }
+    t->hp -= dmg;
+    if (t->hp < 0.0f) t->hp = 0.0f;
+    if (src_team != (int)t->team) t->salve_timer = 0.0f;
+    if (t->hp <= 0.0f) {
+        t->alive = 0u;
+        t->deaths += 1;
+        t->respawn_timer = 6.0f + 2.0f * (float)t->level;
+        t->souls /= 2;
+        t->moving = 0u;
+        t->attack_windup = 0.0f;
+        t->attack_target_kind = 0;
+        t->attack_target_idx = -1;
+        t->cast_windup = 0.0f;
+        t->cast_ability = 0;
+        t->salve_timer = 0.0f;
+        t->bottle_timer = 0.0f;
+        t->raze_stacks = 0;
+        t->raze_stack_timer = 0.0f;
+        d2_sim_add_reward(env, (int)t->team, -1.5f);
+        if (src_kind == 1 && src_idx >= 0 && src_idx < D2_MAX_HEROES) {
+            D2Hero *killer = &env->heroes[src_idx];
+            if (killer->max_hp > 0.0f && killer->team != t->team) {
+                killer->kills += 1;
+                killer->gold += 150.0f;
+                d2_sim_add_xp(killer, 100.0f);
+            }
+        }
+    }
+}
+
+DOTA_HD void d2_sim_damage_creep(D2EnvState *env, int ci, float dmg,
+                                 int src_kind, int src_idx, int src_team, int is_deny) {
+    (void)src_team;
+    if (ci < 0 || ci >= D2_MAX_CREEPS) return;
+    D2Creep *c = &env->creeps[ci];
+    if (!c->alive || dmg <= 0.0f) return;
+    c->hp -= dmg;
+    if (c->hp > 0.0f) return;
+    c->hp = 0.0f;
+    c->alive = 0u;
+    c->aggro_timer = 0.0f;
+    c->aggro_hero = -1;
+    c->vis_mask = 0u;
+
+    int creep_team = (int)c->team;
+    int enemy_team = 1 - creep_team;
+    float normal_xp = c->is_ranged ? 45.0f : 35.0f;
+
+    if (src_kind == 1 && src_idx >= 0 && src_idx < D2_MAX_HEROES) {
+        D2Hero *kh = &env->heroes[src_idx];
+        if (kh->max_hp > 0.0f) {
+            if (is_deny && (int)kh->team == creep_team) {
+                kh->denies += 1;
+                if (kh->souls < 20) kh->souls += 1;
+                d2_sim_add_reward(env, (int)kh->team, 0.06f);
+            } else if (!is_deny && (int)kh->team == enemy_team) {
+                kh->cs += 1;
+                if (kh->souls < 20) kh->souls += 1;
+                kh->gold += c->is_ranged ? 45.0f : 40.0f;
+                d2_sim_add_reward(env, (int)kh->team, 0.08f);
+            }
+        }
+    }
+
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        D2Hero *h = &env->heroes[i];
+        if (h->max_hp <= 0.0f || !h->alive || (int)h->team != enemy_team) continue;
+        float dx = h->x - c->x;
+        float dy = h->y - c->y;
+        if (dx * dx + dy * dy <= 1500.0f * 1500.0f) {
+            float add = is_deny ? normal_xp * 0.5f : normal_xp;
+            d2_sim_add_xp(h, add);
+        }
+    }
+}
+
+/* ---------------- Setup / Reset ---------------- */
+
+DOTA_HD void d2_sim_setup_hero(D2Hero *h, int slot, int mode, const D2MapData *map) {
+    d2_sim_zero(h, (unsigned long)sizeof(D2Hero));
+    int team = (slot < 5) ? 0 : 1;
+    float x, y;
+    if (mode == D2_MODE_1V1_SF) {
+        x = (team == 0) ? -1800.0f : 1800.0f;
+        y = (team == 0) ? -1800.0f : 1800.0f;
+    } else {
+        int k = slot % 5;
+        float t1x = (team == 0) ? map->rad_mid_t1_x : map->dire_mid_t1_x;
+        float t1y = (team == 0) ? map->rad_mid_t1_y : map->dire_mid_t1_y;
+        float sign = (team == 0) ? 1.0f : -1.0f;
+        float along = 170.0f + 20.0f * (float)k;
+        float lat = ((float)k - 2.0f) * 110.0f;
+        x = t1x + sign * along * D2_SIM_LANE_UNIT - lat * D2_SIM_LANE_UNIT;
+        y = t1y + sign * along * D2_SIM_LANE_UNIT + lat * D2_SIM_LANE_UNIT;
+    }
+    h->team = (uint8_t)team;
+    h->alive = 1u;
+    h->x = x;
+    h->y = y;
+    h->z = d2_sim_map_z(map, x, y);
+    h->yaw = (team == 0) ? (0.25f * D2_SIM_PI) : (-0.75f * D2_SIM_PI);
+    h->max_hp = 560.0f;
+    h->hp = 560.0f;
+    h->max_mp = 320.0f;
+    h->mp = 320.0f;
+    h->move_speed = 315.0f;
+    h->base_dmg = 42.0f;
+    h->armor = 1.0f;
+    h->attack_range = 500.0f;
+    h->attack_cd = 0.0f;
+    h->attack_windup = 0.0f;
+    h->attack_target_kind = 0;
+    h->attack_target_idx = -1;
+    h->cast_windup = 0.0f;
+    h->cast_ability = 0;
+    h->cd_q = 0.0f;
+    h->cd_w = 0.0f;
+    h->cd_e = 0.0f;
+    h->cd_r = 0.0f;
+    h->raze_stack_timer = 0.0f;
+    h->raze_stacks = 0;
+    h->souls = 0;
+    h->level = 1;
+    h->xp = 0.0f;
+    h->gold = 600.0f;
+    h->cs = 0;
+    h->denies = 0;
+    h->kills = 0;
+    h->deaths = 0;
+    h->respawn_timer = 0.0f;
+    h->salve_timer = 0.0f;
+    h->bottle_timer = 0.0f;
+    h->items[0] = 0; /* Salve (bought via D2_CMD_BUY_ITEM) */
+    h->items[1] = 0; /* Mango */
+    h->items[2] = 0; /* Faerie Fire */
+    h->items[3] = 0;
+    h->items[4] = 0;
+    h->items[5] = 0;
+    h->moving = 0u;
+    h->vis_mask = 0u;
+}
+
+DOTA_HD void d2_sim_respawn_hero(D2EnvState *env, const D2MapData *map, int slot) {
+    D2Hero *h = &env->heroes[slot];
+    float fx = (h->team == 0u) ? map->rad_fountain_x : map->dire_fountain_x;
+    float fy = (h->team == 0u) ? map->rad_fountain_y : map->dire_fountain_y;
+    h->x = fx;
+    h->y = fy;
+    h->z = d2_sim_map_z(map, fx, fy);
+    h->hp = h->max_hp;
+    h->mp = h->max_mp;
+    h->alive = 1u;
+    h->respawn_timer = 0.0f;
+    h->yaw = (h->team == 0u) ? (0.25f * D2_SIM_PI) : (-0.75f * D2_SIM_PI);
+    h->moving = 0u;
+    h->attack_windup = 0.0f;
+    h->attack_target_kind = 0;
+    h->attack_target_idx = -1;
+    h->cast_windup = 0.0f;
+    h->cast_ability = 0;
+    h->salve_timer = 0.0f;
+    h->bottle_timer = 0.0f;
+    h->raze_stacks = 0;
+    h->raze_stack_timer = 0.0f;
+}
+
+DOTA_HD void d2_sim_spawn_wave(D2EnvState *env, const D2MapData *map) {
+    for (int side = 0; side < 2; ++side) {
+        float t1x = (side == 0) ? map->rad_mid_t1_x : map->dire_mid_t1_x;
+        float t1y = (side == 0) ? map->rad_mid_t1_y : map->dire_mid_t1_y;
+        float dirx = (side == 0) ? D2_SIM_LANE_UNIT : -D2_SIM_LANE_UNIT;
+        float diry = dirx;
+        float perpx = -D2_SIM_LANE_UNIT;
+        float perpy = D2_SIM_LANE_UNIT;
+        for (int k = 0; k < 4; ++k) {
+            int ci = -1;
+            for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+                if (!env->creeps[i].alive) { ci = i; break; }
+            }
+            if (ci < 0) continue;
+            D2Creep *c = &env->creeps[ci];
+            d2_sim_zero(c, (unsigned long)sizeof(D2Creep));
+            int is_ranged = (k == 3) ? 1 : 0;
+            float along = 170.0f + (float)k * 34.0f;
+            float lat = ((float)k - 1.5f) * 95.0f;
+            float x = t1x + dirx * along + perpx * lat;
+            float y = t1y + diry * along + perpy * lat;
+            if (!d2_sim_walkable(map, x, y)) {
+                x = t1x + dirx * along;
+                y = t1y + diry * along;
+            }
+            c->x = x;
+            c->y = y;
+            c->z = d2_sim_map_z(map, x, y);
+            c->alive = 1u;
+            c->team = (uint8_t)side;
+            c->is_ranged = (uint8_t)is_ranged;
+            c->aggro_timer = 0.0f;
+            c->aggro_hero = -1;
+            c->vis_mask = 0u;
+            c->attack_cd = 0.0f;
+            if (is_ranged) {
+                c->max_hp = 300.0f;
+                c->hp = 300.0f;
+                c->dmg = 24.0f;
+                c->armor = 0.0f;
+                c->attack_range = 500.0f;
+            } else {
+                c->max_hp = 550.0f;
+                c->hp = 550.0f;
+                c->dmg = 20.0f;
+                c->armor = 2.0f;
+                c->attack_range = 110.0f;
+            }
+        }
+    }
+}
+
+DOTA_HD void d2_sim_reset_env(D2EnvState *env, const D2MapData *map,
+                              int mode, uint32_t seed) {
+    d2_sim_zero(env, (unsigned long)sizeof(D2EnvState));
+    env->rng_state = seed ? seed : 0x9E3779B9u;
+    env->mode = (mode == D2_MODE_5V5) ? D2_MODE_5V5 : D2_MODE_1V1_SF;
+    env->tick = 0;
+    env->game_time = 0.0f;
+    env->winner = -1;
+    env->next_wave_tick = D2_SIM_TICK_PER_WAVE;
+    env->num_heroes = d2_sim_agents_per_env(env->mode);
+    env->num_towers = 2;
+    env->step_reward[0] = 0.0f;
+    env->step_reward[1] = 0.0f;
+
+    if (env->mode == D2_MODE_1V1_SF) {
+        d2_sim_setup_hero(&env->heroes[0], 0, env->mode, map);
+        d2_sim_setup_hero(&env->heroes[5], 5, env->mode, map);
+    } else {
+        for (int slot = 0; slot < D2_MAX_HEROES; ++slot) {
+            d2_sim_setup_hero(&env->heroes[slot], slot, env->mode, map);
+        }
+    }
+
+    for (int ti = 0; ti < 2; ++ti) {
+        D2Tower *t = &env->towers[ti];
+        d2_sim_zero(t, (unsigned long)sizeof(D2Tower));
+        t->x = (ti == 0) ? map->rad_mid_t1_x : map->dire_mid_t1_x;
+        t->y = (ti == 0) ? map->rad_mid_t1_y : map->dire_mid_t1_y;
+        t->z = d2_sim_map_z(map, t->x, t->y);
+        t->max_hp = 1800.0f;
+        t->hp = 1800.0f;
+        t->dmg = 90.0f;
+        t->armor = 10.0f;
+        t->attack_range = 700.0f;
+        t->attack_cd = 0.0f;
+        t->target_kind = 0;
+        t->target_idx = -1;
+        t->alive = 1u;
+        t->team = (uint8_t)ti;
+        t->tier = 1u;
+    }
+
+    d2_sim_spawn_wave(env, map);
+    d2_sim_update_vis(env, map);
+}
+
+/* ---------------- Actions ---------------- */
+
+DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
+                                 int slot, const D2Action *a) {
+    (void)map;
+    D2Hero *h = &env->heroes[slot];
+    if (h->max_hp <= 0.0f || !h->alive) return;
+    int cmd = a->cmd;
+    if (cmd == D2_CMD_NOOP) return;
+
+    if (cmd == D2_CMD_STOP) {
+        h->moving = 0u;
+        h->attack_target_kind = 0;
+        h->attack_target_idx = -1;
+        h->attack_windup = 0.0f;
+        h->cast_windup = 0.0f;
+        h->cast_ability = 0;
+        return;
+    }
+
+    if (cmd == D2_CMD_MOVE) {
+        h->attack_windup = 0.0f;
+        h->attack_target_kind = 0;
+        h->attack_target_idx = -1;
+        h->cast_windup = 0.0f;
+        h->cast_ability = 0;
+        float tx = a->tx;
+        float ty = a->ty;
+        if (!(tx == tx) || !(ty == ty)) return;
+        tx = d2_sim_clampf(tx, -D2_MAP_HALF + 16.0f, D2_MAP_HALF - 16.0f);
+        ty = d2_sim_clampf(ty, -D2_MAP_HALF + 16.0f, D2_MAP_HALF - 16.0f);
+        h->move_tx = tx;
+        h->move_ty = ty;
+        h->moving = 1u;
+        return;
+    }
+
+    if (cmd == D2_CMD_ATTACK_HERO || cmd == D2_CMD_ATTACK_CREEP || cmd == D2_CMD_ATTACK_TOWER) {
+        int kind = (cmd == D2_CMD_ATTACK_HERO) ? 1 : ((cmd == D2_CMD_ATTACK_CREEP) ? 2 : 3);
+        int idx = a->target_idx;
+        int valid = 0;
+        if (kind == 1) {
+            if (idx >= 0 && idx < D2_MAX_HEROES) {
+                D2Hero *t = &env->heroes[idx];
+                if (t->max_hp > 0.0f && t->alive && t->team != h->team) valid = 1;
+            }
+        } else if (kind == 2) {
+            if (idx >= 0 && idx < D2_MAX_CREEPS) {
+                D2Creep *c = &env->creeps[idx];
+                if (c->alive) {
+                    if (c->team != h->team) valid = 1;
+                    else if (c->hp * 2.0f <= c->max_hp) valid = 1; /* deny threshold 50% */
+                }
+            }
+        } else {
+            if (idx >= 0 && idx < env->num_towers) {
+                D2Tower *t = &env->towers[idx];
+                if (t->alive && t->team != h->team) valid = 1;
+            }
+        }
+        if (!valid) return;
+        if (h->attack_windup > 0.0f && h->attack_target_kind == kind &&
+            h->attack_target_idx == idx) {
+            h->cast_windup = 0.0f;
+            h->cast_ability = 0;
+            return;
+        }
+        h->attack_windup = 0.0f;
+        h->cast_windup = 0.0f;
+        h->cast_ability = 0;
+        h->moving = 0u;
+        h->attack_target_kind = kind;
+        h->attack_target_idx = idx;
+        if (kind == 1) {
+            /* Enemy hero right-click on a hero pulls nearby enemy creeps for 2.3 s. */
+            D2Hero *th = &env->heroes[idx];
+            for (int ci = 0; ci < D2_MAX_CREEPS; ++ci) {
+                D2Creep *c = &env->creeps[ci];
+                if (!c->alive || c->team == h->team) continue;
+                if ((int)th->team != (int)c->team) continue;
+                float dx = c->x - h->x;
+                float dy = c->y - h->y;
+                if (dx * dx + dy * dy <= 500.0f * 500.0f) {
+                    c->aggro_hero = slot;
+                    c->aggro_timer = 2.3f;
+                }
+            }
+        }
+        return;
+    }
+
+    if (cmd >= D2_CMD_CAST_Q && cmd <= D2_CMD_CAST_R) {
+        int ab = cmd - D2_CMD_CAST_Q + 1; /* 1=Q 2=W 3=E 4=R */
+        if (h->cast_windup > 0.0f) return;
+        float cost;
+        float cd;
+        if (ab == 1) { cost = 75.0f; cd = h->cd_q; }
+        else if (ab == 2) { cost = 75.0f; cd = h->cd_w; }
+        else if (ab == 3) { cost = 75.0f; cd = h->cd_e; }
+        else { cost = 150.0f; cd = h->cd_r; }
+        if (cd > 0.0f || h->mp < cost) return;
+        h->attack_windup = 0.0f;
+        h->attack_target_kind = 0;
+        h->attack_target_idx = -1;
+        h->moving = 0u;
+        h->cast_ability = ab;
+        h->cast_windup = (ab == 4) ? 1.67f : 0.55f;
+        return;
+    }
+
+    if (cmd == D2_CMD_USE_ITEM) {
+        int item = a->target_idx;
+        if (item == 0) {
+            if (h->items[0] > 0 && h->salve_timer <= 0.0f) {
+                h->items[0] -= 1;
+                h->salve_timer = 8.0f;
+            }
+        } else if (item == 1) {
+            if (h->items[1] > 0) {
+                h->items[1] -= 1;
+                h->mp += 100.0f;
+                if (h->mp > h->max_mp) h->mp = h->max_mp;
+            }
+        } else if (item == 2) {
+            if (h->items[2] > 0) {
+                h->items[2] -= 1;
+                h->hp += 85.0f;
+                if (h->hp > h->max_hp) h->hp = h->max_hp;
+            }
+        } else if (item == 3) {
+            if (h->items[5] > 0) {
+                h->items[5] -= 1;
+                h->bottle_timer = 3.0f;
+            }
+        }
+        return;
+    }
+
+    if (cmd == D2_CMD_BUY_ITEM) {
+        int item = a->target_idx;
+        if (item < 0 || item > 5) return;
+        float cost;
+        if (item == 0) cost = 100.0f;
+        else if (item == 1) cost = 65.0f;
+        else if (item == 2) cost = 65.0f;
+        else if (item == 3) cost = 50.0f;
+        else if (item == 4) cost = 500.0f;
+        else cost = 675.0f;
+        if (h->gold < cost) return;
+        if (item == 4 && h->items[4] >= 1) return;
+        if (item == 5 && h->items[5] >= 3) return;
+        h->gold -= cost;
+        if (item == 5) {
+            h->items[5] = 3;
+        } else if (item == 4) {
+            h->items[4] = 1;
+            h->move_speed += 45.0f;
+        } else {
+            h->items[item] += 1;
+        }
+        return;
+    }
+}
+
+/* ---------------- Combat / spells ---------------- */
+
+DOTA_HD void d2_sim_spawn_projectile(D2EnvState *env, float x, float y, float speed, float dmg,
+                                     int src_kind, int src_idx, int dst_kind, int dst_idx,
+                                     int team, int is_deny, int miss) {
+    for (int i = 0; i < D2_MAX_PROJ; ++i) {
+        D2Projectile *p = &env->projs[i];
+        if (p->active) continue;
+        p->x = x;
+        p->y = y;
+        p->speed = speed;
+        p->dmg = dmg;
+        p->src_kind = src_kind;
+        p->src_idx = src_idx;
+        p->dst_kind = dst_kind;
+        p->dst_idx = dst_idx;
+        p->active = 1u;
+        p->team = (uint8_t)team;
+        p->is_deny = (uint8_t)is_deny;
+        p->highground_miss = (uint8_t)miss;
+        return;
+    }
+}
+
+DOTA_HD void d2_sim_launch_hero_attack(D2EnvState *env, const D2MapData *map, int slot) {
+    (void)map;
+    D2Hero *h = &env->heroes[slot];
+    int kind = h->attack_target_kind;
+    int idx = h->attack_target_idx;
+    if (kind == 0) return;
+    float tz = 0.0f;
+    int valid = 0;
+    int is_deny = 0;
+    if (kind == 1) {
+        if (idx >= 0 && idx < D2_MAX_HEROES) {
+            D2Hero *t = &env->heroes[idx];
+            if (t->max_hp > 0.0f && t->alive && t->team != h->team) {
+                tz = t->z; valid = 1;
+            }
+        }
+    } else if (kind == 2) {
+        if (idx >= 0 && idx < D2_MAX_CREEPS) {
+            D2Creep *c = &env->creeps[idx];
+            if (c->alive) {
+                int ally = (c->team == h->team);
+                if (!ally || c->hp * 2.0f <= c->max_hp) {
+                    tz = c->z; valid = 1;
+                    if (ally) is_deny = 1;
+                }
+            }
+        }
+    } else if (kind == 3) {
+        if (idx >= 0 && idx < env->num_towers) {
+            D2Tower *t = &env->towers[idx];
+            if (t->alive && t->team != h->team) {
+                tz = t->z; valid = 1;
+            }
+        }
+    }
+    if (!valid) {
+        h->attack_target_kind = 0;
+        h->attack_target_idx = -1;
+        return;
+    }
+    float dmg = h->base_dmg + 2.0f * (float)h->souls;
+    int miss = 0;
+    if (h->z < tz - 0.5f) {
+        if (d2_sim_rand01(&env->rng_state) < 0.25f) miss = 1;
+    }
+    float ox = h->x + cosf(h->yaw) * 24.0f;
+    float oy = h->y + sinf(h->yaw) * 24.0f;
+    d2_sim_spawn_projectile(env, ox, oy, 1200.0f, dmg, 1, slot, kind, idx,
+                            (int)h->team, is_deny, miss);
+    /* Full attack cycle = BAT 1.7 s including the 0.5 s attack point. */
+    h->attack_cd = 1.7f - 0.5f;
+}
+
+DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot) {
+    (void)map;
+    D2Hero *h = &env->heroes[slot];
+    int ab = h->cast_ability;
+    h->cast_ability = 0;
+    if (ab >= 1 && ab <= 3) {
+        if (h->mp < 75.0f) return;
+        h->mp -= 75.0f;
+        if (ab == 1) h->cd_q = 9.0f;
+        else if (ab == 2) h->cd_w = 9.0f;
+        else h->cd_e = 9.0f;
+        float dist = (ab == 1) ? 200.0f : ((ab == 2) ? 450.0f : 700.0f);
+        float ex = h->x + cosf(h->yaw) * dist;
+        float ey = h->y + sinf(h->yaw) * dist;
+        int fx = (int)h->team;
+        env->raze_fx_x[fx] = ex;
+        env->raze_fx_y[fx] = ey;
+        env->raze_fx_timer[fx] = 0.5f;
+
+        int sp = d2_sim_clampi(h->level, 1, 4);
+        float base_dmg = 90.0f + 70.0f * (float)(sp - 1);      /* 90/160/230/300 */
+        float stack_bonus = 50.0f + 10.0f * (float)(sp - 1);   /* 50/60/70/80 */
+        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+            D2Hero *t = &env->heroes[i];
+            if (t->max_hp <= 0.0f || !t->alive || t->team == h->team) continue;
+            float dx = t->x - ex;
+            float dy = t->y - ey;
+            if (dx * dx + dy * dy <= 250.0f * 250.0f) {
+                float dmg = base_dmg + stack_bonus * (float)t->raze_stacks;
+                t->raze_stacks += 1;
+                if (t->raze_stacks > 16) t->raze_stacks = 16;
+                t->raze_stack_timer = 7.0f;
+                d2_sim_damage_hero(env, i, dmg, 1, slot, (int)h->team, 1);
+            }
+        }
+        for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+            D2Creep *c = &env->creeps[i];
+            if (!c->alive || c->team == h->team) continue;
+            float dx = c->x - ex;
+            float dy = c->y - ey;
+            if (dx * dx + dy * dy <= 250.0f * 250.0f) {
+                d2_sim_damage_creep(env, i, base_dmg, 1, slot, (int)h->team, 0);
+            }
+        }
+    } else if (ab == 4) {
+        if (h->mp < 150.0f) return;
+        h->mp -= 150.0f;
+        h->cd_r = 120.0f;
+        int sp = d2_sim_clampi(h->level, 1, 3);
+        int lines = 1 + h->souls;
+        float total = (float)lines * (40.0f + 10.0f * (float)sp);
+        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+            D2Hero *t = &env->heroes[i];
+            if (t->max_hp <= 0.0f || !t->alive || t->team == h->team) continue;
+            float dx = t->x - h->x;
+            float dy = t->y - h->y;
+            if (dx * dx + dy * dy <= 1500.0f * 1500.0f) {
+                d2_sim_damage_hero(env, i, total, 1, slot, (int)h->team, 1);
+            }
+        }
+        for (int i = 0; i < D2_MAX_CREEPS; ++i) {
+            D2Creep *c = &env->creeps[i];
+            if (!c->alive || c->team == h->team) continue;
+            float dx = c->x - h->x;
+            float dy = c->y - h->y;
+            if (dx * dx + dy * dy <= 1500.0f * 1500.0f) {
+                d2_sim_damage_creep(env, i, total, 1, slot, (int)h->team, 0);
+            }
+        }
+    }
+}
+
+DOTA_HD void d2_sim_hero_tick_timers(D2EnvState *env, const D2MapData *map, int slot) {
+    D2Hero *h = &env->heroes[slot];
+    if (h->max_hp <= 0.0f || !h->alive) return;
+    if (h->attack_cd > 0.0f) {
+        h->attack_cd -= D2_DT;
+        if (h->attack_cd < 0.0f) h->attack_cd = 0.0f;
+    }
+    if (h->cd_q > 0.0f) { h->cd_q -= D2_DT; if (h->cd_q < 0.0f) h->cd_q = 0.0f; }
+    if (h->cd_w > 0.0f) { h->cd_w -= D2_DT; if (h->cd_w < 0.0f) h->cd_w = 0.0f; }
+    if (h->cd_e > 0.0f) { h->cd_e -= D2_DT; if (h->cd_e < 0.0f) h->cd_e = 0.0f; }
+    if (h->cd_r > 0.0f) { h->cd_r -= D2_DT; if (h->cd_r < 0.0f) h->cd_r = 0.0f; }
+    if (h->raze_stack_timer > 0.0f) {
+        h->raze_stack_timer -= D2_DT;
+        if (h->raze_stack_timer <= 0.0f) {
+            h->raze_stack_timer = 0.0f;
+            h->raze_stacks = 0;
+        }
+    }
+    if (h->salve_timer > 0.0f) {
+        h->salve_timer -= D2_DT;
+        h->hp += 50.0f * D2_DT;
+        if (h->hp > h->max_hp) h->hp = h->max_hp;
+        if (h->salve_timer < 0.0f) h->salve_timer = 0.0f;
+    }
+    if (h->bottle_timer > 0.0f) {
+        h->bottle_timer -= D2_DT;
+        h->hp += 40.0f * D2_DT;
+        if (h->hp > h->max_hp) h->hp = h->max_hp;
+        h->mp += 15.0f * D2_DT;
+        if (h->mp > h->max_mp) h->mp = h->max_mp;
+        if (h->bottle_timer < 0.0f) h->bottle_timer = 0.0f;
+    }
+    if (h->attack_windup > 0.0f) {
+        h->attack_windup -= D2_DT;
+        if (h->attack_windup <= 0.0f) {
+            h->attack_windup = 0.0f;
+            d2_sim_launch_hero_attack(env, map, slot);
+        }
+    }
+    if (h->cast_windup > 0.0f) {
+        h->cast_windup -= D2_DT;
+        if (h->cast_windup <= 0.0f) {
+            h->cast_windup = 0.0f;
+            d2_sim_resolve_cast(env, map, slot);
+        }
+    }
+}
+
+DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int slot) {
+    D2Hero *h = &env->heroes[slot];
+    if (h->max_hp <= 0.0f || !h->alive) return;
+    if (h->cast_windup > 0.0f || h->attack_windup > 0.0f) return;
+    float max_turn = D2_SIM_TURN_RATE_RAD_PER_003 * (D2_DT / 0.03f);
+
+    if (h->attack_target_kind != 0) {
+        int kind = h->attack_target_kind;
+        int idx = h->attack_target_idx;
+        float tx = 0.0f, ty = 0.0f;
+        int valid = 0;
+        if (kind == 1) {
+            if (idx >= 0 && idx < D2_MAX_HEROES) {
+                D2Hero *t = &env->heroes[idx];
+                if (t->max_hp > 0.0f && t->alive && t->team != h->team) {
+                    tx = t->x; ty = t->y; valid = 1;
+                }
+            }
+        } else if (kind == 2) {
+            if (idx >= 0 && idx < D2_MAX_CREEPS) {
+                D2Creep *c = &env->creeps[idx];
+                if (c->alive) {
+                    int ally = (c->team == h->team);
+                    if (!ally || c->hp * 2.0f <= c->max_hp) {
+                        tx = c->x; ty = c->y; valid = 1;
+                    }
+                }
+            }
+        } else if (kind == 3) {
+            if (idx >= 0 && idx < env->num_towers) {
+                D2Tower *t = &env->towers[idx];
+                if (t->alive && t->team != h->team) {
+                    tx = t->x; ty = t->y; valid = 1;
+                }
+            }
+        }
+        if (!valid) {
+            h->attack_target_kind = 0;
+            h->attack_target_idx = -1;
+            return;
+        }
+        float dx = tx - h->x;
+        float dy = ty - h->y;
+        float dist = sqrtf(dx * dx + dy * dy);
+        float desired = atan2f(dy, dx);
+        if (dist <= h->attack_range) {
+            float rem = d2_sim_rotate_toward(&h->yaw, desired, max_turn);
+            if (d2_sim_absf(rem) <= 0.35f && h->attack_cd <= 0.0f) {
+                h->attack_windup = 0.5f;
+            }
+        } else {
+            float rem = d2_sim_rotate_toward(&h->yaw, desired, max_turn);
+            if (d2_sim_absf(rem) <= 0.5f) {
+                float step = d2_sim_hero_mspeed(h) * D2_DT;
+                if (step > dist) step = dist;
+                float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
+                float nx = h->x + dx * inv * step;
+                float ny = h->y + dy * inv * step;
+                d2_sim_move_unit(map, &h->x, &h->y, nx, ny);
+                h->z = d2_sim_map_z(map, h->x, h->y);
+            }
+        }
+        return;
+    }
+
+    if (h->moving) {
+        float dx = h->move_tx - h->x;
+        float dy = h->move_ty - h->y;
+        float dist = sqrtf(dx * dx + dy * dy);
+        if (dist <= 12.0f) {
+            h->moving = 0u;
+            return;
+        }
+        float desired = atan2f(dy, dx);
+        float rem = d2_sim_rotate_toward(&h->yaw, desired, max_turn);
+        if (d2_sim_absf(rem) <= 0.5f) {
+            float step = d2_sim_hero_mspeed(h) * D2_DT;
+            if (step > dist) step = dist;
+            float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
+            float nx = h->x + dx * inv * step;
+            float ny = h->y + dy * inv * step;
+            int moved = d2_sim_move_unit(map, &h->x, &h->y, nx, ny);
+            h->z = d2_sim_map_z(map, h->x, h->y);
+            if (!moved) h->moving = 0u;
+        }
+        return;
+    }
+}
+
+DOTA_HD void d2_sim_creeps_tick(D2EnvState *env, const D2MapData *map) {
+    for (int ci = 0; ci < D2_MAX_CREEPS; ++ci) {
+        D2Creep *c = &env->creeps[ci];
+        if (!c->alive) continue;
+        if (c->attack_cd > 0.0f) {
+            c->attack_cd -= D2_DT;
+            if (c->attack_cd < 0.0f) c->attack_cd = 0.0f;
+        }
+        if (c->aggro_timer > 0.0f) {
+            c->aggro_timer -= D2_DT;
+            if (c->aggro_timer <= 0.0f) { c->aggro_timer = 0.0f; c->aggro_hero = -1; }
+        }
+        if (c->aggro_timer > 0.0f && c->aggro_hero >= 0) {
+            if (c->aggro_hero >= D2_MAX_HEROES) { c->aggro_timer = 0.0f; c->aggro_hero = -1; }
+            else {
+                D2Hero *ah = &env->heroes[c->aggro_hero];
+                if (ah->max_hp <= 0.0f || !ah->alive || ah->team == c->team) {
+                    c->aggro_timer = 0.0f;
+                    c->aggro_hero = -1;
+                }
+            }
+        }
+
+        int tk = 0;
+        int tidx = -1;
+        float tx = 0.0f, ty = 0.0f;
+        float tower_x = 0.0f, tower_y = 0.0f;
+        int tower_found = -1;
+
+        if (c->aggro_timer > 0.0f && c->aggro_hero >= 0) {
+            D2Hero *ah = &env->heroes[c->aggro_hero];
+            tk = 1;
+            tidx = c->aggro_hero;
+            tx = ah->x;
+            ty = ah->y;
+        } else {
+            float best = 500.0f * 500.0f;
+            int bi = -1;
+            for (int j = 0; j < D2_MAX_CREEPS; ++j) {
+                D2Creep *o = &env->creeps[j];
+                if (!o->alive || o->team == c->team) continue;
+                float dx = o->x - c->x;
+                float dy = o->y - c->y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < best) { best = d2; bi = j; }
+            }
+            if (bi >= 0) {
+                tk = 2;
+                tidx = bi;
+                tx = env->creeps[bi].x;
+                ty = env->creeps[bi].y;
+            } else {
+                best = 500.0f * 500.0f;
+                int hi = -1;
+                for (int j = 0; j < D2_MAX_HEROES; ++j) {
+                    D2Hero *o = &env->heroes[j];
+                    if (o->max_hp <= 0.0f || !o->alive || o->team == c->team) continue;
+                    float dx = o->x - c->x;
+                    float dy = o->y - c->y;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < best) { best = d2; hi = j; }
+                }
+                if (hi >= 0) {
+                    tk = 1;
+                    tidx = hi;
+                    tx = env->heroes[hi].x;
+                    ty = env->heroes[hi].y;
+                } else {
+                    int enemy_team = (c->team == 0u) ? 1 : 0;
+                    for (int ti = 0; ti < env->num_towers; ++ti) {
+                        D2Tower *t = &env->towers[ti];
+                        if (t->alive && (int)t->team == enemy_team) {
+                            tower_x = t->x;
+                            tower_y = t->y;
+                            tower_found = ti;
+                            break;
+                        }
+                    }
+                    if (tower_found >= 0) {
+                        tx = tower_x;
+                        ty = tower_y;
+                        float dx = tx - c->x;
+                        float dy = ty - c->y;
+                        float reach = c->attack_range + 64.0f;
+                        if (dx * dx + dy * dy <= reach * reach) {
+                            tk = 3;
+                            tidx = tower_found;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (tk != 0) {
+            float dx = tx - c->x;
+            float dy = ty - c->y;
+            float dist = sqrtf(dx * dx + dy * dy);
+            float reach = c->attack_range + ((tk == 3) ? 64.0f : 0.0f);
+            if (dist <= reach) {
+                if (c->attack_cd <= 0.0f) {
+                    c->attack_cd = c->is_ranged ? 1.5f : 1.0f;
+                    float target_z = 0.0f;
+                    if (tk == 1) target_z = env->heroes[tidx].z;
+                    else if (tk == 2) target_z = env->creeps[tidx].z;
+                    else target_z = env->towers[tidx].z;
+                    int miss = 0;
+                    if (c->z < target_z - 0.5f) {
+                        if (d2_sim_rand01(&env->rng_state) < 0.25f) miss = 1;
+                    }
+                    if (c->is_ranged) {
+                        d2_sim_spawn_projectile(env, c->x, c->y, 900.0f, c->dmg,
+                                                2, ci, tk, tidx, (int)c->team, 0, miss);
+                    } else if (!miss) {
+                        if (tk == 1) {
+                            d2_sim_damage_hero(env, tidx, c->dmg, 2, ci, (int)c->team, 0);
+                        } else if (tk == 2) {
+                            d2_sim_damage_creep(env, tidx, c->dmg, 2, ci, (int)c->team, 0);
+                        } else {
+                            d2_sim_damage_tower(env, tidx, c->dmg, (int)c->team);
+                        }
+                    }
+                }
+            } else {
+                float step = 325.0f * D2_DT;
+                if (step > dist) step = dist;
+                float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
+                float nx = c->x + dx * inv * step;
+                float ny = c->y + dy * inv * step;
+                d2_sim_move_unit(map, &c->x, &c->y, nx, ny);
+                c->z = d2_sim_map_z(map, c->x, c->y);
+            }
+        } else {
+            float dx, dy;
+            if (tower_found >= 0) {
+                dx = tower_x - c->x;
+                dy = tower_y - c->y;
+            } else {
+                dx = (c->team == 0u) ? 1.0f : -1.0f;
+                dy = dx;
+            }
+            float dist = sqrtf(dx * dx + dy * dy);
+            if (dist > 1.0f) {
+                float step = 325.0f * D2_DT;
+                if (step > dist) step = dist;
+                float inv = 1.0f / dist;
+                float nx = c->x + dx * inv * step;
+                float ny = c->y + dy * inv * step;
+                d2_sim_move_unit(map, &c->x, &c->y, nx, ny);
+                c->z = d2_sim_map_z(map, c->x, c->y);
+            }
+        }
+    }
+}
+
+DOTA_HD void d2_sim_towers_tick(D2EnvState *env, const D2MapData *map) {
+    (void)map;
+    for (int ti = 0; ti < env->num_towers; ++ti) {
+        D2Tower *t = &env->towers[ti];
+        if (!t->alive) continue;
+        if (t->attack_cd > 0.0f) {
+            t->attack_cd -= D2_DT;
+            if (t->attack_cd < 0.0f) t->attack_cd = 0.0f;
+        }
+        float range2 = t->attack_range * t->attack_range;
+        float best_d2 = 0.0f;
+        int best_kind = 0;
+        int best_idx = -1;
+        float best_tz = 0.0f;
+
+        /* Priority 1: closest enemy hero attacking this tower or an allied hero in range. */
+        for (int hj = 0; hj < D2_MAX_HEROES; ++hj) {
+            D2Hero *h = &env->heroes[hj];
+            if (h->max_hp <= 0.0f || !h->alive || h->team == t->team) continue;
+            float dx = h->x - t->x;
+            float dy = h->y - t->y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 > range2) continue;
+            int threat = 0;
+            if (h->attack_target_kind == 3 && h->attack_target_idx == ti) threat = 1;
+            else if (h->attack_target_kind == 1) {
+                int ts = h->attack_target_idx;
+                if (ts >= 0 && ts < D2_MAX_HEROES) {
+                    D2Hero *th = &env->heroes[ts];
+                    if (th->max_hp > 0.0f && th->alive && th->team == t->team) {
+                        float ddx = th->x - t->x;
+                        float ddy = th->y - t->y;
+                        if (ddx * ddx + ddy * ddy <= range2) threat = 1;
+                    }
+                }
+            }
+            if (threat) {
+                if (best_idx < 0 || d2 < best_d2) {
+                    best_d2 = d2; best_kind = 1; best_idx = hj; best_tz = h->z;
+                }
+            }
+        }
+        /* Priority 2: closest enemy unit (hero or creep). */
+        if (best_idx < 0) {
+            for (int hj = 0; hj < D2_MAX_HEROES; ++hj) {
+                D2Hero *h = &env->heroes[hj];
+                if (h->max_hp <= 0.0f || !h->alive || h->team == t->team) continue;
+                float dx = h->x - t->x;
+                float dy = h->y - t->y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 > range2) continue;
+                if (best_idx < 0 || d2 < best_d2) {
+                    best_d2 = d2; best_kind = 1; best_idx = hj; best_tz = h->z;
+                }
+            }
+            for (int cj = 0; cj < D2_MAX_CREEPS; ++cj) {
+                D2Creep *c = &env->creeps[cj];
+                if (!c->alive || c->team == t->team) continue;
+                float dx = c->x - t->x;
+                float dy = c->y - t->y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 > range2) continue;
+                if (best_idx < 0 || d2 < best_d2) {
+                    best_d2 = d2; best_kind = 2; best_idx = cj; best_tz = c->z;
+                }
+            }
+        }
+        if (best_idx >= 0) {
+            t->target_kind = best_kind;
+            t->target_idx = best_idx;
+            if (t->attack_cd <= 0.0f) {
+                int miss = 0;
+                if (t->z < best_tz - 0.5f) {
+                    if (d2_sim_rand01(&env->rng_state) < 0.25f) miss = 1;
+                }
+                d2_sim_spawn_projectile(env, t->x, t->y, 1000.0f, t->dmg,
+                                        3, ti, best_kind, best_idx, (int)t->team, 0, miss);
+                t->attack_cd = 0.9f;
+            }
+        } else {
+            t->target_kind = 0;
+            t->target_idx = -1;
+        }
+    }
+}
+
+DOTA_HD void d2_sim_projectiles_tick(D2EnvState *env, const D2MapData *map) {
+    (void)map;
+    for (int pi = 0; pi < D2_MAX_PROJ; ++pi) {
+        D2Projectile *p = &env->projs[pi];
+        if (!p->active) continue;
+        float tx = 0.0f, ty = 0.0f;
+        int valid = 0;
+        if (p->dst_kind == 1) {
+            if (p->dst_idx >= 0 && p->dst_idx < D2_MAX_HEROES) {
+                D2Hero *t = &env->heroes[p->dst_idx];
+                if (t->max_hp > 0.0f && t->alive) { tx = t->x; ty = t->y; valid = 1; }
+            }
+        } else if (p->dst_kind == 2) {
+            if (p->dst_idx >= 0 && p->dst_idx < D2_MAX_CREEPS) {
+                D2Creep *c = &env->creeps[p->dst_idx];
+                if (c->alive) { tx = c->x; ty = c->y; valid = 1; }
+            }
+        } else if (p->dst_kind == 3) {
+            if (p->dst_idx >= 0 && p->dst_idx < env->num_towers) {
+                D2Tower *t = &env->towers[p->dst_idx];
+                if (t->alive) { tx = t->x; ty = t->y; valid = 1; }
+            }
+        }
+        if (!valid) { p->active = 0u; continue; }
+        float dx = tx - p->x;
+        float dy = ty - p->y;
+        float dist = sqrtf(dx * dx + dy * dy);
+        float step = p->speed * D2_DT;
+        if (dist <= step + 16.0f) {
+            p->active = 0u;
+            if (p->highground_miss) continue;
+            if (p->dst_kind == 1) {
+                d2_sim_damage_hero(env, p->dst_idx, p->dmg, p->src_kind, p->src_idx,
+                                   (int)p->team, (p->src_kind == 1) ? 1 : 0);
+            } else if (p->dst_kind == 2) {
+                d2_sim_damage_creep(env, p->dst_idx, p->dmg, p->src_kind, p->src_idx,
+                                    (int)p->team, (int)p->is_deny);
+            } else if (p->dst_kind == 3) {
+                d2_sim_damage_tower(env, p->dst_idx, p->dmg, (int)p->team);
+            }
+        } else {
+            float inv = 1.0f / (dist > 0.0001f ? dist : 1.0f);
+            p->x += dx * inv * step;
+            p->y += dy * inv * step;
+        }
+    }
+}
+
+DOTA_HD void d2_sim_runes_tick(D2EnvState *env, const D2MapData *map) {
+    if (env->tick > 0 && (env->tick % D2_SIM_TICK_PER_RUNE) == 0) {
+        int stage = env->tick / D2_SIM_TICK_PER_RUNE;
+        float rx = (stage & 1) ? map->rune_top_x : map->rune_bot_x;
+        float ry = (stage & 1) ? map->rune_top_y : map->rune_bot_y;
+        int type = 1 + ((stage - 1) % 4); /* 1=Water, 2=DD, 3=Haste, 4=Regen */
+        int si = -1;
+        for (int i = 0; i < D2_MAX_RUNES; ++i) {
+            if (!env->runes[i].active) { si = i; break; }
+        }
+        if (si < 0) si = 0;
+        env->runes[si].active = 1u;
+        env->runes[si].x = rx;
+        env->runes[si].y = ry;
+        env->runes[si].rune_type = (uint8_t)type;
+    }
+    for (int ri = 0; ri < D2_MAX_RUNES; ++ri) {
+        D2Rune *r = &env->runes[ri];
+        if (!r->active) continue;
+        for (int hj = 0; hj < D2_MAX_HEROES; ++hj) {
+            D2Hero *h = &env->heroes[hj];
+            if (h->max_hp <= 0.0f || !h->alive) continue;
+            float dx = h->x - r->x;
+            float dy = h->y - r->y;
+            if (dx * dx + dy * dy <= 150.0f * 150.0f) {
+                if (r->rune_type == 1u) {
+                    h->hp += 0.5f * h->max_hp;
+                    h->mp += 0.5f * h->max_mp;
+                } else if (r->rune_type == 2u) {
+                    h->hp += 0.25f * h->max_hp;
+                    h->mp += 0.25f * h->max_mp;
+                    h->cd_q = 0.0f; h->cd_w = 0.0f; h->cd_e = 0.0f; h->cd_r = 0.0f;
+                } else if (r->rune_type == 3u) {
+                    h->hp += 0.25f * h->max_hp;
+                    h->mp += 0.25f * h->max_mp;
+                } else {
+                    h->hp += 0.40f * h->max_hp;
+                    h->mp += 0.40f * h->max_mp;
+                }
+                if (h->hp > h->max_hp) h->hp = h->max_hp;
+                if (h->mp > h->max_mp) h->mp = h->max_mp;
+                r->active = 0u;
+                break;
+            }
+        }
+    }
+}
+
+DOTA_HD void d2_sim_check_win(D2EnvState *env) {
+    if (env->winner >= 0) return;
+    int kills[2] = {0, 0};
+    float score[2] = {0.0f, 0.0f};
+    float cs_tot[2] = {0.0f, 0.0f};
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        D2Hero *h = &env->heroes[i];
+        if (h->max_hp <= 0.0f) continue;
+        int tm = (int)h->team;
+        kills[tm] += h->kills;
+        float item_val = (float)h->items[0] * 100.0f + (float)h->items[1] * 65.0f
+                       + (float)h->items[2] * 65.0f + (float)h->items[3] * 50.0f
+                       + (float)h->items[4] * 500.0f
+                       + ((h->items[5] > 0) ? 675.0f : 0.0f);
+        score[tm] += h->gold + item_val + (float)h->cs * 50.0f
+                   + (float)h->denies * 25.0f + (float)h->souls * 10.0f
+                   + (float)h->kills * 100.0f;
+        cs_tot[tm] += (float)h->cs;
+    }
+    int rad_t_alive = (env->num_towers > 0 && env->towers[0].alive) ? 1 : 0;
+    int dire_t_alive = (env->num_towers > 1 && env->towers[1].alive) ? 1 : 0;
+    int winner = -1;
+    if (!dire_t_alive && rad_t_alive) winner = 0;
+    else if (!rad_t_alive && dire_t_alive) winner = 1;
+    else if (!rad_t_alive && !dire_t_alive) winner = (kills[0] >= kills[1]) ? 0 : 1;
+    else if (kills[0] >= 2 || kills[1] >= 2) {
+        if (kills[0] >= 2 && kills[1] >= 2) winner = (kills[0] >= kills[1]) ? 0 : 1;
+        else if (kills[0] >= 2) winner = 0;
+        else winner = 1;
+    } else if (env->tick >= D2_SIM_TICK_MATCH_END) {
+        if (score[0] > score[1]) winner = 0;
+        else if (score[1] > score[0]) winner = 1;
+        else if (cs_tot[0] >= cs_tot[1]) winner = 0;
+        else winner = 1;
+    }
+    if (winner >= 0) {
+        env->winner = winner;
+        d2_sim_add_reward(env, winner, 5.0f);
+    }
+}
+
+DOTA_HD void d2_sim_tick(D2EnvState *env, const D2MapData *map) {
+    env->tick += 1;
+    env->game_time = (float)env->tick * D2_DT;
+    for (int f = 0; f < 2; ++f) {
+        if (env->raze_fx_timer[f] > 0.0f) {
+            env->raze_fx_timer[f] -= D2_DT;
+            if (env->raze_fx_timer[f] < 0.0f) env->raze_fx_timer[f] = 0.0f;
+        }
+    }
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        D2Hero *h = &env->heroes[i];
+        if (h->max_hp <= 0.0f) continue;
+        if (!h->alive) {
+            h->respawn_timer -= D2_DT;
+            if (h->respawn_timer <= 0.0f) d2_sim_respawn_hero(env, map, i);
+        }
+    }
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        D2Hero *h = &env->heroes[i];
+        if (h->max_hp <= 0.0f || !h->alive) continue;
+        d2_sim_hero_tick_timers(env, map, i);
+    }
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        D2Hero *h = &env->heroes[i];
+        if (h->max_hp <= 0.0f || !h->alive) continue;
+        d2_sim_hero_order_tick(env, map, i);
+    }
+    d2_sim_creeps_tick(env, map);
+    d2_sim_towers_tick(env, map);
+    d2_sim_projectiles_tick(env, map);
+    d2_sim_runes_tick(env, map);
+    if (env->tick >= env->next_wave_tick) {
+        d2_sim_spawn_wave(env, map);
+        env->next_wave_tick += D2_SIM_TICK_PER_WAVE;
+    }
+    d2_sim_check_win(env);
+}
+
+/* ---------------- Observation builder (FoW masked, 160 floats per agent) ---------------- */
+
+DOTA_HD void d2_sim_build_obs(const D2EnvState *env, const D2MapData *map, float *obs_out) {
+    if (!obs_out) return;
+    int agents = d2_sim_agents_per_env(env->mode);
+    int day = d2_sim_is_day(env->tick);
+    int kills[2] = {0, 0};
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        const D2Hero *h = &env->heroes[i];
+        if (h->max_hp <= 0.0f) continue;
+        kills[(int)h->team] += h->kills;
+    }
+    uint8_t hv[2][D2_MAX_HEROES];
+    uint8_t cv[2][D2_MAX_CREEPS];
+    uint8_t tv[2][D2_MAX_TOWERS];
+    for (int t = 0; t < 2; ++t) {
+        d2_sim_compute_vis(env, map, t, day, hv[t], cv[t], tv[t]);
+    }
+    for (int a = 0; a < agents; ++a) {
+        float *o = obs_out + a * D2_OBS_DIM;
+        for (int k = 0; k < D2_OBS_DIM; ++k) o[k] = 0.0f;
+        int slot = d2_sim_agent_to_slot(env->mode, a);
+        if (slot < 0) continue;
+        const D2Hero *h = &env->heroes[slot];
+        int team = (int)h->team;
+        int enemy_team = 1 - team;
+
+        /* Self (24) */
+        o[0] = h->x * (1.0f / D2_MAP_HALF);
+        o[1] = h->y * (1.0f / D2_MAP_HALF);
+        o[2] = h->z * (1.0f / 512.0f);
+        o[3] = h->yaw * (1.0f / D2_SIM_PI);
+        o[4] = (h->max_hp > 0.0f) ? (h->hp / h->max_hp) : 0.0f;
+        o[5] = (h->max_mp > 0.0f) ? (h->mp / h->max_mp) : 0.0f;
+        o[6] = d2_sim_hero_mspeed(h) * (1.0f / 400.0f);
+        o[7] = (h->base_dmg + 2.0f * (float)h->souls) * (1.0f / 100.0f);
+        o[8] = h->armor * (1.0f / 20.0f);
+        o[9] = h->attack_range * (1.0f / 1000.0f);
+        o[10] = h->attack_cd * 0.5f;
+        o[11] = h->attack_windup * 2.0f;
+        o[12] = h->cast_windup * 0.5f;
+        o[13] = (float)h->cast_ability * 0.25f;
+        o[14] = h->cd_q * 0.1f;
+        o[15] = h->cd_w * 0.1f;
+        o[16] = h->cd_e * 0.1f;
+        o[17] = h->cd_r * (1.0f / 120.0f);
+        o[18] = (float)h->raze_stacks * 0.25f;
+        o[19] = (float)h->souls * 0.05f;
+        o[20] = (float)h->level * (1.0f / 30.0f);
+        o[21] = h->gold * 0.001f;
+        o[22] = (float)h->cs * 0.01f;
+        o[23] = h->alive ? 1.0f : 0.0f;
+
+        /* Enemy hero (20), FoW masked: nearest visible enemy hero. */
+        int ebest = -1;
+        float ebest_d2 = 0.0f;
+        for (int j = 0; j < D2_MAX_HEROES; ++j) {
+            const D2Hero *eh = &env->heroes[j];
+            if (eh->max_hp <= 0.0f || !eh->alive || (int)eh->team != enemy_team) continue;
+            if (!hv[team][j]) continue;
+            float dx = eh->x - h->x;
+            float dy = eh->y - h->y;
+            float d2 = dx * dx + dy * dy;
+            if (ebest < 0 || d2 < ebest_d2) { ebest = j; ebest_d2 = d2; }
+        }
+        if (ebest >= 0) {
+            const D2Hero *eh = &env->heroes[ebest];
+            float dist = sqrtf(ebest_d2);
+            float *eo = o + 24;
+            eo[0] = (eh->x - h->x) * (1.0f / 1800.0f);
+            eo[1] = (eh->y - h->y) * (1.0f / 1800.0f);
+            eo[2] = (eh->z - h->z) * (1.0f / 256.0f);
+            eo[3] = dist * (1.0f / 1800.0f);
+            eo[4] = (eh->max_hp > 0.0f) ? (eh->hp / eh->max_hp) : 0.0f;
+            eo[5] = (eh->max_mp > 0.0f) ? (eh->mp / eh->max_mp) : 0.0f;
+            eo[6] = eh->yaw * (1.0f / D2_SIM_PI);
+            eo[7] = (eh->base_dmg + 2.0f * (float)eh->souls) * (1.0f / 100.0f);
+            eo[8] = eh->armor * (1.0f / 20.0f);
+            eo[9] = eh->attack_range * (1.0f / 1000.0f);
+            eo[10] = eh->attack_cd * 0.5f;
+            eo[11] = eh->attack_windup * 2.0f;
+            eo[12] = eh->cast_windup * 0.5f;
+            eo[13] = (float)eh->cast_ability * 0.25f;
+            eo[14] = eh->cd_q * 0.1f;
+            eo[15] = eh->cd_w * 0.1f;
+            eo[16] = eh->cd_e * 0.1f;
+            eo[17] = (float)eh->raze_stacks * 0.25f;
+            eo[18] = (float)eh->souls * 0.05f;
+            eo[19] = (float)eh->level * (1.0f / 30.0f);
+        }
+
+        /* Towers (10): own team tower [0..4], enemy tower [5..9], enemy FoW masked. */
+        int own_ti = -1;
+        int enemy_ti = -1;
+        for (int ti = 0; ti < env->num_towers; ++ti) {
+            if ((int)env->towers[ti].team == team) {
+                if (own_ti < 0) own_ti = ti;
+            } else if ((int)env->towers[ti].team == enemy_team) {
+                if (enemy_ti < 0) enemy_ti = ti;
+            }
+        }
+        if (own_ti >= 0) {
+            const D2Tower *t = &env->towers[own_ti];
+            o[44] = t->alive ? 1.0f : 0.0f;
+            o[45] = (t->max_hp > 0.0f) ? (t->hp / t->max_hp) : 0.0f;
+            o[46] = t->x * (1.0f / D2_MAP_HALF);
+            o[47] = t->y * (1.0f / D2_MAP_HALF);
+            o[48] = t->z * (1.0f / 512.0f);
+        }
+        if (enemy_ti >= 0) {
+            const D2Tower *t = &env->towers[enemy_ti];
+            if (t->alive && tv[team][enemy_ti]) {
+                o[49] = 1.0f;
+                o[50] = (t->max_hp > 0.0f) ? (t->hp / t->max_hp) : 0.0f;
+                o[51] = t->x * (1.0f / D2_MAP_HALF);
+                o[52] = t->y * (1.0f / D2_MAP_HALF);
+                o[53] = t->z * (1.0f / 512.0f);
+            }
+        }
+
+        /* 12 nearest visible creeps (96 floats, 8 per creep). */
+        uint8_t used[D2_MAX_CREEPS];
+        for (int i = 0; i < D2_MAX_CREEPS; ++i) used[i] = 0u;
+        for (int k = 0; k < 12; ++k) {
+            int best = -1;
+            float best_d2 = 0.0f;
+            for (int ci = 0; ci < D2_MAX_CREEPS; ++ci) {
+                if (used[ci]) continue;
+                const D2Creep *c = &env->creeps[ci];
+                if (!c->alive) continue;
+                if (!cv[team][ci]) continue;
+                float dx = c->x - h->x;
+                float dy = c->y - h->y;
+                float d2 = dx * dx + dy * dy;
+                if (best < 0 || d2 < best_d2) { best = ci; best_d2 = d2; }
+            }
+            if (best < 0) break;
+            used[best] = 1u;
+            const D2Creep *c = &env->creeps[best];
+            float *co = o + 54 + k * 8;
+            co[0] = 1.0f;
+            co[1] = ((int)c->team != team) ? 1.0f : 0.0f;
+            co[2] = (c->x - h->x) * (1.0f / 1800.0f);
+            co[3] = (c->y - h->y) * (1.0f / 1800.0f);
+            co[4] = c->z * (1.0f / 512.0f);
+            co[5] = (c->max_hp > 0.0f) ? (c->hp / c->max_hp) : 0.0f;
+            co[6] = c->dmg * 0.01f;
+            co[7] = c->is_ranged ? 1.0f : 0.0f;
+        }
+
+        /* Runes (6): top spot [150..152], bottom spot [153..155], FoW masked. */
+        const float rx[2] = { map->rune_top_x, map->rune_bot_x };
+        const float ry[2] = { map->rune_top_y, map->rune_bot_y };
+        for (int s = 0; s < 2; ++s) {
+            int ri_found = -1;
+            for (int ri = 0; ri < D2_MAX_RUNES; ++ri) {
+                const D2Rune *r = &env->runes[ri];
+                if (!r->active) continue;
+                float dx = r->x - rx[s];
+                float dy = r->y - ry[s];
+                if (dx * dx + dy * dy <= 200.0f * 200.0f) { ri_found = ri; break; }
+            }
+            if (ri_found >= 0) {
+                const D2Rune *r = &env->runes[ri_found];
+                float rz = d2_sim_map_z(map, r->x, r->y);
+                if (d2_sim_team_sees_point(env, map, team, r->x, r->y, rz, day)) {
+                    float dx = r->x - h->x;
+                    float dy = r->y - h->y;
+                    o[150 + s * 3] = 1.0f;
+                    o[151 + s * 3] = (float)r->rune_type * 0.25f;
+                    o[152 + s * 3] = sqrtf(dx * dx + dy * dy) * (1.0f / D2_MAP_HALF);
+                }
+            }
+        }
+
+        /* Global (4) */
+        o[156] = env->game_time * (1.0f / 900.0f);
+        o[157] = (float)kills[team] * 0.25f;
+        o[158] = (float)kills[enemy_team] * 0.25f;
+        if (own_ti >= 0) {
+            const D2Tower *t = &env->towers[own_ti];
+            o[159] = (t->alive && t->max_hp > 0.0f) ? (t->hp / t->max_hp) : 0.0f;
+        }
+    }
+}
+
+/* ---------------- Public single-source entry points ---------------- */
+
+DOTA_HD void d2_sim_step_env(D2EnvState *env, const D2MapData *map,
+                             const D2Action *env_actions, int action_repeat,
+                             float *obs_out, float *rew_out, uint8_t *done_out) {
+    int agents = d2_sim_agents_per_env(env->mode);
+    if (env->winner >= 0) {
+        if (rew_out) { for (int a = 0; a < agents; ++a) rew_out[a] = 0.0f; }
+        if (obs_out) d2_sim_build_obs(env, map, obs_out);
+        if (done_out) *done_out = 1u;
+        return;
+    }
+    env->step_reward[0] = 0.0f;
+    env->step_reward[1] = 0.0f;
+    if (env_actions) {
+        for (int a = 0; a < agents; ++a) {
+            int slot = d2_sim_agent_to_slot(env->mode, a);
+            if (slot >= 0) d2_sim_apply_action(env, map, slot, &env_actions[a]);
+        }
+    }
+    int reps = (action_repeat < 1) ? 1 : action_repeat;
+    for (int r = 0; r < reps; ++r) {
+        d2_sim_tick(env, map);
+        if (env->winner >= 0) break;
+    }
+    if (rew_out) {
+        for (int a = 0; a < agents; ++a) {
+            int slot = d2_sim_agent_to_slot(env->mode, a);
+            int team = (slot >= 0) ? (int)env->heroes[slot].team : 0;
+            rew_out[a] = env->step_reward[team];
+        }
+    }
+    env->step_reward[0] = 0.0f;
+    env->step_reward[1] = 0.0f;
+    d2_sim_update_vis(env, map);
+    if (obs_out) d2_sim_build_obs(env, map, obs_out);
+    if (done_out) *done_out = (env->winner >= 0) ? 1u : 0u;
+}
+
+#endif /* DOTA2_SIM_CUH */
