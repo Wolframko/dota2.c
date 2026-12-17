@@ -96,7 +96,8 @@ jobs:
           sys.path.insert(0, "rl")
           import env_wrapper as ew
           env = ew.Dota2VecEnv(num_envs=8, mode=0, map_path="build/synth_ci.d2map", seed=7)
-          obs = env.reset()
+          r = env.reset()
+          obs = r[0] if isinstance(r, tuple) else r
           for _ in range(100):
               d0 = ew.scripted_sf_policy(obs[:, 0, :], player=0)
               d1 = ew.scripted_sf_policy(obs[:, 1, :], player=1)
@@ -106,7 +107,8 @@ jobs:
                   np.concatenate([d0["target_idx"], d1["target_idx"]], axis=1),
                   obs,
               )
-              obs, rew, done = env.step(acts)
+              out = env.step(acts)
+              obs, rew, done = out[0], out[1], out[2]
           assert not np.isnan(obs).any(), "NaN in observations"
           env.close()
           print("Python VecEnv smoke test passed.")
