@@ -28,6 +28,8 @@ extern "C" {
 #define D2_MAX_PROJ         64
 #define D2_MAX_RUNES        4
 #define D2_MAX_TREES        2048
+#define D2_MAX_WARDS        16         /* Observer (1600u vision) & Sentry (1000u true sight) */
+#define D2_MAX_CAMPS        18         /* 9 Radiant + 9 Dire neutral jungle camps */
 
 /* Game modes */
 #define D2_MODE_1V1_SF      0
@@ -45,8 +47,11 @@ enum D2CmdType {
     D2_CMD_CAST_W       = 7,   /* SF Shadowraze Mid  (450u) */
     D2_CMD_CAST_E       = 8,   /* SF Shadowraze Far  (700u) */
     D2_CMD_CAST_R       = 9,   /* SF Requiem of Souls */
-    D2_CMD_USE_ITEM     = 10,  /* target_idx: 0=Salve, 1=Mango, 2=FaerieFire, 3=Bottle/Stick */
+    D2_CMD_USE_ITEM     = 10,  /* target_idx: 0=Salve, 1=Mango, 2=FaerieFire, 3=Bottle/Stick, 5=BKB */
     D2_CMD_BUY_ITEM     = 11,  /* target_idx: 0=Salve, 1=Mango, 2=Faerie, 3=Branch, 4=Boots, 5=Bottle */
+    D2_CMD_BUYBACK      = 12,  /* instant respawn at fountain if dead & buyback ready */
+    D2_CMD_PLACE_WARD   = 13,  /* target_idx: 0=Observer, 1=Sentry at (tx, ty) */
+    D2_CMD_ATTACK_ROSHAN = 14, /* attack Roshan inside Roshan pit */
 };
 
 /* Compact per-hero action passed at 7.5 Hz */
@@ -114,6 +119,22 @@ typedef struct {
     uint8_t  alive;
     uint8_t  team;             /* 0 = Radiant, 1 = Dire */
     uint8_t  vis_mask;         /* bit 0 = Radiant sees, bit 1 = Dire sees */
+    /* Stage 3: 5v5 / 127-hero runtime fields */
+    int32_t  hero_id;          /* Dota hero_id from D2_ALL_HEROES_742 (default 11 = Shadow Fiend) */
+    float    stun_timer;       /* >0 while stunned (blocks move/attack/cast) */
+    float    slow_timer;       /* >0 while slowed by non-raze spell */
+    float    slow_pct;         /* fractional slow [0..0.8] */
+    float    silence_timer;    /* >0 while silenced (blocks cast) */
+    float    bkb_timer;        /* >0 while debuff immune (blocks non-piercing stuns/slows/silences) */
+    float    buyback_cd;       /* seconds until buyback available (480s CD) */
+    float    magic_resist;     /* fractional MR (e.g. 0.27 = 27%) */
+    float    attack_point;     /* hero attack windup duration (s) */
+    float    bat;              /* base attack time (s) */
+    float    proj_speed;       /* projectile speed (0 = melee) */
+    float    turn_rate;        /* rad per 0.03s */
+    uint8_t  lane;             /* 0=top, 1=mid, 2=bot */
+    uint8_t  has_aegis;        /* 1 if carrying Aegis of the Immortal */
+    uint8_t  _pad_s3[2];
 } D2Hero;
 
 typedef struct {
@@ -129,6 +150,10 @@ typedef struct {
     uint8_t  team;             /* 0=Radiant, 1=Dire */
     uint8_t  is_ranged;        /* 0=melee, 1=ranged */
     uint8_t  vis_mask;
+    uint8_t  lane;             /* 0=top, 1=mid, 2=bot, 3=neutral */
+    uint8_t  wp_idx;           /* lane waypoint index */
+    uint8_t  camp_id;          /* 0..17 for neutral creeps, 255 for lane creeps */
+    uint8_t  is_neutral;       /* 0=lane creep, 1=neutral creep */
 } D2Creep;
 
 typedef struct {
@@ -142,8 +167,8 @@ typedef struct {
     int32_t  target_idx;
     uint8_t  alive;
     uint8_t  team;
-    uint8_t  tier;             /* 1, 2, 3, 4 */
-    uint8_t  _pad;
+    uint8_t  tier;             /* 1, 2, 3, 4 = towers, 5 = Ancient */
+    uint8_t  lane;             /* 0=top, 1=mid, 2=bot, 3=base (T4/Ancient) */
 } D2Tower;
 
 typedef struct {
@@ -166,6 +191,29 @@ typedef struct {
     uint8_t  rune_type;        /* 1=Water, 2=DD, 3=Haste, 4=Regen */
     uint8_t  _pad[2];
 } D2Rune;
+
+typedef struct {
+    float    x, y;
+    float    hp, max_hp;
+    float    dmg;
+    float    armor;
+    float    attack_cd;
+    float    respawn_timer;
+    int32_t  death_count;
+    int32_t  aegis_carrier;    /* hero slot 0..9 or -1 */
+    float    aegis_timer;      /* 300s expiry */
+    uint8_t  alive;
+    uint8_t  _pad[3];
+} D2Roshan;
+
+typedef struct {
+    float    x, y;
+    float    timer;            /* remaining lifetime (360s observer, 420s sentry) */
+    uint8_t  team;             /* 0=Radiant, 1=Dire */
+    uint8_t  ward_type;        /* 0=Observer (1600u vision), 1=Sentry (1000u true sight) */
+    uint8_t  active;
+    uint8_t  _pad;
+} D2Ward;
 
 /* Fixed-size observation tensor per active hero in 1v1 / 5v5:
  *   Self (24) + Enemy Hero (20, FoW-masked!) + 2 Towers (10) + 12 nearest Creeps (12*8=96) + 2 Runes (6) + Global (4) = 160 floats */
@@ -192,6 +240,11 @@ typedef struct {
     float        raze_fx_x[2];
     float        raze_fx_y[2];
     float        raze_fx_timer[2];
+    /* Stage 3: Roshan, Wards, Neutral camp respawn timers, and 5v5 hero lineup */
+    D2Roshan     roshan;
+    D2Ward       wards[D2_MAX_WARDS];
+    float        camp_respawn[D2_MAX_CAMPS];
+    int32_t      lineup[D2_MAX_HEROES]; /* 0 = default lineup, else hero_id per slot */
 } D2EnvState;
 
 /* Opaque batch handle (CPU or CUDA backend) */
@@ -205,6 +258,8 @@ int      d2_save_map(const char *path, const D2MapData *map);
 D2Batch *d2_create_batch(int num_envs, int mode, const D2MapData *map, uint32_t seed);
 void     d2_destroy_batch(D2Batch *batch);
 void     d2_reset_batch(D2Batch *batch, const uint8_t *reset_mask); /* NULL = reset all */
+/* Configure 10-slot hero_id draft (from D2_ALL_HEROES_742) applied on next reset. */
+void     d2_set_lineup(D2Batch *batch, const int32_t hero_ids[D2_MAX_HEROES]);
 
 /* Step all environments by `action_repeat` ticks (default D2_ACTION_REPEAT=4 -> 7.5 Hz).
  * actions layout: [num_envs * 2] for 1v1_SF (Radiant slot 0, Dire slot 5), or [num_envs * 10] for 5v5. */
