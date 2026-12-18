@@ -3301,7 +3301,9 @@ DOTA_HD void d2_sim_hero_tick_timers(D2EnvState *env, const D2MapData *map, int 
     }
 }
 
-DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int slot) {
+DOTA_HD void d2_sim_hero_order_tick_ex(D2EnvState *env, const D2MapData *map, int slot,
+                                       float wp_cache[D2_MAX_HEROES][2],
+                                       uint8_t wp_valid[D2_MAX_HEROES]) {
     D2Hero *h = &env->heroes[slot];
     if (h->max_hp <= 0.0f || !h->alive) return;
     if (h->aegis_reincarnate_timer > 0.0f) return;
@@ -3402,8 +3404,27 @@ DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int s
         }
         float wpx = h->move_tx;
         float wpy = h->move_ty;
-        if (!d2_nav_los_walkable(map, h->x, h->y, wpx, wpy)) {
-            d2_nav_next_waypoint(map, h->x, h->y, h->move_tx, h->move_ty, &wpx, &wpy);
+        if (wp_valid && wp_valid[slot]) {
+            float cwpx = wp_cache[slot][0];
+            float cwpy = wp_cache[slot][1];
+            float cdx = cwpx - h->x;
+            float cdy = cwpy - h->y;
+            if (cdx * cdx + cdy * cdy > 24.0f * 24.0f) {
+                wpx = cwpx;
+                wpy = cwpy;
+            } else {
+                wp_valid[slot] = 0u;
+            }
+        }
+        if (!(wp_valid && wp_valid[slot])) {
+            if (!d2_nav_los_walkable(map, h->x, h->y, wpx, wpy)) {
+                d2_nav_next_waypoint(map, h->x, h->y, h->move_tx, h->move_ty, &wpx, &wpy);
+            }
+            if (wp_valid && wp_cache) {
+                wp_cache[slot][0] = wpx;
+                wp_cache[slot][1] = wpy;
+                wp_valid[slot] = 1u;
+            }
         }
         float dx = wpx - h->x;
         float dy = wpy - h->y;
@@ -3429,6 +3450,10 @@ DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int s
         }
         return;
     }
+}
+
+DOTA_HD void d2_sim_hero_order_tick(D2EnvState *env, const D2MapData *map, int slot) {
+    d2_sim_hero_order_tick_ex(env, map, slot, 0, 0);
 }
 
 DOTA_HD void d2_sim_neutral_creep_tick(D2EnvState *env, const D2MapData *map, int ci) {
@@ -4642,7 +4667,9 @@ DOTA_HD void d2_sim_check_win(D2EnvState *env) {
     }
 }
 
-DOTA_HD void d2_sim_tick(D2EnvState *env, const D2MapData *map) {
+DOTA_HD void d2_sim_tick_ex(D2EnvState *env, const D2MapData *map,
+                            float wp_cache[D2_MAX_HEROES][2],
+                            uint8_t wp_valid[D2_MAX_HEROES]) {
     env->tick += 1;
     env->game_time = (float)env->tick * D2_DT;
     for (int f = 0; f < 2; ++f) {
@@ -4693,7 +4720,7 @@ DOTA_HD void d2_sim_tick(D2EnvState *env, const D2MapData *map) {
     for (int i = 0; i < D2_MAX_HEROES; ++i) {
         D2Hero *h = &env->heroes[i];
         if (h->max_hp <= 0.0f || !h->alive) continue;
-        d2_sim_hero_order_tick(env, map, i);
+        d2_sim_hero_order_tick_ex(env, map, i, wp_cache, wp_valid);
     }
     d2_thinkers_tick(env, map, D2_DT);
     d2_waves_tick(env, map, D2_DT);
@@ -4716,6 +4743,10 @@ DOTA_HD void d2_sim_tick(D2EnvState *env, const D2MapData *map) {
         env->next_wave_tick += D2_SIM_TICK_PER_WAVE;
     }
     d2_sim_check_win(env);
+}
+
+DOTA_HD void d2_sim_tick(D2EnvState *env, const D2MapData *map) {
+    d2_sim_tick_ex(env, map, 0, 0);
 }
 
 /* ---------------- Observation builder (FoW masked, 160 floats per agent) ---------------- */
@@ -4925,8 +4956,11 @@ DOTA_HD void d2_sim_step_env(D2EnvState *env, const D2MapData *map,
         }
     }
     int reps = (action_repeat < 1) ? 1 : action_repeat;
+    float wp_cache[D2_MAX_HEROES][2];
+    uint8_t wp_valid[D2_MAX_HEROES];
+    for (int i = 0; i < D2_MAX_HEROES; ++i) wp_valid[i] = 0u;
     for (int r = 0; r < reps; ++r) {
-        d2_sim_tick(env, map);
+        d2_sim_tick_ex(env, map, wp_cache, wp_valid);
         if (env->winner >= 0) break;
     }
     if (rew_out) {

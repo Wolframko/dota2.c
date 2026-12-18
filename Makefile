@@ -32,8 +32,7 @@ bench: $(OUT_DIR)/bench_cpu
 
 cuda: $(OUT_DIR)
 	@if [ -z "$(NVCC)" ]; then echo "nvcc not found on this machine"; exit 1; fi
-	$(NVCC) -O3 -std=c++17 -arch=$(CUDA_ARCH) --compiler-options '-fPIC' -Iinclude -Isrc/sim -shared -o $(OUT_DIR)/libdota2_cuda.so src/cuda/dota_cuda.cu
-	$(NVCC) -O3 -std=c++17 -arch=$(CUDA_ARCH) -Iinclude -Isrc/sim -o $(OUT_DIR)/bench_cuda src/cuda/cuda_bench.cu src/cuda/dota_cuda.cu
+	python3 src/tools/build_cuda.py --arch $(CUDA_ARCH) --out-dir $(OUT_DIR)
 
 clean:
 	rm -rf $(OUT_DIR)

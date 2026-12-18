@@ -5,9 +5,11 @@
 #include <stddef.h>
 
 #ifdef __CUDACC__
-#define DOTA_HD __host__ __device__ __forceinline__
+#define DOTA_HD __host__ __device__ static inline
+#define DOTA_HD_NOINLINE __host__ __device__ __noinline__ static
 #else
 #define DOTA_HD static inline
+#define DOTA_HD_NOINLINE static inline
 #endif
 
 #ifndef D2_DEFINE_CONST_TABLE
