@@ -422,11 +422,13 @@ def evaluate_vs_scripted(
     seed: int = 1234,
     mode: int = ew.D2_MODE_1V1_SF,
     lineup: Optional[List[int]] = None,
+    entity_obs: bool = False,
 ) -> Dict[str, float]:
     """Play parallel matches: policy vs Scripted Bot (1v1 SF or 5v5 Dota)."""
     device = torch.device("cuda" if use_cuda and torch.cuda.is_available() else "cpu")
     env = ew.Dota2VecEnv(
-        num_envs, mode=mode, use_cuda=use_cuda, map_path=map_path, seed=seed, require_cuda=False
+        num_envs, mode=mode, use_cuda=use_cuda, map_path=map_path, seed=seed,
+        require_cuda=False, entity_obs=entity_obs,
     )
     if mode == ew.D2_MODE_5V5 and lineup:
         env.set_lineup(lineup)
@@ -445,7 +447,9 @@ def evaluate_vs_scripted(
             if not active.any():
                 break
             obs = env.obs  # [N,A,160]
-            act = model.act(obs, deterministic=True)
+            pol_obs = env.entity_obs if entity_obs else obs
+            with torch.no_grad():
+                act = model.act(pol_obs, deterministic=True)
             cmd0, aim0, tgt0 = policy_outputs_to_env_tuple(act, device, agent_count=A, mode=mode)
             if mode == ew.D2_MODE_5V5:
                 bot = ew.scripted_5v5_policy(obs[:, 5:10, :], team=1, lineup=lineup)
@@ -719,6 +723,7 @@ def parse_args():
     p.add_argument("--ent-coef", type=float, default=0.01)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--bf16", action="store_true", help="use bfloat16 autocast on CUDA")
+    p.add_argument("--compile", action="store_true", help="compile model.forward with torch.compile(dynamic=True)")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--map-path", type=str, default=None,
                    help="optional .d2map path (default: auto-detect build/dota_742.d2map, else synthetic mid arena)")
@@ -826,6 +831,9 @@ def main():
             model_kwargs.update(num_cmd=NUM_CMD_5V5, num_target=NUM_TARGET_5V5)
         model = ActorCriticSF(**model_kwargs).to(device)
     n_params = sum(p.numel() for p in model.parameters())
+    if args.compile and device.type == "cuda":
+        model.forward = torch.compile(model.forward, dynamic=True)  # type: ignore[method-assign]
+        print("[init] torch.compile(model.forward, dynamic=True) enabled", flush=True)
     print(
         f"[init] {type(model).__name__} params={n_params:,} device={device} mode={args.mode} arch={args.arch} agents={A} "
         f"obs_dim={obs_dim} envs={N} rollout={T} updates={args.updates} lineup={lineup or 'default'} "
@@ -1122,7 +1130,7 @@ def main():
                 metrics["league/mean_return_learner"] = league_ep_return / max(args.rollout_steps, 1)
 
             eval_metrics = {}
-            if (not use_entity) and (update % max(args.eval_interval, 1) == 0 or update == args.updates or args.smoke):
+            if update % max(args.eval_interval, 1) == 0 or update == args.updates or args.smoke:
                 eval_metrics = evaluate_vs_scripted(
                     model,
                     num_envs=args.eval_envs,
@@ -1132,6 +1140,7 @@ def main():
                     seed=args.seed + 777 + update,
                     mode=mode_int,
                     lineup=lineup,
+                    entity_obs=use_entity,
                 )
                 metrics.update(eval_metrics)
                 winrate = eval_metrics["eval/winrate"]
@@ -1142,10 +1151,11 @@ def main():
                     ckpt = {
                         "model_state_dict": model.state_dict(),
                         "model_kwargs": model_kwargs,
-                        "obs_layout": "dota2c_obs_v1",
+                        "obs_layout": "dota2c_entity_obs_v1" if use_entity else "dota2c_obs_v1",
                         "update": update,
                         "global_step": global_step,
                         "eval_winrate": winrate,
+                        "eval_mean_reward": eval_metrics["eval/mean_reward"],
                         "args": vars(args),
                     }
                     torch.save(ckpt, best_path)
