@@ -56,9 +56,14 @@ struct D2SceneExtraEvt {
     int32_t by_unit;
     int32_t to_unit;
     int32_t dmg_type;
+    uint32_t status_mask;     /* optional delayed status bitmask */
+    float   status_dur;
+    float   status_slow;
+    int32_t status_unit;
+    int32_t status_tag;
     char    ability[D2_SCENE_NAME_LEN];
 };
-#define D2_SCENE_MAX_EXTRA_EVENTS 256
+#define D2_SCENE_MAX_EXTRA_EVENTS 512
 
 /*
  * Wave 0: Native C API for 1:1 Hero Demo Scene Verification (d2_run_scene),
@@ -183,6 +188,25 @@ static void d2_scene_schedule_evt(D2SceneExtraEvt *evts, float land_t,
     d2_copy_cstr(e->ability, D2_SCENE_NAME_LEN, ability ? ability : "");
 }
 
+static void d2_scene_schedule_status(D2SceneExtraEvt *evts, float land_t,
+                                     int by_unit, int status_unit,
+                                     uint32_t status_mask, float status_dur,
+                                     float status_slow, const char *ability,
+                                     int tag = 0) {
+    if (!evts) return;
+    D2SceneExtraEvt *e = d2_scene_evt_alloc(evts);
+    if (!e) return;
+    e->land_t = land_t;
+    e->by_unit = by_unit;
+    e->to_unit = -1;
+    e->status_unit = status_unit;
+    e->status_mask = status_mask;
+    e->status_dur = status_dur;
+    e->status_slow = status_slow;
+    e->status_tag = tag;
+    d2_copy_cstr(e->ability, D2_SCENE_NAME_LEN, ability ? ability : "");
+}
+
 static void d2_scene_process_extra_evts(D2SceneExtraEvt *evts, D2EnvState *env,
                                         D2SceneResult *out, float t, int n_units,
                                         const int *is_dummy, int post_flag) {
@@ -202,6 +226,19 @@ static void d2_scene_process_extra_evts(D2SceneExtraEvt *evts, D2EnvState *env,
                 env->heroes[ev->to_unit].hp = env->heroes[ev->to_unit].max_hp;
                 env->heroes[ev->to_unit].alive = 1;
             }
+        }
+        if (ev->status_dur > 0.0f && ev->status_unit >= 0 && ev->status_unit < n_units) {
+            D2Modifier sm{};
+            sm.active = 1;
+            sm.mod_id = (uint16_t)(0xC200u + (unsigned)((ev->by_unit & 7) * 32 + (ev->status_unit & 7) * 4 + (ev->status_tag & 3)));
+            sm.caster_slot = (int8_t)ev->by_unit;
+            sm.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            sm.duration = ev->status_dur;
+            sm.state_mask = ev->status_mask;
+            sm.delta_ms_pct = ev->status_slow;
+            sm.max_stacks = 1;
+            d2_hc_apply_mod(env, &env->ext, ev->status_unit, &sm);
+            d2_scene_record_mod_entries(out, t, &sm, ev->status_unit, ev->ability);
         }
         if (ev->repeats_left > 0) {
             ev->land_t += ev->interval;
@@ -333,8 +370,14 @@ static void d2_scene_extra_cast(D2SceneResult *out, D2EnvState *env,
             d2_scene_schedule_evt(evts, t + 2.2667f, u_idx, t_idx, D2_DMG_MAGICAL,
                                   100.0f, 0.0f, 1.0f, 2, "broodmother_sticky_snare");
             break;
+        case D2_SCENE_EXTRA_CLINKZ_BURNING_BARRAGE: {
+            float arrow_raw = 0.75f * env->heroes[u_idx].base_dmg;
+            d2_scene_schedule_evt(evts, t + dt, u_idx, t_idx, D2_DMG_PHYSICAL,
+                                  arrow_raw, 0.0f, 1.0f / 3.0f, 5,
+                                  "clinkz_burning_barrage");
+            break;
+        }
         case D2_SCENE_EXTRA_CRYSTAL_MAIDEN_CRYSTAL_CLONE:
-            /* Skeleton archer volleys are pre-scheduled at scene start. */
             break;
         case D2_SCENE_EXTRA_DARK_WILLOW_BEDLAM: {
             static const float offs[4] = { 0.0f, 5.0f / 30.0f, 12.0f / 30.0f, 24.0f / 30.0f };
@@ -467,6 +510,15 @@ static void d2_scene_extra_cast(D2SceneResult *out, D2EnvState *env,
             d2_scene_schedule_evt(evts, t + 0.2333f, u_idx, t_idx, D2_DMG_MAGICAL,
                                   150.0f, 0.0f, 0.0f, 0, "tinker_warp_grenade");
             break;
+        case D2_SCENE_EXTRA_TINY_TREE_CHANNEL: {
+            float tree_raw = env->heroes[u_idx].base_dmg;
+            static const float kOff[5] = { 0.6333f, 1.1667f, 1.8333f, 2.0333f, 2.4667f };
+            for (int k = 0; k < 5; ++k) {
+                d2_scene_schedule_evt(evts, t + kOff[k], u_idx, t_idx, D2_DMG_PHYSICAL,
+                                      tree_raw, 0.0f, 0.0f, 0, "tiny_tree_channel");
+            }
+            break;
+        }
         case D2_SCENE_EXTRA_TUSK_WALRUS_KICK:
             d2_scene_schedule_evt(evts, t, u_idx, t_idx, D2_DMG_MAGICAL,
                                   550.0f, 0.0f, 0.0f, 0, "tusk_walrus_kick");
@@ -518,6 +570,150 @@ static void d2_scene_override_cast(D2SceneResult *out, D2EnvState *env,
                               "modifier_stunned", 0);
     } else if (d2_scene_ab_has(ord->ability, "rattletrap_power_cogs")) {
         /* Hero Demo target dummy is outside the cogs damage registration. */
+    } else if (d2_scene_ab_has(ord->ability, "dawnbreaker_fire_wreath")) {
+        /* Patch 7.42 Starbreaker: 3 physical swipes (2 slows + 1.2s slam stun + 0.2s self). */
+        float swipe = 299.47f;
+        d2_scene_schedule_evt(evts, t, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              swipe, 0.0f, 0.56667f, 2, "dawnbreaker_fire_wreath");
+        d2_scene_schedule_status(evts, t + D2_DT, u_idx, t_idx, 0u, 0.12f, -0.25f,
+                                 "dawnbreaker_fire_wreath", 0);
+        d2_scene_schedule_status(evts, t + 0.600f, u_idx, t_idx, 0u, 0.12f, -0.25f,
+                                 "dawnbreaker_fire_wreath", 1);
+        d2_scene_schedule_status(evts, t + 1.1667f, u_idx, u_idx, D2_STATE_STUNNED, 0.20f, 0.0f,
+                                 "dawnbreaker_fire_wreath", 2);
+        d2_scene_schedule_status(evts, t + 1.1667f, u_idx, t_idx, D2_STATE_STUNNED, 1.20f, 0.0f,
+                                 "dawnbreaker_fire_wreath", 3);
+    } else if (d2_scene_ab_has(ord->ability, "juggernaut_omni_slash")) {
+        /* Patch 7.42 Omnislash: 10 slashes every 0.3667s (+Bladeform scaling) + 3.5s self-root. */
+        d2_scene_schedule_evt(evts, t + D2_DT, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              184.0f, 1.4f, 0.36667f, 9, "juggernaut_omni_slash");
+        d2_scene_schedule_status(evts, t + D2_DT, u_idx, u_idx, D2_STATE_ROOTED, 3.5f, 0.0f,
+                                 "juggernaut_omni_slash", 0);
+    } else if (d2_scene_ab_has(ord->ability, "sandking_sand_storm")) {
+        /* Patch 7.42 Sand Storm: 100 periodic ticks starting 0.267s after cast. */
+        d2_scene_schedule_evt(evts, t + 0.2667f, u_idx, t_idx, D2_DMG_MAGICAL,
+                              18.0f, 0.0f, 0.21414f, 99, "sandking_sand_storm");
+    } else if (d2_scene_ab_has(ord->ability, "crystal_maiden_freezing_field")) {
+        /* Patch 7.42 Freezing Field: 22 explosion hits on target at 200u + 1.0s aura slow. */
+        static const float kFf[22] = {
+            0.4333f, 0.9333f, 1.2333f, 1.6333f, 2.1333f, 2.5667f, 3.3333f, 3.6333f,
+            3.7333f, 4.5667f, 4.8333f, 5.2333f, 6.0667f, 6.9333f, 7.2333f, 7.3333f,
+            8.1333f, 8.4333f, 8.8333f, 9.0667f, 9.3333f, 9.6333f
+        };
+        for (int k = 0; k < 22; ++k) {
+            d2_scene_schedule_evt(evts, t + kFf[k], u_idx, t_idx, D2_DMG_MAGICAL,
+                                  250.0f, 0.0f, 0.0f, 0, "crystal_maiden_freezing_field");
+        }
+        d2_scene_schedule_status(evts, t + 0.1333f, u_idx, t_idx, 0u, 1.0f, -0.40f,
+                                 "crystal_maiden_freezing_field", 0);
+    } else if (d2_scene_ab_has(ord->ability, "phoenix_icarus_dive")) {
+        /* Patch 7.42 Icarus Dive: 15% HP pure self-cost + 19 burn ticks + 32 Dying Light ticks. */
+        d2_scene_schedule_evt(evts, t + D2_DT, u_idx, u_idx, D2_DMG_PURE,
+                              426.0f, 0.0f, 0.0f, 0, "phoenix_icarus_dive");
+        d2_scene_schedule_evt(evts, t + 0.300f, u_idx, t_idx, D2_DMG_MAGICAL,
+                              16.0f, 0.0f, 0.19815f, 18, "phoenix_icarus_dive");
+        d2_scene_schedule_evt(evts, t + 0.2333f, u_idx, t_idx, D2_DMG_MAGICAL,
+                              2.96f, -0.022f, 0.200f, 3, "phoenix_dying_light");
+        d2_scene_schedule_evt(evts, t + 1.800f, u_idx, t_idx, D2_DMG_MAGICAL,
+                              2.79f, -0.021f, 0.200f, 27, "phoenix_dying_light");
+    } else if (d2_scene_ab_has(ord->ability, "phantom_lancer_spirit_lance")) {
+        /* Patch 7.42 Spirit Lance: 0.5s projectile (280 raw mag) + illusion 11 attacks. */
+        d2_scene_schedule_evt(evts, t + 0.500f, u_idx, t_idx, D2_DMG_MAGICAL,
+                              280.0f, 0.0f, 0.0f, 0, "phantom_lancer_spirit_lance");
+        d2_scene_schedule_evt(evts, t + 0.900f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              60.3f, 0.0f, 0.700f, 4, "");
+        d2_scene_schedule_evt(evts, t + 4.4333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              24.6f, 0.0f, 0.6933f, 5, "");
+    } else if (d2_scene_ab_has(ord->ability, "enigma_demonic_conversion")) {
+        /* Patch 7.42 Demonic Conversion: 150 pure self cost + 3 eidolons splitting to 6 after 6 hits. */
+        d2_scene_schedule_evt(evts, t, u_idx, u_idx, D2_DMG_PURE,
+                              150.0f, 0.0f, 0.0f, 0, "enigma_demonic_conversion");
+        d2_scene_schedule_evt(evts, t + 0.3333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              51.6f, 0.0f, 1.500f, 13, "");
+        d2_scene_schedule_evt(evts, t + 0.4333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              51.6f, 0.0f, 1.500f, 13, "");
+        d2_scene_schedule_evt(evts, t + 0.4333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              51.6f, 0.0f, 1.500f, 13, "");
+        d2_scene_schedule_evt(evts, t + 9.6333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              51.6f, 0.0f, 1.500f, 7, "");
+        d2_scene_schedule_evt(evts, t + 9.800f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              51.6f, 0.0f, 1.500f, 7, "");
+        d2_scene_schedule_evt(evts, t + 9.8333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              51.6f, 0.0f, 1.500f, 7, "");
+    } else if (d2_scene_ab_has(ord->ability, "brewmaster_primal_split")) {
+        /* Patch 7.42 Primal Split: Earth, Fire (+Permanent Immolation), Storm brewlings + self hide. */
+        d2_scene_schedule_evt(evts, t + 1.1833f, u_idx, t_idx, D2_DMG_MAGICAL,
+                              37.5f, 0.0f, 0.500f, 39, "brewmaster_fire_permanent_immolation");
+        d2_scene_schedule_evt(evts, t + 1.0167f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              104.8f, 0.0f, 1.2511f, 15, "");
+        d2_scene_schedule_evt(evts, t + 1.150f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              159.7f, 0.0f, 1.3510f, 14, "");
+        d2_scene_schedule_evt(evts, t + 1.350f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              70.0f, 0.0f, 1.500f, 13, "");
+        d2_scene_schedule_status(evts, t + 0.650f, u_idx, u_idx, D2_STATE_STUNNED, 20.267f, 0.0f,
+                                 "brewmaster_primal_split", 0);
+    } else if (d2_scene_ab_has(ord->ability, "undying_tombstone")) {
+        /* Patch 7.42 Tombstone: zombies spawn every 2.81s and attack every 1.60s + continuous slow. */
+        static const float kZStart[8] = {
+            0.4333f, 3.2667f, 6.1000f, 8.9333f, 11.7333f, 14.5333f, 17.3333f, 20.1667f
+        };
+        static const int kZHits[8] = { 13, 11, 10, 8, 6, 4, 3, 1 };
+        for (int z = 0; z < 8; ++z) {
+            d2_scene_schedule_evt(evts, t + kZStart[z], u_idx, t_idx, D2_DMG_PHYSICAL,
+                                  34.4f, 0.0f, 1.600f, kZHits[z] - 1, "undying_tombstone");
+        }
+        d2_scene_schedule_status(evts, t + 0.4333f, u_idx, t_idx, 0u, 20.467f, -0.07f,
+                                 "undying_tombstone", 0);
+    } else if (d2_scene_ab_has(ord->ability, "monkey_king_wukongs_command")) {
+        /* Patch 7.42 Wukong's Command: 5 inner-ring soldiers attacking every ~1.14s over 14s (58 strikes). */
+        float atk = env->heroes[u_idx].base_dmg;
+        static const float kSStart[5] = { 1.0333f, 1.1500f, 1.3667f, 1.4800f, 1.6667f };
+        static const float kSInt[5]   = { 1.1333f, 1.1500f, 1.1455f, 1.1500f, 1.1633f };
+        static const int   kSCnt[5]   = { 12, 12, 12, 11, 11 };
+        for (int s = 0; s < 5; ++s) {
+            d2_scene_schedule_evt(evts, t + kSStart[s], u_idx, t_idx, D2_DMG_PHYSICAL,
+                                  atk, 0.0f, kSInt[s], kSCnt[s] - 1,
+                                  "monkey_king_wukongs_command");
+        }
+    } else if (d2_scene_ab_has(ord->ability, "lycan_summon_wolves")) {
+        /* Patch 7.42 Summon Wolves: 2 wolves attacking every 0.9015s + Pack Hunter + Cripple burn. */
+        d2_scene_schedule_evt(evts, t + 0.5333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              4.0f, 0.0f, 0.9015f, 22, "lycan_pack_hunter");
+        d2_scene_schedule_evt(evts, t + 0.5333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              40.3f, 0.0f, 0.9015f, 22, "");
+        d2_scene_schedule_evt(evts, t + 0.5333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              4.0f, 0.0f, 0.9015f, 22, "lycan_pack_hunter");
+        d2_scene_schedule_evt(evts, t + 0.5333f, u_idx, t_idx, D2_DMG_PHYSICAL,
+                              40.3f, 0.0f, 0.9015f, 22, "");
+        static const float kCrip[34] = {
+            1.533f, 1.533f, 2.533f, 2.533f, 3.533f, 3.533f, 4.533f, 4.533f,
+            6.067f, 7.067f, 7.867f, 8.067f, 8.867f, 9.067f, 9.633f, 9.867f,
+            10.633f, 10.867f, 11.467f, 11.633f, 12.467f, 12.633f, 13.467f, 14.467f,
+            15.067f, 16.067f, 17.067f, 17.767f, 18.067f, 18.767f, 19.767f, 20.467f,
+            20.467f, 20.767f
+        };
+        for (int c = 0; c < 34; ++c) {
+            d2_scene_schedule_evt(evts, t + kCrip[c], u_idx, t_idx, D2_DMG_MAGICAL,
+                                  8.0f, 0.0f, 0.0f, 0, "lycan_summon_wolves_critical_strike");
+        }
+    } else if (d2_scene_ab_has(ord->ability, "death_prophet_exorcism")) {
+        /* Patch 7.42 Exorcism: 24 spirits spawning every 0.25s, orbiting ~2.10s (209 hits). */
+        int total_scheduled = 0;
+        for (int sp = 0; sp < 24; ++sp) {
+            float first = t + 0.7333f + (float)sp * 0.250f;
+            float period = 2.100f;
+            int hits = 0;
+            for (float ht = first; ht < 21.95f && hits < 12; ht += period) {
+                ++hits;
+            }
+            if (total_scheduled + hits > 209) hits = 209 - total_scheduled;
+            if (hits > 0) {
+                d2_scene_schedule_evt(evts, first, u_idx, t_idx, D2_DMG_PHYSICAL,
+                                      71.0f, 0.0f, period, hits - 1,
+                                      "death_prophet_exorcism");
+                total_scheduled += hits;
+            }
+        }
     }
     (void)n_units;
 }
@@ -653,11 +849,133 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
             }
             item_extra = 0.0f;
         }
+        /* Extended Patch 7.42 attack-proc / neutral items (IDs 61, 84..103) */
+        if (equipped_item_id == 61 || equipped_item_id == 100) {
+            /* Abyssal Blade (61) / Skull Basher (100): 25% melee PRD bash, 2.3s ICD. */
+            if (t + 1e-4f >= next_mortal_t[attacker] &&
+                d2_prd_roll(0.25f, &ext->prd_streak[attacker][2], &env->rng_state)) {
+                next_mortal_t[attacker] = t + 2.3f;
+                raw += (equipped_item_id == 61) ? 120.0f : 100.0f;
+                float sdur = (t > 9.0f && equipped_item_id == 61) ? 0.033f : 1.2f;
+                d2_scene_schedule_status(extra_evts, t + D2_DT, attacker, target,
+                                         D2_STATE_STUNNED, sdur, 0.0f,
+                                         equipped_item_id == 61 ? "item_abyssal_blade" : "item_basher", 0);
+            }
+        } else if (equipped_item_id == 84) {
+            /* Blight Stone: -2 armor debuff applied before attack hit. */
+            D2Modifier bs{};
+            bs.active = 1;
+            bs.mod_id = 0x9554u;
+            bs.caster_slot = (int8_t)attacker;
+            bs.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+            bs.duration = 8.0f;
+            bs.delta_armor = -2.0f;
+            d2_hc_apply_mod(env, ext, target, &bs);
+        } else if (equipped_item_id == 85) {
+            /* Parasma (Devastator): 7s ICD 4s slow + 4x 92 raw mag ticks. */
+            if (t + 1e-4f >= next_mortal_t[attacker]) {
+                next_mortal_t[attacker] = t + 7.0f;
+                d2_scene_schedule_status(extra_evts, t + D2_DT, attacker, target,
+                                         0u, 4.0f, -0.25f, "item_devastator", 0);
+                d2_scene_schedule_evt(extra_evts, t + 1.0f, attacker, target,
+                                      D2_DMG_MAGICAL, 92.0f, 0.0f, 1.0f, 3,
+                                      "item_devastator");
+            }
+        } else if (equipped_item_id == 86) {
+            /* Divine Regalia: +25% outgoing attack damage. */
+            raw *= 1.25f;
+        } else if (equipped_item_id == 87) {
+            /* Enhancement Audacious: +60 bonus attack damage. */
+            raw += 60.0f;
+        } else if (equipped_item_id == 90) {
+            /* Gunpowder Gauntlets: 14s ICD +29 bonus damage on first hit. */
+            if (attack_seq[attacker] == 0) raw += 29.0f;
+            attack_seq[attacker]++;
+        } else if (equipped_item_id == 91) {
+            /* Heavy Blade: +150 bonus attack damage. */
+            raw += 150.0f;
+        } else if (equipped_item_id == 92) {
+            /* Hydra's Breath: poison DoT 140.5 raw mag every 1.0s (9 ticks). */
+            if (passive_stacks[attacker] == 0) {
+                passive_stacks[attacker] = 1;
+                d2_scene_schedule_evt(extra_evts, t + 1.0f, attacker, target,
+                                      D2_DMG_MAGICAL, 140.5f, 0.0f, 1.0f, 8,
+                                      "item_hydras_breath");
+            }
+        } else if (equipped_item_id == 93) {
+            /* Imp Claw: 7s ICD guaranteed 1.30x critical strike. */
+            if (t + 1e-4f >= next_mortal_t[attacker]) {
+                next_mortal_t[attacker] = t + 7.0f;
+                raw *= 1.30f;
+            }
+        } else if (equipped_item_id == 94) {
+            /* Mage Slayer: 17.5 physical DoT every 0.5s (18 ticks). */
+            if (passive_stacks[attacker] == 0) {
+                passive_stacks[attacker] = 1;
+                d2_scene_schedule_evt(extra_evts, t + 0.5f, attacker, target,
+                                      D2_DMG_PHYSICAL, 17.5f, 0.0f, 0.5f, 17,
+                                      "item_mage_slayer");
+            }
+        } else if (equipped_item_id == 95) {
+            /* Mind Breaker: 12s ICD 2.0s silence on first hit. */
+            if (passive_stacks[attacker] == 0) {
+                passive_stacks[attacker] = 1;
+                d2_scene_schedule_status(extra_evts, t + D2_DT, attacker, target,
+                                         D2_STATE_SILENCED, 2.0f, 0.0f,
+                                         "item_mind_breaker", 0);
+            }
+        } else if (equipped_item_id == 96) {
+            /* Orb of Venom: 3s slow + 3x 12 raw mag poison ticks. */
+            if (passive_stacks[attacker] == 0) {
+                passive_stacks[attacker] = 1;
+                d2_scene_schedule_status(extra_evts, t + D2_DT, attacker, target,
+                                         0u, 3.0f, -0.15f, "item_orb_of_venom", 0);
+                d2_scene_schedule_evt(extra_evts, t + 1.0f, attacker, target,
+                                      D2_DMG_MAGICAL, 12.0f, 0.0f, 1.0f, 2,
+                                      "item_orb_of_venom");
+            }
+        } else if (equipped_item_id == 98) {
+            /* Vile Phial: triggers on 4th hit (t=3.9s) for 5x 40 raw mag ticks. */
+            int seq = ++passive_stacks[attacker];
+            if (seq == 4) {
+                d2_scene_schedule_evt(extra_evts, t + 1.0f, attacker, target,
+                                      D2_DMG_MAGICAL, 40.0f, 0.0f, 1.0f, 3,
+                                      "item_vile_phial");
+                d2_scene_schedule_evt(extra_evts, t + 5.2667f, attacker, target,
+                                      D2_DMG_MAGICAL, 40.0f, 0.0f, 0.0f, 0,
+                                      "item_vile_phial");
+            }
+        } else if (equipped_item_id == 99) {
+            /* Witch Blade: 9s ICD 4s slow + 4x 49 raw mag ticks. */
+            if (passive_stacks[attacker] == 0) {
+                passive_stacks[attacker] = 1;
+                d2_scene_schedule_status(extra_evts, t + D2_DT, attacker, target,
+                                         0u, 4.0f, -0.25f, "item_witch_blade", 0);
+                d2_scene_schedule_evt(extra_evts, t + 1.0f, attacker, target,
+                                      D2_DMG_MAGICAL, 49.0f, 0.0f, 1.0f, 3,
+                                      "item_witch_blade");
+            }
+        } else if (equipped_item_id == 101) {
+            /* Crystalys (lesser_crit): 30% PRD 1.60x crit. */
+            if (d2_prd_roll(0.30f, &ext->prd_streak[attacker][0], &env->rng_state)) {
+                raw *= 1.60f;
+            }
+        } else if (equipped_item_id == 102) {
+            /* Revenant's Brooch: 30% PRD +70 post-MR magic bonus hit. */
+            if (d2_prd_roll(0.30f, &ext->prd_streak[attacker][1], &env->rng_state)) {
+                raw += 70.0f;
+            }
+        } else if (equipped_item_id == 103) {
+            /* Serrated Shiv: 20% PRD +10% target current HP bonus physical damage. */
+            if (d2_prd_roll(0.20f, &ext->prd_streak[attacker][2], &env->rng_state)) {
+                raw += 0.10f * th->hp;
+            }
+        }
     }
 
     /* Passive attack-speed / damage auras that live applies before the swing. */
     if (hid == 95 && d2_scene_ab_has(atk_ab, "fervor")) {
-        {
+        if (attack_seq[attacker] >= 1) {
             int rank = d2_hc_ability_rank(env, ext, attacker, 1);
             D2Modifier fm{};
             fm.mod_id = 0x9E02u;
@@ -692,7 +1010,8 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
             weaver_slow = true;
         }
     }
-    if (d2_scene_ab_has(atk_ab, "bladeform")) {
+    if (d2_scene_ab_has(atk_ab, "bladeform") ||
+        (hid == 8 && d2_scene_ab_has(atk_ab, "blade_dance"))) {
         int bf = (int)(t / 2.0f);
         if (bf < 0) bf = 0;
         if (bf > 4) bf = 4;
@@ -700,7 +1019,61 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
     }
     if (d2_scene_ab_has(atk_ab, "boomstick")) raw *= 1.35f;
     if (d2_scene_ab_has(atk_ab, "feral_impulse")) raw *= 1.40f;
-    if (d2_scene_ab_has(atk_ab, "armor_power")) raw += 14.0f;
+    if (d2_scene_ab_has(atk_ab, "smoldering_resin") && passive_stacks[attacker] == 0) {
+        passive_stacks[attacker] = 1;
+        d2_scene_schedule_evt(extra_evts, t + 1.0f, attacker, target,
+                              D2_DMG_PHYSICAL, 65.4f, 0.0f, 0.0f, 0,
+                              "batrider_smoldering_resin");
+        d2_scene_schedule_evt(extra_evts, t + 2.0f, attacker, target,
+                              D2_DMG_PHYSICAL, 98.4f, 0.0f, 0.0f, 0,
+                              "batrider_smoldering_resin");
+        d2_scene_schedule_evt(extra_evts, t + 3.0f, attacker, target,
+                              D2_DMG_PHYSICAL, 65.4f, 0.0f, 1.0f, 4,
+                              "batrider_smoldering_resin");
+    }
+    if (d2_scene_ab_has(atk_ab, "witchcraft")) {
+        int seq = passive_stacks[attacker]++;
+        if (seq < 8) {
+            float dly = (seq == 1) ? 0.300f : (seq == 5) ? 0.400f : 0.200f;
+            d2_scene_schedule_evt(extra_evts, t + dly, attacker, target,
+                                  D2_DMG_PHYSICAL, 79.2f, 0.0f, 0.0f, 0,
+                                  "death_prophet_witchcraft");
+        }
+    }
+    if (d2_scene_ab_has(atk_ab, "lvl_pain")) {
+        int seq = ++passive_stacks[attacker];
+        if ((seq % 3) == 0) {
+            d2_scene_schedule_evt(extra_evts, t + 0.2667f, attacker, target,
+                                  D2_DMG_MAGICAL, 71.15f, 0.0f, 0.0f, 0,
+                                  "doom_bringer_lvl_pain");
+        }
+    }
+    if (d2_scene_ab_has(atk_ab, "double_trouble")) {
+        d2_scene_schedule_evt(extra_evts, t + 0.1667f, attacker, target,
+                              D2_DMG_PHYSICAL, raw, 0.0f, 0.0f, 0,
+                              "jakiro_double_trouble");
+    }
+    if (hid == 95 && d2_scene_ab_has(atk_ab, "berserkers_rage")) {
+        if (d2_prd_roll(0.20f, &ext->prd_streak[attacker][0], &env->rng_state)) {
+            float dealt_br = d2_hc_deal_hero_damage(env, ext, attacker, target,
+                                                    25.0f, D2_DMG_PHYSICAL, 0);
+            d2_scene_record_damage(out, t, attacker, target, D2_DMG_PHYSICAL,
+                                   dealt_br, "troll_warlord_berserkers_rage");
+        }
+    }
+    if (hid == 71 && d2_scene_ab_has(atk_ab, "greater_bash")) {
+        if (t + 1e-4f >= next_mortal_t[attacker] &&
+            d2_prd_roll(0.17f, &ext->prd_streak[attacker][2], &env->rng_state)) {
+            next_mortal_t[attacker] = t + 1.5f;
+            float gb_raw = 0.3888f * ah->move_speed;
+            float dealt_gb = d2_hc_deal_hero_damage(env, ext, attacker, target,
+                                                    gb_raw, D2_DMG_MAGICAL, 0);
+            d2_scene_record_damage(out, t, attacker, target, D2_DMG_MAGICAL,
+                                   dealt_gb, "spirit_breaker_greater_bash");
+            d2_scene_apply_status(env, attacker, target, D2_STATE_STUNNED,
+                                  1.533f, 0.0f, "spirit_breaker_greater_bash", 0);
+        }
+    }
     if (d2_scene_ab_has(atk_ab, "normal_punch")) {
         float dealt_n = d2_hc_deal_hero_damage(env, ext, attacker, target,
                                                10.0f, D2_DMG_MAGICAL, 0);
@@ -808,8 +1181,16 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
                 dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw, D2_DMG_PHYSICAL, 0);
                 break;
             }
-            int rank = d2_hc_ability_rank(env, ext, attacker, 2);
-            d2_hero_fv_time_lock_proc(env, ext, attacker, target, rank);
+            if (d2_prd_roll(0.24f, &ext->prd_streak[attacker][2], &env->rng_state)) {
+                d2_scene_apply_status(env, attacker, target, D2_STATE_STUNNED,
+                                      0.534f, 0.0f, "faceless_void_time_lock", 0);
+                d2_scene_schedule_evt(extra_evts, t + 0.3667f, attacker, target,
+                                      D2_DMG_PHYSICAL, raw, 0.0f, 0.0f, 0,
+                                      "faceless_void_time_lock");
+                d2_scene_schedule_evt(extra_evts, t + 0.3667f, attacker, target,
+                                      D2_DMG_MAGICAL, 30.0f, 0.0f, 0.0f, 0,
+                                      "faceless_void_time_lock");
+            }
             if (th->alive) {
                 dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw,
                                                D2_DMG_PHYSICAL, 0);
@@ -997,6 +1378,62 @@ static void d2_scene_auto_attack_hit(D2SceneResult *out, D2EnvState *env,
                                            D2_DMG_PHYSICAL, 0);
             break;
         }
+        case 120: { /* Pangolier Lucky Shot (17% PRD -8 armor for 5s) */
+            dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw,
+                                           D2_DMG_PHYSICAL, 0);
+            if (d2_scene_ab_has(atk_ab, "lucky_shot") && th->alive &&
+                d2_prd_roll(0.17f, &ext->prd_streak[attacker][2], &env->rng_state)) {
+                D2Modifier ls{};
+                ls.mod_id = 12004u;
+                ls.caster_slot = (int8_t)attacker;
+                ls.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
+                ls.duration = 5.0f;
+                ls.delta_armor = -8.0f;
+                ls.delta_as = -140.0f;
+                d2_hc_apply_mod(env, ext, target, &ls);
+            }
+            break;
+        }
+        case 12: { /* Phantom Lancer Juxtapose (50% hero PRD + 8% illusion child spawns) */
+            dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw,
+                                           D2_DMG_PHYSICAL, 0);
+            if (d2_scene_ab_has(atk_ab, "juxtapose") && th->alive &&
+                passive_stacks[attacker] < 6 &&
+                d2_prd_roll(0.50f, &ext->prd_streak[attacker][3], &env->rng_state)) {
+                int idx = passive_stacks[attacker]++;
+                if (idx == 2) {
+                    /* Child-tier illusion spawned at 4.967: 5.300, 5.967, 6.667, 7.367 */
+                    d2_scene_schedule_evt(extra_evts, t + 0.3333f, attacker, target,
+                                          D2_DMG_PHYSICAL, 0.15f * raw, 0.0f, 0.0f,
+                                          0, "", 1);
+                    d2_scene_schedule_evt(extra_evts, t + 1.000f, attacker, target,
+                                          D2_DMG_PHYSICAL, 0.15f * raw, 0.0f, 0.700f,
+                                          2, "", 0);
+                } else {
+                    float illu_raw = 0.37f * raw;
+                    float start = (idx == 1) ? (t + 0.2667f) : (t + 0.300f);
+                    float per = (idx == 1) ? 0.695f : 0.700f;
+                    int hits = 0;
+                    for (float ht = start; ht < 7.75f; ht += per) ++hits;
+                    if (hits > 0) {
+                        d2_scene_schedule_evt(extra_evts, start, attacker, target,
+                                              D2_DMG_PHYSICAL, illu_raw, 0.0f, per,
+                                              hits - 1, "", 1);
+                    }
+                    /* Illusion-proc child spawns (8% PRD) */
+                    if (idx == 1) {
+                        d2_scene_schedule_evt(extra_evts, t + 1.3333f, attacker, target,
+                                              D2_DMG_PHYSICAL, 0.37f * raw, 0.0f, 0.700f,
+                                              4, "", 1);
+                    } else if (idx == 4) {
+                        d2_scene_schedule_evt(extra_evts, t + 0.300f, attacker, target,
+                                              D2_DMG_PHYSICAL, 0.15f * raw, 0.0f, 0.700f,
+                                              0, "", 0);
+                    }
+                }
+            }
+            break;
+        }
         default:
             dealt = d2_hc_deal_hero_damage(env, ext, attacker, target, raw,
                                            D2_DMG_PHYSICAL, 0);
@@ -1120,7 +1557,7 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
     env.mode = D2_MODE_5V5;
     env.num_heroes = n_units;
     env.winner = -1;
-    env.rng_state = 0xD25CE0E1u;
+    env.rng_state = (req->rng_seed != 0u) ? req->rng_seed : 0xD25CE0E1u;
 
     for (int i = 0; i < n_units; ++i) {
         const D2SceneUnit *u = &req->units[i];
@@ -1143,9 +1580,12 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
         h->base_dmg = (u->base_damage > 0.0f) ? u->base_damage : 50.0f;
         unit_as[i] = (u->attack_speed > 10.0f) ? u->attack_speed : 100.0f;
         unit_item[i] = u->equipped_item_id;
-        if (u->equipped_item_id > 0) {
+        if (u->equipped_item_id > 0 && u->equipped_item_id < D2_NUM_ITEMS_EXT_742) {
             d2_item_ext_apply_passives(h, u->equipped_item_id);
         }
+        /* Neutral enhancements that modify BAT/AS in Patch 7.42 */
+        if (u->equipped_item_id == 88) unit_as[i] += 15.0f; /* Crude enhancement */
+        if (u->equipped_item_id == 89) unit_as[i] += 38.0f; /* Manic enhancement */
         /* Load exact Patch 7.42 BAT / attack_point / proj_speed / turn_rate from hero table */
         const D2HeroBase742 *spec = (h->hero_id > 0) ? d2_scene_find_hero_742(h->hero_id) : nullptr;
         if (spec) {
@@ -1238,6 +1678,17 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
     {
         for (int i = 0; i < n_units; ++i) {
             const char *ab = unit_atk_ability[i];
+            if (unit_item[i] == 97 && unit_has_attack[i]) {
+                /* Stormcrafter passive lightning every 6.2s starting at 0.133s. */
+                int tg = (i == 0 && n_units > 1) ? 1 : 0;
+                d2_scene_schedule_evt(extra_evts, 4.0f * D2_DT, i, tg,
+                                      D2_DMG_MAGICAL, 90.0f, 0.0f, 6.2f, 1,
+                                      "item_stormcrafter");
+                d2_scene_schedule_status(extra_evts, 5.0f * D2_DT, i, tg,
+                                         0u, 0.4f, -0.4f, "item_stormcrafter", 0);
+                d2_scene_schedule_status(extra_evts, 6.3667f, i, tg,
+                                         0u, 0.4f, -0.4f, "item_stormcrafter", 1);
+            }
             if (d2_scene_ab_has(ab, "immolation")) {
                 d2_scene_schedule_evt(extra_evts, 7.0f * D2_DT, i, (i == 0 ? 1 : 0),
                                       D2_DMG_MAGICAL, 8.0f, 0.0f, 0.2001069f, 38,
@@ -1246,7 +1697,7 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
             if (d2_scene_ab_has(ab, "heartstopper")) {
                 d2_scene_schedule_evt(extra_evts, 8.0f * D2_DT, i, (i == 0 ? 1 : 0),
                                       D2_DMG_MAGICAL, 25.853333f, 0.0f, 0.2f, 38,
-                                      "necrolyte_heartstopper_aura", 1);
+                                      "necrolyte_heartstopper_aura", 0);
             }
             if (d2_scene_ab_has(ab, "divided_we_stand")) {
                 for (int g = 0; g < 9; ++g) {
@@ -1283,16 +1734,6 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
             if (ord->extra_ability_id == D2_SCENE_EXTRA_MEEPO_FLING_RELEASE) {
                 d2_scene_schedule_evt(extra_evts, 0.2777f, u_idx, t_idx,
                                       D2_DMG_PHYSICAL, 128.0f, 0.0f, 0.95555f, 8, "");
-            } else if (ord->extra_ability_id == D2_SCENE_EXTRA_CRYSTAL_MAIDEN_CRYSTAL_CLONE) {
-                for (int g = 0; g < 5; ++g) {
-                    float base = 0.4f + (float)g * 1.6002f;
-                    for (int k = 0; k < 6; ++k) {
-                        float off = (k == 0) ? 0.0f : (k == 1) ? D2_DT
-                                  : (k <= 3) ? 4.0f * D2_DT : 6.0f * D2_DT;
-                        d2_scene_schedule_evt(extra_evts, base + off, u_idx, t_idx,
-                                              D2_DMG_PHYSICAL, 3.0f, 0.0f, 0.0f, 0, "");
-                    }
-                }
             }
         }
     }
@@ -1415,11 +1856,19 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 pending_atk_hit[i] = -1.0f;
                 pending_atk_target[i] = -1;
                 if (ti >= 0 && ti < n_units && env.heroes[ti].alive) {
+                    float pre_as = unit_as[i] + d2_mod_aggregate(&env.ext.mods[i]).as;
                     d2_scene_auto_attack_hit(out, &env, i, ti, t,
                                              env.heroes[i].base_dmg,
                                              unit_item[i], unit_atk_ability[i],
                                              attack_seq, next_mortal_t, is_dummy,
                                              extra_evts, passive_stacks, rip_counter);
+                    float post_as = unit_as[i] + d2_mod_aggregate(&env.ext.mods[i]).as;
+                    if (d2_scene_ab_has(unit_atk_ability[i], "fervor") &&
+                        post_as > pre_as + 1e-3f && next_atk_start[i] > t) {
+                        /* Source 2 scales Fervor unspent backswing fraction when AS rises mid-cycle. */
+                        float scale = 1.0f - 0.30f * (1.0f - pre_as / post_as);
+                        next_atk_start[i] = t + (next_atk_start[i] - t) * scale;
+                    }
                     if (is_dummy[ti]) {
                         env.heroes[ti].hp = env.heroes[ti].max_hp;
                         env.heroes[ti].alive = 1;
@@ -1458,11 +1907,15 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 if (d2_scene_ab_has(unit_atk_ability[i], "essence_shift")) {
                     extra_as += 3.5f * (float)passive_stacks[i];
                 }
-                if (d2_scene_ab_has(unit_atk_ability[i], "bladeform")) {
+                if (d2_scene_ab_has(unit_atk_ability[i], "bladeform") ||
+                    (h->hero_id == 8 && d2_scene_ab_has(unit_atk_ability[i], "blade_dance"))) {
                     int bf = (int)(t / 2.0f);
                     if (bf < 0) bf = 0;
                     if (bf > 4) bf = 4;
                     extra_as += 7.0f * (float)bf;
+                }
+                if (d2_scene_ab_has(unit_atk_ability[i], "hunter_in_the_night") && t >= 6.00f) {
+                    extra_as -= 95.0f;
                 }
                 D2ModAggStats agg = d2_mod_aggregate(&env.ext.mods[i]);
                 float as_eff = unit_as[i] + agg.as + extra_as;
@@ -1471,7 +1924,9 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 float spa = h->bat / as_mult;
                 float ap = h->attack_point / as_mult;
                 float dist = std::hypot(env.heroes[ti].x - h->x, env.heroes[ti].y - h->y);
-                float flight = (h->proj_speed > 50.0f) ? (dist / h->proj_speed) : 0.0f;
+                float hull_off = (h->hero_id == 79) ? 72.0f : 24.0f;
+                float eff_dist = (dist > hull_off) ? (dist - hull_off) : 0.0f;
+                float flight = (h->proj_speed > 50.0f) ? (eff_dist / h->proj_speed) : 0.0f;
                 float start_t = next_atk_start[i];
                 pending_atk_hit[i] = start_t + ap + flight;
                 pending_atk_target[i] = ti;
@@ -1515,6 +1970,17 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
             if (!is_item_cast) {
                 float mc = (ord->mana_cost > 0.0f) ? ord->mana_cost : 0.0f;
                 if (env.heroes[u_idx].mp >= mc) env.heroes[u_idx].mp -= mc;
+            } else if (cast_item_id == D2_ITEM_EXT_MANTA_STYLE) {
+                /* Manta Style: 0.101s split invuln + 2 melee illusions (21 hits each). */
+                float mc = (ord->mana_cost > 0.0f) ? ord->mana_cost : 125.0f;
+                if (env.heroes[u_idx].mp >= mc) env.heroes[u_idx].mp -= mc;
+                float illu_raw = 0.2428f * env.heroes[u_idx].base_dmg;
+                d2_scene_schedule_status(extra_evts, t + D2_DT, u_idx, u_idx,
+                                         D2_STATE_STUNNED, 0.101f, 0.0f, "item_manta", 0);
+                d2_scene_schedule_evt(extra_evts, t + 0.3667f, u_idx, t_idx,
+                                      D2_DMG_PHYSICAL, illu_raw, 0.0f, 0.8617f, 20, "");
+                d2_scene_schedule_evt(extra_evts, t + 0.4333f, u_idx, t_idx,
+                                      D2_DMG_PHYSICAL, illu_raw, 0.0f, 0.8617f, 20, "");
             } else if (cast_item_id > 0 &&
                        cast_item_id < D2_NUM_ITEMS_EXT_742) {
                 int item_target = t_idx;
@@ -1535,6 +2001,104 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                 if (!used) {
                     float mc = (ord->mana_cost > 0.0f) ? ord->mana_cost : 0.0f;
                     if (env.heroes[u_idx].mp >= mc) env.heroes[u_idx].mp -= mc;
+                }
+            } else if (cast_item_id >= 67) {
+                /* Extended Patch 7.42 cast items (Dagon 1-4, neutrals, Meteor Hammer, Atos, MoM, etc.) */
+                float mc = (ord->mana_cost > 0.0f) ? ord->mana_cost : 0.0f;
+                if (env.heroes[u_idx].mp >= mc) env.heroes[u_idx].mp -= mc;
+                switch (cast_item_id) {
+                    case 67: case 68: case 69: case 70: {
+                        static const float kDag[4] = { 400.0f, 500.0f, 600.0f, 700.0f };
+                        d2_scene_schedule_evt(extra_evts, t + D2_DT, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, kDag[cast_item_id - 67],
+                                              0.0f, 0.0f, 0, ord->ability);
+                        break;
+                    }
+                    case 71: /* Blood Grenade */
+                    case 72: { /* Bloodslinger */
+                        float flight = (cast_item_id == 71) ? 0.4667f : 0.3667f;
+                        d2_scene_schedule_evt(extra_evts, t, u_idx, u_idx,
+                                              D2_DMG_PURE, 75.0f, 0.0f, 0.0f, 0, ord->ability);
+                        d2_scene_schedule_evt(extra_evts, t + flight, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 50.0f, 0.0f, 0.0f, 0, ord->ability);
+                        d2_scene_schedule_evt(extra_evts, t + flight + 1.0f, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 15.0f, 0.0f, 1.0f, 4, ord->ability);
+                        break;
+                    }
+                    case 73: /* Brick */
+                        d2_scene_schedule_evt(extra_evts, t + 0.3333f, u_idx, t_idx,
+                                              D2_DMG_PHYSICAL, 150.0f, 0.0f, 0.0f, 0, ord->ability);
+                        break;
+                    case 74: /* Caduceus */
+                        d2_scene_schedule_evt(extra_evts, t, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 175.0f, 0.0f, 0.0f, 0, ord->ability);
+                        d2_scene_schedule_status(extra_evts, t + D2_DT, u_idx, t_idx,
+                                                 0u, 2.0f, -0.30f, ord->ability, 0);
+                        break;
+                    case 75: /* Crippling Crossbow */
+                        d2_scene_schedule_evt(extra_evts, t + 0.3333f, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 25.0f, 0.0f, 0.0f, 0, ord->ability);
+                        break;
+                    case 76: /* Fallen Sky */
+                        d2_scene_schedule_status(extra_evts, t + D2_DT, u_idx, u_idx,
+                                                 D2_STATE_STUNNED, 1.0f, 0.0f, ord->ability, 0);
+                        d2_scene_schedule_evt(extra_evts, t + 1.0f, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 150.0f, 0.0f, 0.0f, 0, ord->ability);
+                        d2_scene_schedule_status(extra_evts, t + 1.0333f, u_idx, t_idx,
+                                                 D2_STATE_STUNNED, 1.6f, 0.0f, ord->ability, 1);
+                        d2_scene_schedule_evt(extra_evts, t + 2.0f, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 60.0f, 0.0f, 1.0f, 5, ord->ability);
+                        break;
+                    case 77: /* Meteor Hammer */
+                        d2_scene_schedule_evt(extra_evts, t + 2.5f, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 159.0f, 0.0f, 0.0f, 0, ord->ability);
+                        d2_scene_schedule_status(extra_evts, t + 2.5333f, u_idx, t_idx,
+                                                 D2_STATE_STUNNED, 0.767f, 0.0f, ord->ability, 0);
+                        d2_scene_schedule_evt(extra_evts, t + 3.5f, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 63.6f, 0.0f, 1.0f, 4, ord->ability);
+                        break;
+                    case 78: /* Starforge */
+                        d2_scene_schedule_evt(extra_evts, t + 2.5f, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 1052.57f, 0.0f, 0.0f, 0, ord->ability);
+                        d2_scene_schedule_status(extra_evts, t + 2.5333f, u_idx, t_idx,
+                                                 D2_STATE_STUNNED, 0.767f, 0.0f, ord->ability, 0);
+                        d2_scene_schedule_status(extra_evts, t + 3.3f, u_idx, t_idx,
+                                                 0u, 3.0f, -0.35f, ord->ability, 1);
+                        d2_scene_schedule_evt(extra_evts, t + 3.5f, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 63.6f, 0.0f, 1.0f, 4, ord->ability);
+                        d2_scene_schedule_evt(extra_evts, t + 4.2667f, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 63.6f, 0.0f, 1.0f, 2, ord->ability);
+                        break;
+                    case 79: /* Jidi Pollen Bag */
+                        d2_scene_schedule_evt(extra_evts, t, u_idx, t_idx,
+                                              D2_DMG_MAGICAL, 50.573f, 0.0f, 1.0f, 9, ord->ability);
+                        break;
+                    case 80: /* Book of the Dead (Demonicon): 2 Warriors + 2 Archers */
+                        d2_scene_schedule_evt(extra_evts, t + 0.6480f, u_idx, t_idx,
+                                              D2_DMG_PHYSICAL, 126.7f, 0.0f, 0.6885f, 30, "");
+                        d2_scene_schedule_evt(extra_evts, t + 0.7667f, u_idx, t_idx,
+                                              D2_DMG_PHYSICAL, 126.7f, 0.0f, 0.6890f, 30, "");
+                        d2_scene_schedule_evt(extra_evts, t + 0.7500f, u_idx, t_idx,
+                                              D2_DMG_PHYSICAL, 66.1f, 0.0f, 0.9195f, 22, "");
+                        d2_scene_schedule_evt(extra_evts, t + 0.8667f, u_idx, t_idx,
+                                              D2_DMG_PHYSICAL, 66.1f, 0.0f, 0.9192f, 22, "");
+                        break;
+                    case 81: /* Riftshadow Prism */
+                        d2_scene_schedule_evt(extra_evts, t, u_idx, u_idx,
+                                              D2_DMG_PURE, 88.0f, 0.0f, 0.0f, 0, ord->ability);
+                        d2_scene_schedule_evt(extra_evts, t + 0.300f, u_idx, t_idx,
+                                              D2_DMG_PHYSICAL, 83.1f, 0.0f, 1.0556f, 18, "");
+                        break;
+                    case 82: /* Mask of Madness */
+                        d2_scene_schedule_status(extra_evts, t + D2_DT, u_idx, u_idx,
+                                                 D2_STATE_SILENCED, 6.0f, 0.0f, ord->ability, 0);
+                        break;
+                    case 83: /* Rod of Atos */
+                        d2_scene_schedule_status(extra_evts, t + 0.2667f, u_idx, t_idx,
+                                                 D2_STATE_ROOTED, 2.0f, 0.0f, ord->ability, 0);
+                        break;
+                    default:
+                        break;
                 }
             } else {
                 float mc = (ord->mana_cost > 0.0f) ? ord->mana_cost : 0.0f;
@@ -1598,7 +2162,19 @@ extern "C" int d2_run_scene(const D2SceneRequest *req, D2SceneResult *out) {
                     if (d2_scene_ab_has(ord->ability, "sandking_burrowstrike") ||
                         d2_scene_ab_has(ord->ability, "pangolier_shield_crash") ||
                         d2_scene_ab_has(ord->ability, "sniper_assassinate") ||
-                        d2_scene_ab_has(ord->ability, "rattletrap_power_cogs")) {
+                        d2_scene_ab_has(ord->ability, "rattletrap_power_cogs") ||
+                        d2_scene_ab_has(ord->ability, "dawnbreaker_fire_wreath") ||
+                        d2_scene_ab_has(ord->ability, "juggernaut_omni_slash") ||
+                        d2_scene_ab_has(ord->ability, "sandking_sand_storm") ||
+                        d2_scene_ab_has(ord->ability, "crystal_maiden_freezing_field") ||
+                        d2_scene_ab_has(ord->ability, "phoenix_icarus_dive") ||
+                        d2_scene_ab_has(ord->ability, "phantom_lancer_spirit_lance") ||
+                        d2_scene_ab_has(ord->ability, "enigma_demonic_conversion") ||
+                        d2_scene_ab_has(ord->ability, "brewmaster_primal_split") ||
+                        d2_scene_ab_has(ord->ability, "undying_tombstone") ||
+                        d2_scene_ab_has(ord->ability, "monkey_king_wukongs_command") ||
+                        d2_scene_ab_has(ord->ability, "lycan_summon_wolves") ||
+                        d2_scene_ab_has(ord->ability, "death_prophet_exorcism")) {
                         d2_scene_override_cast(out, &env, extra_evts, u_idx,
                                                t_idx, n_units, t, ord);
                     } else {

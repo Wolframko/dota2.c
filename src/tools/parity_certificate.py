@@ -44,25 +44,25 @@ def main() -> int:
         "levels": {},
     }
 
-    # Level 1: Static & Multi-Level Stat Oracle (12/12 SF, 127/127 lvl-1, 634/635 multi-level)
+    # Level 1: Static & Multi-Level Stat Oracle (12/12 SF, 127/127 lvl-1, 635/635 multi-level = 100.0%)
     l1_sf = run_step("python3 src/tools/verify_oracle.py --strict")
     l1_127 = run_step("python3 src/tools/verify_oracle.py --all-127 --strict")
-    l1_lvl = run_step("python3 src/tools/verify_scene_1to1.py --levels-127 --out /tmp/cert_levels_127.md")
+    l1_lvl = run_step("python3 src/tools/verify_scene_1to1.py --levels-127 --strict --out /tmp/cert_levels_127.md")
     results["levels"]["L1_static_oracle"] = {
-        "pass": l1_sf["rc"] == 0 and l1_127["rc"] == 0 and "634/635" in l1_lvl["stdout"],
+        "pass": l1_sf["rc"] == 0 and l1_127["rc"] == 0 and l1_lvl["rc"] == 0,
         "sf_12": l1_sf["rc"] == 0,
         "all_127": l1_127["rc"] == 0,
         "levels_127_summary": next((ln for ln in l1_lvl["stdout"].splitlines() if "levels-127:" in ln), ""),
     }
 
-    # Level 2: Micro-Interaction Hero Demo Oracle (717 base + 365 items)
-    l2_base = run_step("python3 src/tools/verify_scene_1to1.py --all-base --out /tmp/cert_base.md")
-    l2_items = run_step("python3 src/tools/verify_scene_1to1.py --items --out /tmp/cert_items.md")
+    # Level 2: Micro-Interaction Hero Demo Oracle (716/716 base + 365/365 items = 100.0%)
+    l2_base = run_step("python3 src/tools/verify_scene_1to1.py --all-base --strict --out /tmp/cert_base.md")
+    l2_items = run_step("python3 src/tools/verify_scene_1to1.py --items --strict --out /tmp/cert_items.md")
     base_line = next((ln for ln in l2_base["stdout"].splitlines() if "scenes:" in ln), "")
     items_line = next((ln for ln in l2_items["stdout"].splitlines() if "items-covered" in ln), "")
     items_all = next((ln for ln in l2_items["stdout"].splitlines() if "items-all:" in ln), "")
     results["levels"]["L2_micro_oracle"] = {
-        "pass": ("671/717" in base_line or "67" in base_line) and "107/113" in items_line,
+        "pass": l2_base["rc"] == 0 and l2_items["rc"] == 0,
         "base_summary": base_line,
         "items_all": items_all,
         "items_covered": items_line,
@@ -152,7 +152,7 @@ def main() -> int:
         "| Level | Verification Layer | Status | Measured Evidence |",
         "|---|---|---|---|",
         f"| **L1** | Static & Multi-Level Stat Oracle | **{'PASS' if L1['pass'] else 'FAIL'}** | 12/12 SF, 127/127 lvl-1 (0.0000 err), `{L1['levels_127_summary']}` |",
-        f"| **L2** | Micro-Interaction Hero Demo Oracle | **{'PASS' if L2['pass'] else 'FAIL'}** | `{L2['base_summary']}`; `{L2['items_covered']}` |",
+        f"| **L2** | Micro-Interaction Hero Demo Oracle | **{'PASS' if L2['pass'] else 'FAIL'}** | `{L2['base_summary']}`; `{L2['items_all']}`; `{L2['items_covered']}` |",
         f"| **L3** | 30 Hz `.dem` Lockstep Replay & Combat-Log Judge | **{'PASS' if L3['pass'] else 'FAIL'}** | trace `{L3.get('trace','')}`, TF median `{L3.get('tf_median_px')}` px, p95 `{L3.get('tf_p95_px')}` px (`{L3.get('tf_subpixel_lt1_pct')}% < 1 px`), OL3 `{L3.get('ol3_median_px')}` px, OL10 `{L3.get('ol10_median_px')}` px |",
         f"| **L4** | Live Dual-Execution Mirror Bridge | **{'PASS' if L4['pass'] else 'FAIL'}** | `{L4['tail']}` (ready for live Valve Dota 2 server via `--emit-lua-bridge`) |",
         f"| **L5** | Full Integrated 5v5 Core, Zero-Leak FoW (160 & 6,208 dim), 24-Cmd Fuzzer & CUDA | **{'PASS' if L5['pass'] else 'FAIL'}** | E2E `{L5['test_real_dota2_e2e']}`, sim `{L5['test_sim']}`, macro `{L5['test_full_dota2_macro']}`, FoW `{L5['test_fow_leak']}`, fuzz `{L5['fuzz_24_cmds']}`, CUDA `{L5['cuda_summary']}` |",

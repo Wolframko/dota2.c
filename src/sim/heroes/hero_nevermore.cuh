@@ -50,27 +50,6 @@ static inline float d2_b2b1_deal_hook(D2EnvState *env, D2HeroExtState *ext,
                 float armor = env->heroes[caster].armor;
                 if (ext) armor += d2_mod_aggregate(&ext->mods[caster]).armor;
                 if (armor > 0.0f) raw_dmg *= 1.0f + armor * 0.55845f * 0.01f;
-            } else if (hid == 120) {
-                /* Lucky Shot passive PRD on each auto-attack. */
-                float dealt = d2_hc_deal_hero_damage(env, ext, caster, target,
-                                                     raw_dmg, dmg_type,
-                                                     pierces_bkb);
-                if (ext && dealt > 0.0f && target >= 0 &&
-                    target < D2_MAX_HEROES && env->heroes[target].alive) {
-                    int proc = d2_prd_roll(0.17f, &ext->prd_streak[caster][2],
-                                           &env->rng_state);
-                    if (proc) {
-                        D2Modifier m{};
-                        m.mod_id = 12004u;
-                        m.caster_slot = (int8_t)caster;
-                        m.flags = D2_MOD_FLAG_DEBUFF | D2_MOD_FLAG_DISPELLABLE;
-                        m.duration = 5.0f;
-                        m.delta_armor = -8.0f;
-                        m.delta_as = -140.0f;
-                        d2_hc_apply_mod(env, ext, target, &m);
-                    }
-                }
-                return dealt;
             }
         }
     }

@@ -103,6 +103,7 @@ typedef struct {
     char         hero_name[D2_SCENE_NAME_LEN];
     D2SceneUnit  units[D2_SCENE_MAX_UNITS];
     D2SceneOrder orders[D2_SCENE_MAX_ORDERS];
+    uint32_t     rng_seed;    /* 0 = default 0xD25CE0E1u; non-zero pins PRD PRNG */
 } D2SceneRequest;
 
 typedef struct {

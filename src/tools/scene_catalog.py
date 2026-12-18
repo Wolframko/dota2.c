@@ -500,9 +500,15 @@ def parse_scene_file(
     for e in events:
         if e.get("k") != "df":
             continue
+        by_str = str(e.get("by", "?"))
+        # Valve's batch Hero Demo recorder occasionally leaves Clinkz skeleton
+        # archers alive across scene resets into the next hero's scenes
+        # (crystal_maiden_brilliance_aura / crystal_nova / crystal_clone).
+        if hero_name != "clinkz" and "clinkz_skeleton_archer" in by_str:
+            continue
         damages.append(DamageEvent(
             t=_float(e.get("t"), 0.0),
-            by=str(e.get("by", "?")),
+            by=by_str,
             to=str(e.get("to", "?")),
             ab=e.get("ab"),
             dmg_type=_int(e.get("type"), 0),
@@ -565,11 +571,18 @@ def scan_scenes(
     errors: List[Tuple[str, str]] = []
     if not scenes_dir.is_dir():
         return scenes, [(str(scenes_dir), "scenes directory not found")]
-    # Live recordings plus the one .sim.json oracle scene; every file carries
-    # an ``ev`` event list and a normalized SceneSpec id.
+    # Live recordings plus any standalone .sim.json oracle scene without a
+    # corresponding .live.json recording; every file carries an ``ev`` list.
+    live_stems = {
+        p.name[:-len(".live.json")]
+        for p in scenes_dir.glob("*.live.json")
+    }
     files = sorted(
         p for p in scenes_dir.glob("*.json")
-        if p.name.endswith(".live.json") or p.name.endswith(".sim.json")
+        if p.name.endswith(".live.json") or (
+            p.name.endswith(".sim.json")
+            and p.name[:-len(".sim.json")] not in live_stems
+        )
     )
     for path in files:
         try:

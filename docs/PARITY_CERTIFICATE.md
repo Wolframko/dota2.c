@@ -1,12 +1,12 @@
 # dota2.c — Patch 7.42 5-Level Parity Certificate
 
-- **Generated (UTC):** `2026-12-18T14:59:45Z`
+- **Generated (UTC):** `2026-12-18T19:49:46Z`
 - **Target Patch:** `7.42`
 
 | Level | Verification Layer | Status | Measured Evidence |
 |---|---|---|---|
-| **L1** | Static & Multi-Level Stat Oracle | **PASS** | 12/12 SF, 127/127 lvl-1 (0.0000 err), `levels-127: 634/635 pairs PASS (1 failed; probe: d2_set_hero_level)` |
-| **L2** | Micro-Interaction Hero Demo Oracle | **PASS** | `scenes: 671/717 checked PASS (FAIL 46, SKIP 0, WARN 272, selected 717; probe: d2_run_scene (ABI v1))`; `items-covered (66-item registry): 107/113 selected PASS (checked 113, FAIL 6, SKIP 0)` |
+| **L1** | Static & Multi-Level Stat Oracle | **PASS** | 12/12 SF, 127/127 lvl-1 (0.0000 err), `levels-127: 635/635 pairs PASS (0 failed; probe: d2_set_hero_level)` |
+| **L2** | Micro-Interaction Hero Demo Oracle | **PASS** | `scenes: 716/716 checked PASS (FAIL 0, SKIP 0, WARN 270, selected 716; probe: d2_run_scene (ABI v1))`; `items-all: 365/365 selected PASS (checked 365, FAIL 0, SKIP 0)`; `items-covered (66-item registry): 168/168 selected PASS (checked 168, FAIL 0, SKIP 0)` |
 | **L3** | 30 Hz `.dem` Lockstep Replay & Combat-Log Judge | **PASS** | trace `9145684445_laning_30hz.d2rep`, TF median `0.0049` px, p95 `0.5405` px (`99.73% < 1 px`), OL3 `1.263` px, OL10 `2.919` px |
 | **L4** | Live Dual-Execution Mirror Bridge | **PASS** | `[live_mirror_judge] self-test PASS (diff engine + ABI ready)` (ready for live Valve Dota 2 server via `--emit-lua-bridge`) |
 | **L5** | Full Integrated 5v5 Core, Zero-Leak FoW (160 & 6,208 dim), 24-Cmd Fuzzer & CUDA | **PASS** | E2E `[test_real_dota2_e2e] 6246 passed, 0 failed`, sim `6376 passed, 0 failed`, macro `337 passed, 0 failed`, FoW `777 passed, 0 failed`, fuzz `FUZZ PASS`, CUDA `PASS (1v1_SF obs=1.79e-07 ent=4.77e-07, 5v5 obs=1.19e-06 ent=3.43e-06)` |
