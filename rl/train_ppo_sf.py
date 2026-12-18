@@ -151,10 +151,11 @@ class ActorCriticSF(nn.Module):
             cmd = cmd_dist.sample()
             aim8 = aim8_dist.sample()
             target = tgt_dist.sample()
-            ref = ref_mean + ref_logstd * torch.randn_like(ref_mean)
+            ref_std = ref_logstd.exp()
+            ref = ref_mean + ref_std * torch.randn_like(ref_mean)
             logp_cmd = cmd_dist.log_prob(cmd)
             logp_aim8 = aim8_dist.log_prob(aim8)
-            logp_ref = (-0.5 * ((ref - ref_mean) / ref_logstd) ** 2 - ref_logstd - 0.5 * math.log(2 * math.pi)).sum(-1)
+            logp_ref = (-0.5 * ((ref - ref_mean) / ref_std) ** 2 - ref_logstd - 0.5 * math.log(2 * math.pi)).sum(-1)
             logp_tgt = tgt_dist.log_prob(target)
         logp = logp_cmd + logp_aim8 + logp_ref + logp_tgt
         return {
@@ -174,12 +175,18 @@ class ActorCriticSF(nn.Module):
         tgt_dist = torch.distributions.Categorical(logits=out["target_logits"].float())
         ref_mean = out["ref_mean"]
         ref_logstd = out["ref_logstd"]
+        ref_std = ref_logstd.exp()
         logp_cmd = cmd_dist.log_prob(cmd)
         logp_aim8 = aim8_dist.log_prob(aim8)
-        logp_ref = (-0.5 * ((ref - ref_mean) / ref_logstd) ** 2 - ref_logstd - 0.5 * math.log(2 * math.pi)).sum(-1)
+        logp_ref = (-0.5 * ((ref - ref_mean) / ref_std) ** 2 - ref_logstd - 0.5 * math.log(2 * math.pi)).sum(-1)
         logp_tgt = tgt_dist.log_prob(target)
         logp = logp_cmd + logp_aim8 + logp_ref + logp_tgt
-        entropy = cmd_dist.entropy() + aim8_dist.entropy() + tgt_dist.entropy() + ref_logstd.sum(-1)
+        entropy = (
+            cmd_dist.entropy()
+            + aim8_dist.entropy()
+            + tgt_dist.entropy()
+            + (ref_logstd + 0.5 * math.log(2.0 * math.pi * math.e)).sum(-1)
+        )
         return logp, out["value"], entropy
 
 
@@ -730,6 +737,7 @@ def parse_args():
     p.add_argument("--hf-repo", type=str, default="wolframko/dota-world-model")
     p.add_argument("--hf-path", type=str, default="checkpoints/dota2c_sf_ppo_best.pt")
     p.add_argument("--no-hf", action="store_true")
+    p.add_argument("--metrics-jsonl", type=str, default=None, help="optional local JSONL file to append per-update metrics")
     p.add_argument("--bc-dataset", type=str, default=None,
                    help="optional .npz Behavioral Cloning dataset from rl/export_bc_dataset.py")
     p.add_argument("--bc-epochs", type=int, default=3,
@@ -1131,6 +1139,12 @@ def main():
                         mlf.log_tags({"hf_best": f"{args.hf_repo}/{args.hf_path}@{update}"})
 
             mlf.log_metrics(metrics, update)
+            if args.metrics_jsonl:
+                try:
+                    with open(args.metrics_jsonl, "a", encoding="utf-8") as mf:
+                        mf.write(json.dumps({"step": update, **metrics}) + "\n")
+                except Exception:
+                    pass
             msg = (
                 f"[upd {update:4d}/{args.updates}] sps={sps:8.0f} pg={metrics['train/policy_loss']:.4f} "
                 f"vl={metrics['train/value_loss']:.4f} ent={metrics['train/entropy']:.3f} "
