@@ -123,11 +123,24 @@ class ActorCriticSF(nn.Module):
             "cmd_logits": self.cmd_head(a),
             "aim8_logits": self.aim8_head(a),
             "ref_mean": torch.tanh(self.aim_ref_mean(a)),
-            "ref_logstd": self.aim_ref_logstd.expand(a.shape[0], 2).clamp(-5.0, 1.0),
+            "ref_logstd": self.aim_ref_logstd.expand(a.shape[0], 2).clamp(-3.0, 0.0),
             "target_logits": self.target_head(a),
             "value": self.value_head(v).squeeze(-1),
         }
         return {k: t.reshape(*lead, -1) if k != "value" else t.reshape(*lead) for k, t in out.items()}
+
+    @staticmethod
+    def _action_head_masks(cmd: torch.Tensor):
+        c = cmd.long()
+        uses_aim = (
+            (c == 1) | (c == 6) | (c == 7) | (c == 8) | (c == 9)
+            | (c == 13) | (c == 16) | (c == 19) | (c == 20) | (c == 23)
+        ).float()
+        uses_tgt = (
+            (c == 3) | (c == 4) | (c == 5) | (c == 10) | (c == 11)
+            | (c == 13) | (c == 15) | (c == 18) | (c == 21) | (c == 22) | (c == 23)
+        ).float()
+        return uses_aim, uses_tgt
 
     @torch.no_grad()
     def act(self, obs, deterministic: bool = False):
@@ -143,7 +156,7 @@ class ActorCriticSF(nn.Module):
             aim8 = aim8_logits.argmax(-1)
             target = target_logits.argmax(-1)
             ref = ref_mean
-            logp_cmd = logp_aim8 = logp_ref = logp_tgt = torch.zeros_like(cmd, dtype=torch.float32)
+            logp = torch.zeros_like(cmd, dtype=torch.float32)
         else:
             cmd_dist = torch.distributions.Categorical(logits=cmd_logits.float())
             aim8_dist = torch.distributions.Categorical(logits=aim8_logits.float())
@@ -157,7 +170,8 @@ class ActorCriticSF(nn.Module):
             logp_aim8 = aim8_dist.log_prob(aim8)
             logp_ref = (-0.5 * ((ref - ref_mean) / ref_std) ** 2 - ref_logstd - 0.5 * math.log(2 * math.pi)).sum(-1)
             logp_tgt = tgt_dist.log_prob(target)
-        logp = logp_cmd + logp_aim8 + logp_ref + logp_tgt
+            uses_aim, uses_tgt = self._action_head_masks(cmd)
+            logp = logp_cmd + uses_aim * (logp_aim8 + logp_ref) + uses_tgt * logp_tgt
         return {
             "cmd": cmd,
             "aim8": aim8,
@@ -180,12 +194,13 @@ class ActorCriticSF(nn.Module):
         logp_aim8 = aim8_dist.log_prob(aim8)
         logp_ref = (-0.5 * ((ref - ref_mean) / ref_std) ** 2 - ref_logstd - 0.5 * math.log(2 * math.pi)).sum(-1)
         logp_tgt = tgt_dist.log_prob(target)
-        logp = logp_cmd + logp_aim8 + logp_ref + logp_tgt
+        uses_aim, uses_tgt = self._action_head_masks(cmd)
+        logp = logp_cmd + uses_aim * (logp_aim8 + logp_ref) + uses_tgt * logp_tgt
+        ref_ent = (ref_logstd + 0.5 * math.log(2.0 * math.pi * math.e)).sum(-1)
         entropy = (
             cmd_dist.entropy()
-            + aim8_dist.entropy()
-            + tgt_dist.entropy()
-            + (ref_logstd + 0.5 * math.log(2.0 * math.pi * math.e)).sum(-1)
+            + uses_aim * (aim8_dist.entropy() + ref_ent)
+            + uses_tgt * tgt_dist.entropy()
         )
         return logp, out["value"], entropy
 
@@ -228,11 +243,14 @@ def policy_outputs_to_env_tuple(
         tgt = torch.where(is_hero, enemy_slots, tgt)
         tgt = torch.where(is_item, tcl % 8, tgt)       # inv slots 0..5 + Roshan drops 6/7
         tgt = torch.where(is_buy, tcl % 67, tgt)       # item IDs 0..66 (0 = no-op)
-        tgt = torch.where(is_level, tcl % 5, tgt)      # Q/W/E/R/all-stats
+        tgt = torch.where(is_level, tcl % 13, tgt)     # Q/W/E/R/all-stats + 8 talents (5..12)
         tgt = torch.where(is_ward, tcl % 2, tgt)       # observer/sentry
         tgt = torch.where(is_courier, tcl % 4, tgt)    # deliver/return/burst/secret
         tgt = torch.where(is_tower, tcl % 36, tgt)     # towers 0..23 + barracks 24..35
         tgt = torch.where(is_creep, tcl % 64, tgt)     # creeps 0..63
+        tgt = torch.where(cmd == 21, tcl % 6, tgt)     # TOGGLE_ITEM
+        tgt = torch.where(cmd == 22, tcl % 9, tgt)     # SWAP_SLOT
+        tgt = torch.where(cmd == 23, tcl % 16, tgt)    # INTERACT
     else:
         hero_slot = torch.tensor([5 if i == 0 else 0 for i in range(agent_count)], device=dev, dtype=torch.long)
         tgt = torch.where(is_hero, hero_slot.view(1, -1).expand(N, -1), tgt)
@@ -379,22 +397,22 @@ class HFUploader:
 # Opponent pool / league
 # ---------------------------------------------------------------------------
 class LeaguePool:
-    """Holds frozen past policy snapshots used by 20% league envs."""
+    """Holds frozen past policy snapshots used by league envs (MLP or OpenAIFiveNet)."""
 
-    def __init__(self, model_kwargs: dict, device, max_models: int = 3):
+    def __init__(self, model_kwargs: dict, device, max_models: int = 4, model_cls=None):
+        self.model_cls = model_cls or ActorCriticSF
         self.model_kwargs = model_kwargs
         self.device = device
         self.max_models = max_models
-        self.models: List[ActorCriticSF] = []
+        self.models: List[nn.Module] = []
         self.state_dicts: List[dict] = []
 
-    def add_snapshot(self, model: ActorCriticSF):
+    def add_snapshot(self, model: nn.Module):
         sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         self.state_dicts.append(sd)
-        if len(self.state_dicts) > 12:
-            self.state_dicts = self.state_dicts[-12:]
-        # (re)build up to max_models frozen models from latest snapshots
-        frozen = ActorCriticSF(**self.model_kwargs).to(self.device)
+        if len(self.state_dicts) > 16:
+            self.state_dicts = self.state_dicts[-16:]
+        frozen = self.model_cls(**self.model_kwargs).to(self.device)
         frozen.load_state_dict(sd)
         frozen.eval()
         for p in frozen.parameters():
@@ -704,6 +722,144 @@ def run_bc_warmup(
     return last_metrics
 
 
+def run_teacher_bc_warmup(
+    model: nn.Module,
+    env: "ew.Dota2VecEnv",
+    mode_int: int,
+    use_entity: bool,
+    lineup: Optional[List[int]],
+    bc_steps: int,
+    bc_epochs: int,
+    batch_size: int,
+    lr: float,
+    device,
+    amp_ctx,
+    mlf: MLflowLogger,
+    max_grad_norm: float = 0.5,
+) -> Dict[str, float]:
+    """On-GPU Behavioral Cloning warm-start from the scripted teacher (1v1 or 5v5, MLP or Entity)."""
+    N = int(env.num_envs)
+    A = int(env.agents_per_env)
+    obs_dim = ew.D2_ENTITY_OBS_DIM if use_entity else ew.D2_OBS_DIM
+    t0 = time.time()
+    env.reset()
+    buf_dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    obs_chunks = []
+    cmd_chunks = []
+    aim_chunks = []
+    tgt_chunks = []
+    # Collect diverse trajectories across early & mid-game (skip 1st step at fountain)
+    stride = 2 if bc_steps >= 64 else 1
+    total_sim_steps = bc_steps * stride
+    for s in range(total_sim_steps):
+        obs_160 = env.obs
+        pol_obs = env.entity_obs if use_entity else obs_160
+        if mode_int == ew.D2_MODE_5V5:
+            bot = ew.scripted_5v5_policy(obs_160, lineup=lineup)
+            cmd = bot["cmd"].to(device=device, dtype=torch.long)
+            aim = bot["aim"].to(device=device, dtype=torch.float32)
+            tgt = bot["target_idx"].to(device=device, dtype=torch.long)
+        else:
+            b0 = ew.scripted_sf_policy(obs_160[:, 0, :], player=0)
+            b1 = ew.scripted_sf_policy(obs_160[:, 1, :], player=1)
+            c0 = b0["cmd"][:, 0] if b0["cmd"].ndim > 1 else b0["cmd"]
+            c1 = b1["cmd"][:, 0] if b1["cmd"].ndim > 1 else b1["cmd"]
+            a0 = b0["aim"][:, 0] if b0["aim"].ndim > 2 else b0["aim"]
+            a1 = b1["aim"][:, 0] if b1["aim"].ndim > 2 else b1["aim"]
+            t0_ = b0["target_idx"][:, 0] if b0["target_idx"].ndim > 1 else b0["target_idx"]
+            t1_ = b1["target_idx"][:, 0] if b1["target_idx"].ndim > 1 else b1["target_idx"]
+            cmd = torch.stack([c0, c1], dim=1).to(device=device, dtype=torch.long)
+            aim = torch.stack([a0, a1], dim=1).to(device=device, dtype=torch.float32)
+            tgt = torch.stack([t0_, t1_], dim=1).to(device=device, dtype=torch.long)
+        if s % stride == 0:
+            obs_chunks.append(pol_obs.to(buf_dtype).reshape(-1, obs_dim))
+            cmd_chunks.append(cmd.reshape(-1).clamp(0, model.num_cmd - 1))
+            aim_chunks.append(aim.reshape(-1, 2))
+            # Convert 5v5 enemy hero slot (5..9 for Radiant, 0..4 for Dire) to relative index 0..4
+            tgt_enc = tgt.clone()
+            if mode_int == ew.D2_MODE_5V5:
+                slots = torch.arange(A, device=device, dtype=torch.long).view(1, A)
+                is_hero_cmd = (cmd == ew.CMD_ATTACK_HERO)
+                rel_enemy = torch.where(slots < 5, (tgt - 5).clamp(0, 4), tgt.clamp(0, 4))
+                tgt_enc = torch.where(is_hero_cmd, rel_enemy, tgt_enc)
+            tgt_chunks.append(tgt_enc.reshape(-1).clamp(0, model.num_target - 1))
+        _, _, done = env.step((cmd, aim, tgt.to(torch.int32)))
+        done_t = done.float()
+        if bool((done_t > 0.5).any().item()):
+            env.reset(done.detach().cpu().numpy().astype(np.uint8))
+
+    obs_all = torch.cat(obs_chunks, dim=0)
+    cmd_all = torch.cat(cmd_chunks, dim=0)
+    aim_all = torch.cat(aim_chunks, dim=0)
+    tgt_all = torch.cat(tgt_chunks, dim=0)
+    del obs_chunks, cmd_chunks, aim_chunks, tgt_chunks
+    n = int(obs_all.shape[0])
+
+    dirs_t = torch.as_tensor(ew.AIM_DIRS, dtype=torch.float32, device=device)  # [8, 2]
+    aim_norm = aim_all / aim_all.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+    aim_bin_all = (aim_norm @ dirs_t.T).argmax(dim=-1)
+    aim_res_all = ((aim_norm - dirs_t[aim_bin_all]) / 0.25).clamp(-1.0, 1.0)
+    uses_aim_all, uses_tgt_all = model._action_head_masks(cmd_all)
+
+    bc_opt = torch.optim.AdamW(model.parameters(), lr=lr, eps=1e-5, weight_decay=0.01)
+    mb = max(1, min(int(batch_size), n))
+    print(f"[teacher-bc] collected {n:,} transitions in {time.time()-t0:.1f}s ({bc_steps}x{N}x{A}), training {bc_epochs} epochs...", flush=True)
+    model.train()
+    last_metrics: Dict[str, float] = {}
+    for ep in range(1, bc_epochs + 1):
+        perm = torch.randperm(n, device=device)
+        s_loss = s_cmd_ok = s_aim_ok = s_tgt_ok = s_aim_n = s_tgt_n = 0.0
+        for i in range(0, n, mb):
+            ii = perm[i : i + mb]
+            with amp_ctx():
+                out = model(obs_all[ii].float())
+                cmd_l = F.cross_entropy(out["cmd_logits"].float(), cmd_all[ii])
+                am = uses_aim_all[ii] > 0.5
+                tm = uses_tgt_all[ii] > 0.5
+                aim_l = cmd_l * 0.0
+                ref_l = cmd_l * 0.0
+                tgt_l = cmd_l * 0.0
+                if bool(am.any().item()):
+                    aim_l = F.cross_entropy(out["aim8_logits"].float()[am], aim_bin_all[ii][am])
+                    ref_l = F.mse_loss(out["ref_mean"].float()[am], aim_res_all[ii][am])
+                if bool(tm.any().item()):
+                    tgt_l = F.cross_entropy(out["target_logits"].float()[tm], tgt_all[ii][tm])
+                loss = cmd_l + 0.5 * aim_l + 0.5 * ref_l + 0.5 * tgt_l
+            bc_opt.zero_grad(set_to_none=True)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
+            bc_opt.step()
+            with torch.no_grad():
+                bsz = float(ii.shape[0])
+                s_loss += float(loss.item()) * bsz
+                s_cmd_ok += float((out["cmd_logits"].argmax(-1) == cmd_all[ii]).float().sum().item())
+                if bool(am.any().item()):
+                    s_aim_ok += float((out["aim8_logits"].argmax(-1)[am] == aim_bin_all[ii][am]).float().sum().item())
+                    s_aim_n += float(am.sum().item())
+                if bool(tm.any().item()):
+                    s_tgt_ok += float((out["target_logits"].argmax(-1)[tm] == tgt_all[ii][tm]).float().sum().item())
+                    s_tgt_n += float(tm.sum().item())
+        last_metrics = {
+            "teacher_bc/loss": s_loss / max(n, 1),
+            "teacher_bc/cmd_acc": s_cmd_ok / max(n, 1),
+            "teacher_bc/aim_acc": s_aim_ok / max(s_aim_n, 1.0),
+            "teacher_bc/tgt_acc": s_tgt_ok / max(s_tgt_n, 1.0),
+        }
+        print(
+            f"[teacher-bc {ep:2d}/{bc_epochs}] loss={last_metrics['teacher_bc/loss']:.4f} "
+            f"cmd_acc={last_metrics['teacher_bc/cmd_acc']:.3f} aim_acc={last_metrics['teacher_bc/aim_acc']:.3f} "
+            f"tgt_acc={last_metrics['teacher_bc/tgt_acc']:.3f}",
+            flush=True,
+        )
+        mlf.log_metrics(last_metrics, ep)
+    del obs_all, cmd_all, aim_all, tgt_all, aim_bin_all, aim_res_all, uses_aim_all, uses_tgt_all
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    env.reset()
+    model.eval()
+    return last_metrics
+
+
 # ---------------------------------------------------------------------------
 # Main PPO training loop
 # ---------------------------------------------------------------------------
@@ -716,11 +872,13 @@ def parse_args():
     p.add_argument("--epochs", type=int, default=3, help="PPO epochs per update")
     p.add_argument("--minibatch-size", type=int, default=2048)
     p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--lr-final", type=float, default=None, help="optional cosine-annealed final LR")
     p.add_argument("--gamma", type=float, default=0.99)
     p.add_argument("--lam", type=float, default=0.95)
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--ent-coef", type=float, default=0.01)
+    p.add_argument("--ent-coef-final", type=float, default=None, help="optional linearly annealed final ent_coef")
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--bf16", action="store_true", help="use bfloat16 autocast on CUDA")
     p.add_argument("--compile", action="store_true", help="compile model.forward with torch.compile(dynamic=True)")
@@ -735,6 +893,15 @@ def parse_args():
                    help="comma-separated 10 hero_ids for 5v5 (slot 0..4 Radiant, 5..9 Dire)")
     p.add_argument("--snapshot-interval", type=int, default=10, help="updates between league opponent snapshots")
     p.add_argument("--league-frac", type=float, default=0.20)
+    p.add_argument("--scripted-share", type=float, default=0.50,
+                   help="fraction of league envs facing scripted opponent (rest face frozen snapshots)")
+    p.add_argument("--teacher-bc-steps", type=int, default=0,
+                   help="on-GPU scripted teacher BC rollout steps before PPO (0=off)")
+    p.add_argument("--teacher-bc-epochs", type=int, default=6)
+    p.add_argument("--teacher-bc-lr", type=float, default=1e-3)
+    p.add_argument("--critic-warmup", type=int, default=0,
+                   help="number of initial PPO updates that train ONLY the value function (prevents BC->PPO value shock)")
+    p.add_argument("--resume-ckpt", type=str, default=None, help="optional checkpoint to warm-start weights")
     p.add_argument("--eval-interval", type=int, default=5)
     p.add_argument("--eval-envs", type=int, default=32)
     p.add_argument("--eval-max-steps", type=int, default=1800)
@@ -899,6 +1066,12 @@ def main():
     hf = HFUploader(None if args.no_hf else args.hf_repo)
     amp_ctx = (lambda: torch.autocast(device_type="cuda", dtype=torch.bfloat16)) if (use_cuda and args.bf16) else (lambda: _NullCtx())
 
+    # Optional resume from checkpoint
+    if args.resume_ckpt and Path(args.resume_ckpt).exists():
+        ck = torch.load(args.resume_ckpt, map_location=device, weights_only=False)
+        model.load_state_dict(ck["model_state_dict"], strict=True)
+        print(f"[init] resumed weights from {args.resume_ckpt}", flush=True)
+
     # Optional Behavioral Cloning warmup BEFORE self-play PPO / league snapshot.
     if args.bc_dataset:
         if int(args.bc_epochs) <= 0:
@@ -910,23 +1083,37 @@ def main():
             device, amp_ctx, mlf, max_grad_norm=float(args.max_grad_norm),
         )
 
-    league = LeaguePool(model_kwargs, device, max_models=3) if not use_entity else None
-    if league is not None:
-        league.add_snapshot(model)  # initial frozen copy (post-BC when BC warmup ran)
+    if int(args.teacher_bc_steps) > 0:
+        run_teacher_bc_warmup(
+            model, env, mode_int, use_entity, lineup,
+            bc_steps=int(args.teacher_bc_steps),
+            bc_epochs=int(args.teacher_bc_epochs),
+            batch_size=int(args.bc_batch_size),
+            lr=float(args.teacher_bc_lr),
+            device=device,
+            amp_ctx=amp_ctx,
+            mlf=mlf,
+            max_grad_norm=float(args.max_grad_norm),
+        )
 
-    # Per-env league assignment: 80% self-play (both agents from latest policy), 20% league
-    n_league = int(round(N * args.league_frac)) if not use_entity else 0
-    if N >= 4 and args.league_frac > 0 and not use_entity:
+    league_cls = type(model)
+    league = LeaguePool(model_kwargs, device, max_models=4, model_cls=league_cls)
+    league.add_snapshot(model)  # initial frozen copy (post-BC when BC warmup ran)
+
+    # Per-env league assignment: (1-league_frac) self-play, league_frac vs scripted + frozen snapshots
+    n_league = int(round(N * args.league_frac))
+    if N >= 4 and args.league_frac > 0:
         n_league = max(1, n_league)
     else:
         n_league = 0
     selfplay_idx = np.arange(0, N - n_league)
     league_idx = np.arange(N - n_league, N)
+    n_scripted_league = int(round(n_league * max(0.0, min(1.0, float(args.scripted_share)))))
     # league env opponent source: -1 = scripted bot, >=0 = frozen model index
     league_opp_src = np.full(N, -2, dtype=np.int64)  # -2 = self-play both
-    if n_league > 0 and league is not None:
+    if n_league > 0:
         for j, ei in enumerate(league_idx):
-            league_opp_src[ei] = -1 if (j % 2 == 0) else (j // 2) % max(len(league.models), 1)
+            league_opp_src[ei] = -1 if (j < n_scripted_league) else ((j - n_scripted_league) % max(len(league.models), 1))
 
     # Rollout buffers on GPU when possible
     buf_dtype = torch.bfloat16 if (use_cuda and args.bf16) else torch.float32
@@ -948,11 +1135,21 @@ def main():
 
     try:
         for update in range(1, args.updates + 1):
+            frac = float(update - 1) / max(float(args.updates - 1), 1.0)
+            cur_lr = float(args.lr)
+            if args.lr_final is not None:
+                cur_lr = float(args.lr_final) + 0.5 * (float(args.lr) - float(args.lr_final)) * (1.0 + math.cos(math.pi * frac))
+                for pg_ in opt.param_groups:
+                    pg_["lr"] = cur_lr
+            cur_ent_coef = float(args.ent_coef)
+            if args.ent_coef_final is not None:
+                cur_ent_coef = float(args.ent_coef) + (float(args.ent_coef_final) - float(args.ent_coef)) * frac
+
             # refresh league opponent assignment at the start of each rollout
             if n_league > 0:
                 L = len(league.models)
                 for j, ei in enumerate(league_idx):
-                    league_opp_src[ei] = -1 if (j % 2 == 0) else (j // 2) % L
+                    league_opp_src[ei] = -1 if (j < n_scripted_league) else ((j - n_scripted_league) % max(L, 1))
 
             model.eval()
             ep_rew_accum = torch.zeros(N, dtype=torch.float32, device=device)
@@ -960,7 +1157,8 @@ def main():
             ep_count = 0.0
 
             for t in range(T):
-                obs = env.entity_obs if use_entity else env.obs  # [N,A,obs_dim] zero-copy view
+                obs_160 = env.obs
+                obs = env.entity_obs if use_entity else obs_160  # [N,A,obs_dim] zero-copy view
                 with torch.no_grad(), amp_ctx():
                     act = model.act(obs)
                 # Factorized env tuple from latest policy
@@ -976,10 +1174,10 @@ def main():
                         script_sel = np.where(league_opp_src[league_idx] == -1)[0]
                         if len(script_sel) > 0:
                             s_env = torch.as_tensor(league_idx[script_sel], dtype=torch.long, device=device)
-                            bot = ew.scripted_5v5_policy(obs[s_env, 5:10, :], team=1, lineup=lineup)
-                            cmd[s_env, 5:10] = bot["cmd"].to(cmd.dtype)
-                            aim[s_env, 5:10] = bot["aim"].to(aim.dtype)
-                            tgt[s_env, 5:10] = bot["target_idx"].to(tgt.dtype)
+                            bot = ew.scripted_5v5_policy(obs_160[s_env, 5:10, :], team=1, lineup=lineup)
+                            cmd[s_env, 5:10] = bot["cmd"].to(device=device, dtype=cmd.dtype)
+                            aim[s_env, 5:10] = bot["aim"].to(device=device, dtype=aim.dtype)
+                            tgt[s_env, 5:10] = bot["target_idx"].to(device=device, dtype=tgt.dtype)
                         for mi, frozen in enumerate(league.models):
                             sel = np.where(league_opp_src[league_idx] == mi)[0]
                             if len(sel) == 0:
@@ -997,15 +1195,14 @@ def main():
                         # League envs: opponent (slot 1) is scripted or frozen pool model;
                         # only learner slot 0 transitions are trained.
                         valid[li, 1] = 0.0
-                        l_obs2 = obs[li, 1, :]  # [L,160]
                         # scripted bot for src == -1
                         script_sel = np.where(league_opp_src[league_idx] == -1)[0]
                         if len(script_sel) > 0:
                             s_env = torch.as_tensor(league_idx[script_sel], dtype=torch.long, device=device)
-                            bot = ew.scripted_sf_policy(obs[s_env, 1, :], player=1)
-                            cmd[s_env, 1] = bot["cmd"][:, 0].to(cmd.dtype)
-                            aim[s_env, 1] = bot["aim"][:, 0].to(aim.dtype)
-                            tgt[s_env, 1] = bot["target_idx"][:, 0].to(tgt.dtype)
+                            bot = ew.scripted_sf_policy(obs_160[s_env, 1, :], player=1)
+                            cmd[s_env, 1] = bot["cmd"][:, 0].to(device=device, dtype=cmd.dtype)
+                            aim[s_env, 1] = bot["aim"][:, 0].to(device=device, dtype=aim.dtype)
+                            tgt[s_env, 1] = bot["target_idx"][:, 0].to(device=device, dtype=tgt.dtype)
                         # frozen pool models for src >= 0
                         for mi, frozen in enumerate(league.models):
                             sel = np.where(league_opp_src[league_idx] == mi)[0]
@@ -1036,7 +1233,7 @@ def main():
                 done_t = done.float()
                 rew_buf[t] = rew_t * valid
                 done_buf[t] = done_t
-                ep_rew_accum += rew_t[:, 0] * done_t
+                ep_rew_accum += rew_t[:, 0]
                 ep_done_accum += float(done_t.sum().item())
                 ep_count += float(done_t.sum().item())
 
@@ -1095,7 +1292,10 @@ def main():
                         policy_loss = -torch.min(surr1, surr2).mean()
                         v_loss = F.mse_loss(new_val.float(), f_ret[ii])
                         ent_mean = ent.float().mean()
-                        loss = policy_loss + args.vf_coef * v_loss - args.ent_coef * ent_mean
+                        if update <= int(args.critic_warmup):
+                            loss = args.vf_coef * v_loss
+                        else:
+                            loss = policy_loss + args.vf_coef * v_loss - cur_ent_coef * ent_mean
                     opt.zero_grad(set_to_none=True)
                     loss.backward()
                     nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
@@ -1117,10 +1317,11 @@ def main():
                 "train/entropy": total_ent / max(nb, 1),
                 "train/approx_kl": total_kl / max(nb, 1),
                 "train/clip_frac": total_clip / max(nb, 1),
-                "train/lr": args.lr,
+                "train/lr": cur_lr,
+                "train/ent_coef": cur_ent_coef,
                 "train/steps_per_sec": sps,
                 "train/episodes_per_iter": ep_done_accum,
-                "train/mean_ep_return_radiant": float(ep_rew_accum.mean().item()) / max(args.rollout_steps, 1),
+                "train/mean_ep_return_radiant": float(ep_rew_accum.mean().item()),
                 "rollout/valid_transitions": n_valid,
             }
 

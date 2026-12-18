@@ -117,10 +117,24 @@ class OpenAIFiveNet(nn.Module):
             "cmd_logits": self.cmd_head(actor).reshape(*lead, self.num_cmd),
             "aim8_logits": self.aim8_head(actor).reshape(*lead, NUM_AIM8),
             "ref_mean": self.aim_ref_mean(actor).float().tanh().reshape(*lead, 2),
-            "ref_logstd": self.aim_ref_logstd.float().clamp(-3.0, 1.0).expand(*lead, 2),
+            "ref_logstd": self.aim_ref_logstd.float().clamp(-3.0, 0.0).expand(*lead, 2),
             "target_logits": self.target_head(actor, entities, ent_mask).reshape(*lead, self.num_target),
             "value": self.value_head(self.critic(features)).reshape(lead),
         }
+
+    @staticmethod
+    def _action_head_masks(cmd: torch.Tensor):
+        """Conditional OpenAI Five factored masks: only pay logp/entropy on active sub-heads."""
+        c = cmd.long()
+        uses_aim = (
+            (c == 1) | (c == 6) | (c == 7) | (c == 8) | (c == 9)
+            | (c == 13) | (c == 16) | (c == 19) | (c == 20) | (c == 23)
+        ).float()
+        uses_tgt = (
+            (c == 3) | (c == 4) | (c == 5) | (c == 10) | (c == 11)
+            | (c == 13) | (c == 15) | (c == 18) | (c == 21) | (c == 22) | (c == 23)
+        ).float()
+        return uses_aim, uses_tgt
 
     @staticmethod
     def _distributions(out):
@@ -147,8 +161,12 @@ class OpenAIFiveNet(nn.Module):
             aim8 = aim8_dist.sample()
             ref = ref_dist.sample()
             target = target_dist.sample()
-            logp = (cmd_dist.log_prob(cmd) + aim8_dist.log_prob(aim8)
-                    + ref_dist.log_prob(ref) + target_dist.log_prob(target))
+            uses_aim, uses_tgt = self._action_head_masks(cmd)
+            logp = (
+                cmd_dist.log_prob(cmd)
+                + uses_aim * (aim8_dist.log_prob(aim8) + ref_dist.log_prob(ref))
+                + uses_tgt * target_dist.log_prob(target)
+            )
         return {
             "cmd": cmd,
             "aim8": aim8,
@@ -162,10 +180,17 @@ class OpenAIFiveNet(nn.Module):
     def evaluate_actions(self, obs, cmd, aim8, ref, target):
         out = self.forward(obs)
         cmd_dist, aim8_dist, ref_dist, target_dist = self._distributions(out)
-        logp = (cmd_dist.log_prob(cmd) + aim8_dist.log_prob(aim8)
-                + ref_dist.log_prob(ref) + target_dist.log_prob(target))
-        entropy = (cmd_dist.entropy() + aim8_dist.entropy()
-                   + ref_dist.entropy() + target_dist.entropy())
+        uses_aim, uses_tgt = self._action_head_masks(cmd)
+        logp = (
+            cmd_dist.log_prob(cmd)
+            + uses_aim * (aim8_dist.log_prob(aim8) + ref_dist.log_prob(ref))
+            + uses_tgt * target_dist.log_prob(target)
+        )
+        entropy = (
+            cmd_dist.entropy()
+            + uses_aim * (aim8_dist.entropy() + ref_dist.entropy())
+            + uses_tgt * target_dist.entropy()
+        )
         return logp, out["value"], entropy
 
 
