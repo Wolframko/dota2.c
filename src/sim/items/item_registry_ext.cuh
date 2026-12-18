@@ -290,7 +290,7 @@ DOTA_HD void d2_item_ext_apply_passives(D2Hero *h, int item_id) {
 }
 
 /* ---------------------------------------------------------------- active effects */
-DOTA_HD int d2_item_ext_use(D2EnvState *env, D2HeroExtState *ext,
+DOTA_HD_NOINLINE int d2_item_ext_use(D2EnvState *env, D2HeroExtState *ext,
                             const D2MapData *map, int caster,
                             int item_id, float tx, float ty, int target_idx) {
     if (!env || caster < 0 || caster >= D2_MAX_HEROES ||

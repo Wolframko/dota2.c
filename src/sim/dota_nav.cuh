@@ -264,7 +264,7 @@ DOTA_HD void d2_nav_coarse_center_walkable(const D2MapData *map, int mx, int my,
 
 /* Exact 48x48 fine local A* (zero heap, fixed stack, bounded 1400 expansions) with
  * LOS string-pulling and goal-line corner nudge -> returns smooth funnel waypoint */
-DOTA_HD int d2_nav_local_astar(const D2MapData *map, float sx, float sy, float gx, float gy,
+DOTA_HD_NOINLINE int d2_nav_local_astar(const D2MapData *map, float sx, float sy, float gx, float gy,
                                float *wp_x, float *wp_y) {
     int scx = d2_nav_world_to_cell(sx);
     int scy = d2_nav_world_to_cell(sy);
@@ -473,7 +473,7 @@ DOTA_HD int d2_nav_local_astar(const D2MapData *map, float sx, float sy, float g
 }
 
 /* Full-map 64x64 coarse A* for long-range paths (fountain -> lane -> Rosh pit) */
-DOTA_HD int d2_nav_coarse_astar(const D2MapData *map, float sx, float sy, float gx, float gy,
+DOTA_HD_NOINLINE int d2_nav_coarse_astar(const D2MapData *map, float sx, float sy, float gx, float gy,
                                 float *sub_gx, float *sub_gy) {
     int smx = d2_nav_world_to_cell(sx) >> D2_NAV_COARSE_SHIFT;
     int smy = d2_nav_world_to_cell(sy) >> D2_NAV_COARSE_SHIFT;
@@ -595,7 +595,7 @@ DOTA_HD int d2_nav_coarse_astar(const D2MapData *map, float sx, float sy, float 
 }
 
 /* Top-level 2-level pathfinder: fast LOS check -> local 48x48 A* -> coarse 64x64 + local A* */
-DOTA_HD int d2_nav_next_waypoint(const D2MapData *map, float sx, float sy, float gx, float gy,
+DOTA_HD_NOINLINE int d2_nav_next_waypoint(const D2MapData *map, float sx, float sy, float gx, float gy,
                                  float *wp_x, float *wp_y) {
     float fgx = gx, fgy = gy;
     if (!d2_nav_world_walkable(map, fgx, fgy)) {

@@ -7,6 +7,22 @@
  * Returns 1 if handled, 0 if unknown hero_id.
  */
 
+#ifdef D2_CUDA_SPLIT_HEROES
+#include "hero_common.cuh"
+extern __device__ int d2_hero_registry_cast_dev(D2EnvState *env, D2HeroExtState *ext,
+                                                const D2MapData *map, int caster,
+                                                int slot, float tx, float ty, int target_idx);
+DOTA_HD int d2_hero_registry_cast(D2EnvState *env, D2HeroExtState *ext,
+                                  const D2MapData *map, int caster,
+                                  int slot, float tx, float ty, int target_idx) {
+#ifdef __CUDA_ARCH__
+    return d2_hero_registry_cast_dev(env, ext, map, caster, slot, tx, ty, target_idx);
+#else
+    (void)env; (void)ext; (void)map; (void)caster; (void)slot; (void)tx; (void)ty; (void)target_idx;
+    return 0;
+#endif
+}
+#else
 #include "hero_common.cuh"
 #include "hero_antimage.cuh"
 #include "hero_axe.cuh"
@@ -273,4 +289,5 @@ DOTA_HD int d2_hero_registry_cast(D2EnvState *env, D2HeroExtState *ext,
     }
 }
 
+#endif /* D2_CUDA_SPLIT_HEROES */
 #endif /* DOTA2_HERO_REGISTRY_CUH */
