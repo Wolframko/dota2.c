@@ -90,7 +90,7 @@ const int32_t kCmdBag1v1[] = {
 };
 const int kNumCmdBag1v1 = (int)(sizeof(kCmdBag1v1) / sizeof(kCmdBag1v1[0]));
 
-// 5v5 weighted command list: all 15 commands (0..14), incl. Stage 3 commands.
+// 5v5 weighted command list: all 24 Patch 7.42 commands (0..23).
 const int32_t kCmdBag5v5[] = {
     D2_CMD_NOOP, D2_CMD_MOVE, D2_CMD_STOP, D2_CMD_STOP,
     D2_CMD_ATTACK_HERO, D2_CMD_ATTACK_CREEP, D2_CMD_ATTACK_TOWER,
@@ -98,7 +98,10 @@ const int32_t kCmdBag5v5[] = {
     D2_CMD_CAST_Q, D2_CMD_CAST_W, D2_CMD_CAST_E,
     D2_CMD_USE_ITEM, D2_CMD_USE_ITEM, D2_CMD_BUY_ITEM, D2_CMD_BUY_ITEM,
     D2_CMD_BUYBACK, D2_CMD_PLACE_WARD, D2_CMD_PLACE_WARD,
-    D2_CMD_ATTACK_ROSHAN, D2_CMD_ATTACK_ROSHAN,
+    D2_CMD_ATTACK_ROSHAN, D2_CMD_LEVEL_UP, D2_CMD_TP_SCROLL,
+    D2_CMD_GLYPH, D2_CMD_COURIER,
+    D2_CMD_CAST_D, D2_CMD_CAST_F,
+    D2_CMD_TOGGLE_ITEM, D2_CMD_SWAP_SLOT, D2_CMD_INTERACT, D2_CMD_INTERACT,
     D2_CMD_STOP, D2_CMD_MOVE,
 };
 const int kNumCmdBag5v5 = (int)(sizeof(kCmdBag5v5) / sizeof(kCmdBag5v5[0]));

@@ -217,6 +217,12 @@ CMD_CAST_Q, CMD_CAST_W, CMD_CAST_E, CMD_CAST_R = 6, 7, 8, 9
 CMD_USE_ITEM, CMD_BUY_ITEM = 10, 11
 CMD_BUYBACK, CMD_PLACE_WARD, CMD_ATTACK_ROSHAN = 12, 13, 14
 CMD_LEVEL_UP, CMD_TP_SCROLL, CMD_GLYPH, CMD_COURIER = 15, 16, 17, 18
+CMD_CAST_D, CMD_CAST_F, CMD_TOGGLE_ITEM, CMD_SWAP_SLOT, CMD_INTERACT = 19, 20, 21, 22, 23
+
+import sys as _sys
+if str(REPO_ROOT / "rl") not in _sys.path:
+    _sys.path.insert(0, str(REPO_ROOT / "rl"))
+from real_state_ctypes import D2RealDotaState, D2_MAX_SUMMONS, D2_OBJ_RUNE_COUNT, D2_OBJ_WATCHER_COUNT, D2_OBJ_SITE_COUNT  # noqa: E402
 
 D2_SIM_SECRET_SHOP_RADIUS = 600.0
 SECRET_SHOPS_5V5 = {0: (-4700.0, 1250.0), 1: (4800.0, -1350.0)}
@@ -682,6 +688,7 @@ class D2EnvState(ctypes.Structure):
         ("glyph_cd", ctypes.c_float * 2), ("glyph_timer", ctypes.c_float * 2),
         ("mega_creeps", ctypes.c_uint8 * 2), ("_pad_m", ctypes.c_uint8 * 2),
         ("ext", D2HeroExtState),
+        ("real", D2RealDotaState),
     ]
 
 
@@ -700,7 +707,8 @@ assert ctypes.sizeof(D2HeroExtState) == 14072
 assert ctypes.sizeof(D2Courier) == 76
 assert ctypes.sizeof(D2Barracks) == 28
 assert ctypes.sizeof(D2DroppedItem) == 20
-assert ctypes.sizeof(D2EnvState) == 26220
+assert ctypes.sizeof(D2RealDotaState) == 13904
+assert ctypes.sizeof(D2EnvState) == 40128
 
 
 # ---------------------------------------------------------------------------
@@ -2028,6 +2036,16 @@ class GameSession:
                     "has_refresher_shard": int(h.has_refresher_shard),
                     "aegis_reincarnate_timer": h.aegis_reincarnate_timer,
                     "invis": int(h.invis), "revealed": int(h.revealed),
+                    "backpack": [int(env.real.inv742[i].backpack[k]) for k in range(3)],
+                    "neutral_artifact": int(env.real.inv742[i].neutral_artifact),
+                    "neutral_enchant": int(env.real.inv742[i].neutral_enchant),
+                    "madstones": int(env.real.inv742[i].madstones),
+                    "talent_mask": int(env.real.summons.talent_mask[i]),
+                    "has_scepter": int(env.real.summons.has_scepter[i]),
+                    "has_shard": int(env.real.summons.has_shard[i]),
+                    "pt_attr": int(env.real.inv742[i].pt_attr),
+                    "armlet_on": int(env.real.inv742[i].armlet_on),
+                    "reliable_gold": float(env.real.lane_rules.reliable_gold[i]),
                 })
             creeps = []
             for i in range(D2_MAX_CREEPS):
@@ -2151,6 +2169,43 @@ class GameSession:
                 "cd": [env.glyph_cd[0], env.glyph_cd[1]],
                 "timer": [env.glyph_timer[0], env.glyph_timer[1]],
             }
+            summons = []
+            for i in range(D2_MAX_SUMMONS):
+                sm = env.real.summons.summons[i]
+                if not sm.alive:
+                    continue
+                summons.append({
+                    "idx": i, "x": sm.x, "y": sm.y, "hp": sm.hp, "max_hp": sm.max_hp,
+                    "team": int(sm.team), "owner": int(sm.owner_slot), "kind": int(sm.kind),
+                    "is_illusion": int(sm.is_illusion), "is_clone": int(sm.is_clone),
+                    "lifetime": sm.lifetime,
+                })
+            obj = env.real.objectives
+            objectives = {
+                "is_night": int(env.real.lane_rules.is_night),
+                "cut_trees": int(env.real.lane_rules.cut_count),
+                "runes_ext": [
+                    {"idx": i, "x": obj.runes[i].pos.x, "y": obj.runes[i].pos.y, "type": int(obj.runes[i].type)}
+                    for i in range(D2_OBJ_RUNE_COUNT) if obj.runes[i].type > 0
+                ],
+                "lotus_pools": [
+                    {"x": obj.lotus_pools[i].pos.x, "y": obj.lotus_pools[i].pos.y, "count": int(obj.lotus_pools[i].lotus_count)}
+                    for i in range(D2_OBJ_SITE_COUNT)
+                ],
+                "twin_gates": [
+                    {"x": obj.twin_gates[i].x, "y": obj.twin_gates[i].y}
+                    for i in range(D2_OBJ_SITE_COUNT)
+                ],
+                "watchers": [
+                    {"x": obj.watchers[i].x, "y": obj.watchers[i].y, "owner": int(obj.watchers[i].owner_team)}
+                    for i in range(D2_OBJ_WATCHER_COUNT)
+                ],
+                "tormentor": {
+                    "x": obj.tormentor.pos.x, "y": obj.tormentor.pos.y,
+                    "alive": int(obj.tormentor.alive), "barrier": obj.tormentor.barrier,
+                    "max_barrier": obj.tormentor.max_barrier, "deaths": int(obj.tormentor.death_count),
+                },
+            }
             lineup = [int(env.lineup[k]) for k in range(D2_MAX_HEROES)]
             if not any(x > 0 for x in lineup):
                 lineup = list(self.lineup)
@@ -2179,7 +2234,9 @@ class GameSession:
                 "projs": projs, "runes": runes,
                 "roshan": roshan, "wards": wards,
                 "couriers": couriers, "barracks": barracks, "drops": drops,
-                "glyph": glyph, "mega_creeps": [int(env.mega_creeps[0]), int(env.mega_creeps[1])],
+                "glyph": glyph,
+                "summons": summons,
+                "objectives": objectives, "mega_creeps": [int(env.mega_creeps[0]), int(env.mega_creeps[1])],
                 "waves": waves, "thinkers": thinkers,
                 "raze_fx": [
                     {"x": env.raze_fx_x[k], "y": env.raze_fx_y[k], "t": env.raze_fx_timer[k]}

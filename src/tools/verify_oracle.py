@@ -361,8 +361,9 @@ ALL127_METRICS: List[Tuple[str, str, str, float]] = [
 def load_heroes_header(header_path: Path = HEROES_HEADER_PATH) -> List[Dict]:
     """Parse the clean-room Patch 7.42 127-hero table from dota2_heroes_742.h."""
     text = header_path.read_text(encoding="utf-8")
-    marker = "D2_ALL_HEROES_742[D2_ALL_HEROES_742_COUNT]"
-    start = text.find(marker)
+    start = text.find("D2_ALL_HEROES_742[D2_ALL_HEROES_742_COUNT]")
+    if start < 0:
+        start = text.find("D2_ALL_HEROES_742,")
     if start < 0:
         raise KeyError(f"D2_ALL_HEROES_742 table not found in {header_path}")
     body = text[text.find("{", start) + 1:]

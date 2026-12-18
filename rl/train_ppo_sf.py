@@ -724,6 +724,8 @@ def parse_args():
                    help="optional .d2map path (default: auto-detect build/dota_742.d2map, else synthetic mid arena)")
     p.add_argument("--mode", type=str, choices=["1v1", "5v5"], default="1v1",
                    help="game mode: 1v1 Shadow Fiend or full 5v5 Dota")
+    p.add_argument("--arch", type=str, choices=["mlp", "entity"], default="mlp",
+                   help="policy architecture: flat 160-dim MLP or OpenAI Five 6208-dim Entity-Attention")
     p.add_argument("--lineup", type=str, default=None,
                    help="comma-separated 10 hero_ids for 5v5 (slot 0..4 Radiant, 5..9 Dire)")
     p.add_argument("--snapshot-interval", type=int, default=10, help="updates between league opponent snapshots")
@@ -812,21 +814,31 @@ def main():
         lineup = list(ew.DEFAULT_5V5_LINEUP)
     A = 10 if mode_int == ew.D2_MODE_5V5 else 2
 
-    model_kwargs = {"obs_dim": ew.D2_OBS_DIM, "hidden": 512, "blocks": 2}
-    if mode_int == ew.D2_MODE_5V5:
-        model_kwargs.update(num_cmd=NUM_CMD_5V5, num_target=NUM_TARGET_5V5)
-    model = ActorCriticSF(**model_kwargs).to(device)
+    use_entity = (args.arch == "entity")
+    obs_dim = ew.D2_ENTITY_OBS_DIM if use_entity else ew.D2_OBS_DIM
+    if use_entity:
+        import openai_five_net as o5  # noqa: E402
+        model_kwargs = {"d_model": 192, "num_heads": 6, "hidden": 640}
+        model = o5.OpenAIFiveNet(**model_kwargs).to(device)
+    else:
+        model_kwargs = {"obs_dim": ew.D2_OBS_DIM, "hidden": 512, "blocks": 2}
+        if mode_int == ew.D2_MODE_5V5:
+            model_kwargs.update(num_cmd=NUM_CMD_5V5, num_target=NUM_TARGET_5V5)
+        model = ActorCriticSF(**model_kwargs).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(
-        f"[init] ActorCriticSF params={n_params:,} device={device} mode={args.mode} agents={A} "
-        f"envs={N} rollout={T} updates={args.updates} lineup={lineup or 'default'} "
+        f"[init] {type(model).__name__} params={n_params:,} device={device} mode={args.mode} arch={args.arch} agents={A} "
+        f"obs_dim={obs_dim} envs={N} rollout={T} updates={args.updates} lineup={lineup or 'default'} "
         f"{'smoke_cpu ' if args.smoke_cpu else ''}map={args.map_path or 'synthetic_mid'}",
         flush=True,
     )
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, eps=1e-5, weight_decay=0.01)
     set_seed = args.seed
-    env = ew.Dota2VecEnv(N, mode=mode_int, use_cuda=use_cuda, map_path=args.map_path, seed=set_seed, require_cuda=False)
+    env = ew.Dota2VecEnv(
+        N, mode=mode_int, use_cuda=use_cuda, map_path=args.map_path,
+        seed=set_seed, require_cuda=False, entity_obs=use_entity,
+    )
     if mode_int == ew.D2_MODE_5V5 and lineup is not None:
         env.set_lineup(lineup)
     env.reset()
@@ -860,9 +872,10 @@ def main():
         "n_params": n_params,
         "num_cmd": model.num_cmd,
         "num_target": model.num_target,
-        "obs_dim": ew.D2_OBS_DIM,
-        "hidden": model_kwargs["hidden"],
-        "blocks": model_kwargs["blocks"],
+        "obs_dim": obs_dim,
+        "arch": args.arch,
+        "hidden": model_kwargs.get("hidden", model_kwargs.get("d_model", 192)),
+        "blocks": model_kwargs.get("blocks", 2),
         "league_frac": args.league_frac,
         "seed": args.seed,
         "map_path": args.map_path or "synthetic_mid",
@@ -889,12 +902,13 @@ def main():
             device, amp_ctx, mlf, max_grad_norm=float(args.max_grad_norm),
         )
 
-    league = LeaguePool(model_kwargs, device, max_models=3)
-    league.add_snapshot(model)  # initial frozen copy (post-BC when BC warmup ran)
+    league = LeaguePool(model_kwargs, device, max_models=3) if not use_entity else None
+    if league is not None:
+        league.add_snapshot(model)  # initial frozen copy (post-BC when BC warmup ran)
 
     # Per-env league assignment: 80% self-play (both agents from latest policy), 20% league
-    n_league = int(round(N * args.league_frac))
-    if N >= 4 and args.league_frac > 0:
+    n_league = int(round(N * args.league_frac)) if not use_entity else 0
+    if N >= 4 and args.league_frac > 0 and not use_entity:
         n_league = max(1, n_league)
     else:
         n_league = 0
@@ -902,13 +916,13 @@ def main():
     league_idx = np.arange(N - n_league, N)
     # league env opponent source: -1 = scripted bot, >=0 = frozen model index
     league_opp_src = np.full(N, -2, dtype=np.int64)  # -2 = self-play both
-    if n_league > 0:
+    if n_league > 0 and league is not None:
         for j, ei in enumerate(league_idx):
             league_opp_src[ei] = -1 if (j % 2 == 0) else (j // 2) % max(len(league.models), 1)
 
     # Rollout buffers on GPU when possible
     buf_dtype = torch.bfloat16 if (use_cuda and args.bf16) else torch.float32
-    obs_buf = torch.zeros((T, N, A, ew.D2_OBS_DIM), dtype=buf_dtype, device=device)
+    obs_buf = torch.zeros((T, N, A, obs_dim), dtype=buf_dtype, device=device)
     cmd_buf = torch.zeros((T, N, A), dtype=torch.long, device=device)
     aim8_buf = torch.zeros((T, N, A), dtype=torch.long, device=device)
     ref_buf = torch.zeros((T, N, A, 2), dtype=torch.float32, device=device)
@@ -938,7 +952,7 @@ def main():
             ep_count = 0.0
 
             for t in range(T):
-                obs = env.obs  # [N,A,160] zero-copy view
+                obs = env.entity_obs if use_entity else env.obs  # [N,A,obs_dim] zero-copy view
                 with torch.no_grad(), amp_ctx():
                     act = model.act(obs)
                 # Factorized env tuple from latest policy
@@ -1024,7 +1038,7 @@ def main():
 
             # bootstrap value for GAE
             with torch.no_grad(), amp_ctx():
-                next_val = model.forward(env.obs)["value"].float()
+                next_val = model.forward(env.entity_obs if use_entity else env.obs)["value"].float()
 
             # GAE per slot
             adv_buf = torch.zeros((T, N, A), dtype=torch.float32, device=device)
@@ -1043,7 +1057,7 @@ def main():
             if n_valid == 0:
                 print("[warn] no valid transitions", flush=True)
                 continue
-            f_obs = obs_buf.reshape(-1, ew.D2_OBS_DIM)[mask]
+            f_obs = obs_buf.reshape(-1, obs_dim)[mask]
             f_cmd = cmd_buf.reshape(-1)[mask]
             f_aim8 = aim8_buf.reshape(-1)[mask]
             f_ref = ref_buf.reshape(-1, 2)[mask]
@@ -1108,7 +1122,7 @@ def main():
                 metrics["league/mean_return_learner"] = league_ep_return / max(args.rollout_steps, 1)
 
             eval_metrics = {}
-            if update % max(args.eval_interval, 1) == 0 or update == args.updates or args.smoke:
+            if (not use_entity) and (update % max(args.eval_interval, 1) == 0 or update == args.updates or args.smoke):
                 eval_metrics = evaluate_vs_scripted(
                     model,
                     num_envs=args.eval_envs,
@@ -1121,7 +1135,7 @@ def main():
                 )
                 metrics.update(eval_metrics)
                 winrate = eval_metrics["eval/winrate"]
-                metric = winrate + 0.05 * eval_metrics["eval/mean_reward"] - 0.01 * eval_metrics["eval/mean_steps"]
+                metric = 10.0 * winrate + 0.05 * eval_metrics["eval/mean_reward"] - 0.0001 * eval_metrics["eval/mean_steps"]
                 if metric > best_metric:
                     best_metric = metric
                     best_winrate = winrate
@@ -1168,7 +1182,8 @@ def main():
                     },
                     last_path,
                 )
-                league.add_snapshot(model)
+                if league is not None:
+                    league.add_snapshot(model)
     finally:
         try:
             env.close()

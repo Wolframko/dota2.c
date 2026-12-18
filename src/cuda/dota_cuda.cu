@@ -373,6 +373,8 @@ struct D2Batch {
     D2MapData *d_map;        /* device copy of map (read-only in kernels) */
     D2EnvState *d_envs;      /* [num_envs] */
     float *d_obs;            /* [num_envs, agents_per_env, D2_OBS_DIM] */
+    float *d_entity_obs;     /* optional [num_envs, agents_per_env, D2_ENTITY_OBS_DIM] */
+    int entity_obs_enabled;
     float *d_rew;            /* [num_envs, agents_per_env] */
     uint8_t *d_done;         /* [num_envs] */
     D2Action *d_actions;     /* [num_envs, agents_per_env] device staging */
@@ -403,6 +405,7 @@ __global__ void d2_kernel_reset_envs(
     uint32_t * __restrict__ epochs,
     uint32_t base_seed,
     float * __restrict__ obs,
+    float * __restrict__ entity_obs,
     float * __restrict__ rew,
     uint8_t * __restrict__ done)
 {
@@ -419,10 +422,27 @@ __global__ void d2_kernel_reset_envs(
 
     float *obs_i = obs + (size_t)i * (size_t)agents * (size_t)D2_OBS_DIM;
     d2_sim_build_obs(env, map, obs_i);
+    if (entity_obs != nullptr) {
+        float *eobs_i = entity_obs + (size_t)i * (size_t)agents * (size_t)D2_ENTITY_OBS_DIM;
+        d2_sim_build_entity_obs(env, map, eobs_i);
+    }
 
     float *rew_i = rew + (size_t)i * (size_t)agents;
     for (int a = 0; a < agents; ++a) rew_i[a] = 0.0f;
     done[i] = 0u;
+}
+
+__global__ void d2_kernel_build_entity_obs(
+    const D2EnvState * __restrict__ envs,
+    const D2MapData * __restrict__ map,
+    int num_envs,
+    int agents,
+    float * __restrict__ entity_obs)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= num_envs || entity_obs == nullptr) return;
+    float *eobs_i = entity_obs + (size_t)i * (size_t)agents * (size_t)D2_ENTITY_OBS_DIM;
+    d2_sim_build_entity_obs(envs + i, map, eobs_i);
 }
 
 __global__ void __launch_bounds__(D2_CUDA_MAX_BLOCK_SIZE) d2_kernel_step_envs(
@@ -435,6 +455,7 @@ __global__ void __launch_bounds__(D2_CUDA_MAX_BLOCK_SIZE) d2_kernel_step_envs(
     int action_repeat,
     int auto_reset,
     float * __restrict__ obs,
+    float * __restrict__ entity_obs,
     float * __restrict__ rew,
     uint8_t * __restrict__ done,
     uint32_t * __restrict__ epochs,
@@ -455,9 +476,12 @@ __global__ void __launch_bounds__(D2_CUDA_MAX_BLOCK_SIZE) d2_kernel_step_envs(
 
     const D2Action *act_i = actions + (size_t)i * (size_t)agents;
     float *obs_i = obs + (size_t)i * (size_t)agents * (size_t)D2_OBS_DIM;
+    float *eobs_i = (entity_obs != nullptr)
+        ? (entity_obs + (size_t)i * (size_t)agents * (size_t)D2_ENTITY_OBS_DIM)
+        : nullptr;
     float *rew_i = rew + (size_t)i * (size_t)agents;
 
-    d2_sim_step_env(env, map, act_i, action_repeat, obs_i, rew_i, done + i);
+    d2_sim_step_env_ex(env, map, act_i, action_repeat, obs_i, eobs_i, rew_i, done + i);
 }
 
 __global__ void d2_kernel_random_actions(
@@ -498,20 +522,22 @@ static inline int d2_grid_size(int num_envs, int block_size) {
 static void d2_launch_reset(D2Batch *b, const uint8_t *d_mask) {
     const int block = b->block_size;
     const int grid = d2_grid_size(b->num_envs, block);
+    float *d_eobs = b->entity_obs_enabled ? b->d_entity_obs : nullptr;
     d2_kernel_reset_envs<<<grid, block, 0, b->stream>>>(
         b->d_envs, b->d_map, b->num_envs, b->mode, b->agents_per_env,
         d_mask, b->d_epochs, b->base_seed,
-        b->d_obs, b->d_rew, b->d_done);
+        b->d_obs, d_eobs, b->d_rew, b->d_done);
     D2_CUDA_CHECK(cudaGetLastError());
 }
 
 static void d2_launch_step(D2Batch *b, const D2Action *d_actions, int action_repeat) {
     const int block = b->block_size;
     const int grid = d2_grid_size(b->num_envs, block);
+    float *d_eobs = b->entity_obs_enabled ? b->d_entity_obs : nullptr;
     d2_kernel_step_envs<<<grid, block, 0, b->stream>>>(
         b->d_envs, b->d_map, d_actions,
         b->num_envs, b->mode, b->agents_per_env, action_repeat, b->auto_reset,
-        b->d_obs, b->d_rew, b->d_done, b->d_epochs, b->base_seed);
+        b->d_obs, d_eobs, b->d_rew, b->d_done, b->d_epochs, b->base_seed);
     D2_CUDA_CHECK(cudaGetLastError());
 }
 
@@ -549,6 +575,8 @@ extern "C" D2Batch *d2_create_batch(int num_envs, int mode, const D2MapData *map
     b->d_map = nullptr;
     b->d_envs = nullptr;
     b->d_obs = nullptr;
+    b->d_entity_obs = nullptr;
+    b->entity_obs_enabled = 0;
     b->d_rew = nullptr;
     b->d_done = nullptr;
     b->d_actions = nullptr;
@@ -638,6 +666,7 @@ extern "C" void d2_destroy_batch(D2Batch *batch) {
     if (batch->d_map) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_map));
     if (batch->d_envs) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_envs));
     if (batch->d_obs) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_obs));
+    if (batch->d_entity_obs) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_entity_obs));
     if (batch->d_rew) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_rew));
     if (batch->d_done) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_done));
     if (batch->d_actions) D2_CUDA_CHECK_SOFT(cudaFree(batch->d_actions));
@@ -713,6 +742,31 @@ extern "C" int d2_batch_agents_per_env(const D2Batch *batch) {
 
 extern "C" float *d2_get_obs_ptr(D2Batch *batch) {
     return batch ? batch->d_obs : nullptr;
+}
+
+extern "C" void d2_enable_entity_obs(D2Batch *batch, int enabled) {
+    if (!batch) return;
+    if (!enabled) {
+        batch->entity_obs_enabled = 0;
+        return;
+    }
+    if (!batch->d_entity_obs) {
+        const size_t bytes = (size_t)batch->num_envs * (size_t)batch->agents_per_env *
+                             (size_t)D2_ENTITY_OBS_DIM * sizeof(float);
+        if (!D2_CUDA_TRY(cudaMalloc((void **)&batch->d_entity_obs, bytes))) return;
+        batch->vram_bytes += bytes;
+    }
+    batch->entity_obs_enabled = 1;
+    const int block = batch->block_size;
+    const int grid = d2_grid_size(batch->num_envs, block);
+    d2_kernel_build_entity_obs<<<grid, block, 0, batch->stream>>>(
+        batch->d_envs, batch->d_map, batch->num_envs, batch->agents_per_env, batch->d_entity_obs);
+    D2_CUDA_CHECK(cudaGetLastError());
+    D2_CUDA_CHECK(cudaStreamSynchronize(batch->stream));
+}
+
+extern "C" float *d2_get_entity_obs_ptr(D2Batch *batch) {
+    return (batch && batch->entity_obs_enabled) ? batch->d_entity_obs : nullptr;
 }
 
 extern "C" float *d2_get_rew_ptr(D2Batch *batch) {

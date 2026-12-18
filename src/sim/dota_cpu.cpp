@@ -15,6 +15,8 @@ struct D2Batch {
     D2EnvState *envs;
     uint32_t *seeds;
     float    *obs;
+    float    *entity_obs;
+    int       entity_obs_enabled;
     float    *rew;
     uint8_t  *done;
     int32_t   lineup[D2_MAX_HEROES];
@@ -103,6 +105,7 @@ void d2_destroy_batch(D2Batch *batch) {
     free(batch->envs);
     free(batch->seeds);
     free(batch->obs);
+    free(batch->entity_obs);
     free(batch->rew);
     free(batch->done);
     free(batch);
@@ -128,6 +131,10 @@ void d2_reset_batch(D2Batch *batch, const uint8_t *reset_mask) {
         d2_sim_reset_env(&batch->envs[i], &batch->map, batch->mode, batch->seeds[i]);
         d2_sim_build_obs(&batch->envs[i], &batch->map,
                          batch->obs + (size_t)i * (size_t)batch->agents_per_env * D2_OBS_DIM);
+        if (batch->entity_obs_enabled && batch->entity_obs) {
+            d2_sim_build_entity_obs(&batch->envs[i], &batch->map,
+                                    batch->entity_obs + (size_t)i * (size_t)batch->agents_per_env * D2_ENTITY_OBS_DIM);
+        }
         for (int a = 0; a < batch->agents_per_env; ++a) {
             batch->rew[(size_t)i * (size_t)batch->agents_per_env + (size_t)a] = 0.0f;
         }
@@ -146,8 +153,11 @@ void d2_step_batch(D2Batch *batch, const D2Action *actions, int action_repeat) {
                 ? (actions + (size_t)i * (size_t)agents)
                 : NULL;
             float *obs_i = batch->obs + (size_t)i * (size_t)agents * D2_OBS_DIM;
+            float *eobs_i = (batch->entity_obs_enabled && batch->entity_obs)
+                ? (batch->entity_obs + (size_t)i * (size_t)agents * D2_ENTITY_OBS_DIM)
+                : NULL;
             float *rew_i = batch->rew + (size_t)i * (size_t)agents;
-            d2_sim_step_env(&batch->envs[i], &batch->map, act, reps, obs_i, rew_i, &batch->done[i]);
+            d2_sim_step_env_ex(&batch->envs[i], &batch->map, act, reps, obs_i, eobs_i, rew_i, &batch->done[i]);
         }
     };
 
@@ -189,6 +199,28 @@ int d2_batch_agents_per_env(const D2Batch *batch) {
 
 float *d2_get_obs_ptr(D2Batch *batch) {
     return batch ? batch->obs : NULL;
+}
+
+void d2_enable_entity_obs(D2Batch *batch, int enabled) {
+    if (!batch) return;
+    if (!enabled) {
+        batch->entity_obs_enabled = 0;
+        return;
+    }
+    if (!batch->entity_obs) {
+        size_t n = (size_t)batch->num_envs * (size_t)batch->agents_per_env * (size_t)D2_ENTITY_OBS_DIM;
+        batch->entity_obs = (float *)calloc(n, sizeof(float));
+        if (!batch->entity_obs) return;
+    }
+    batch->entity_obs_enabled = 1;
+    for (int i = 0; i < batch->num_envs; ++i) {
+        d2_sim_build_entity_obs(&batch->envs[i], &batch->map,
+                                batch->entity_obs + (size_t)i * (size_t)batch->agents_per_env * D2_ENTITY_OBS_DIM);
+    }
+}
+
+float *d2_get_entity_obs_ptr(D2Batch *batch) {
+    return (batch && batch->entity_obs_enabled) ? batch->entity_obs : NULL;
 }
 
 float *d2_get_rew_ptr(D2Batch *batch) {

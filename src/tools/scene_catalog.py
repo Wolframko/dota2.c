@@ -136,8 +136,9 @@ class SceneSpec:
 def load_hero_names(header_path: Path = HEROES_HEADER) -> Dict[str, int]:
     """Return ``short_name -> hero_id`` for all 127 Patch 7.42 heroes."""
     text = header_path.read_text(encoding="utf-8")
-    marker = "D2_ALL_HEROES_742[D2_ALL_HEROES_742_COUNT]"
-    start = text.find(marker)
+    start = text.find("D2_ALL_HEROES_742[D2_ALL_HEROES_742_COUNT]")
+    if start < 0:
+        start = text.find("D2_ALL_HEROES_742,")
     if start < 0:
         raise SceneParseError(f"D2_ALL_HEROES_742 table not found in {header_path}")
     body = text[text.find("{", start) + 1:]

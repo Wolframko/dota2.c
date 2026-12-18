@@ -744,7 +744,7 @@ DOTA_HD void d2_nav_apply_push(const D2MapData *map, float *x, float *y,
  * soft (partial overlap correction), capped at D2_NAV_PUSH_MAX_U (8u) total
  * displacement per unit per tick, and never move a unit into a blocked cell.
  */
-DOTA_HD void d2_nav_resolve_unit_collisions(D2EnvState *env, const D2MapData *map) {
+DOTA_HD_NOINLINE void d2_nav_resolve_unit_collisions(D2EnvState *env, const D2MapData *map) {
     if (!env || !map) return;
     float hdx[D2_MAX_HEROES], hdy[D2_MAX_HEROES];
     float cdx[D2_MAX_CREEPS], cdy[D2_MAX_CREEPS];

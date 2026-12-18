@@ -690,7 +690,7 @@ class D2EnvState(ctypes.Structure):
         ("wards", D2Ward * D2_MAX_WARDS),
         ("camp_respawn", ctypes.c_float * D2_MAX_CAMPS),
         ("lineup", ctypes.c_int32 * D2_MAX_HEROES),
-        ("_stage4_pad", ctypes.c_uint8 * (26220 - 10872)),
+        ("_stage4_pad", ctypes.c_uint8 * (40128 - 10872)),
     ]
 
 
@@ -702,7 +702,7 @@ assert ctypes.sizeof(D2Projectile) == 36
 assert ctypes.sizeof(D2Rune) == 12
 assert ctypes.sizeof(D2Roshan) == 48
 assert ctypes.sizeof(D2Ward) == 16
-assert ctypes.sizeof(D2EnvState) == 26220
+assert ctypes.sizeof(D2EnvState) == 40128
 assert ctypes.sizeof(D2MapData) == 213056
 
 NO_WAVE_SENTINEL = 1_000_000_000
@@ -1067,6 +1067,14 @@ class OrderMapper:
             act = (D2_CMD_STOP, 0.0, 0.0, 0)
         elif ot == DOTA_UNIT_ORDER_BUYBACK:
             act = (D2_CMD_BUYBACK, 0.0, 0.0, 0)
+        elif ot == 11 and 0 <= aslot <= 12:  # DOTA_UNIT_ORDER_TRAIN_ABILITY (Q/W/E/R/stats/talents)
+            act = (15, 0.0, 0.0, aslot)
+        elif ot == 24:  # DOTA_UNIT_ORDER_GLYPH
+            act = (17, 0.0, 0.0, 0)
+        elif ot == 9 and 0 <= aslot < 6:  # DOTA_UNIT_ORDER_CAST_TOGGLE (PT/Armlet)
+            act = (21, 0.0, 0.0, aslot)
+        elif ot == 19 and 0 <= aslot < 9:  # DOTA_UNIT_ORDER_MOVE_ITEM (main<->backpack)
+            act = (22, float(max(0, min(8, tslot))), 0.0, aslot)
         else:
             if count:
                 self.counts["unmapped_type"] += 1

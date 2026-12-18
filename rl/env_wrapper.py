@@ -21,6 +21,23 @@ from typing import Optional, Sequence, Tuple, Union
 
 import numpy as np
 
+try:
+    from real_state_ctypes import (
+        D2RealDotaState,
+        D2_ENTITY_FEAT,
+        D2_ENTITY_MAX,
+        D2_ENTITY_OBS_DIM,
+        D2_GLOBAL_FEAT,
+    )
+except ImportError:
+    from rl.real_state_ctypes import (  # type: ignore
+        D2RealDotaState,
+        D2_ENTITY_FEAT,
+        D2_ENTITY_MAX,
+        D2_ENTITY_OBS_DIM,
+        D2_GLOBAL_FEAT,
+    )
+
 try:  # torch is optional for the lightweight web server
     import torch
 except Exception:  # pragma: no cover
@@ -76,10 +93,16 @@ CMD_LEVEL_UP = 15
 CMD_TP_SCROLL = 16
 CMD_GLYPH = 17
 CMD_COURIER = 18
+CMD_CAST_D = 19
+CMD_CAST_F = 20
+CMD_TOGGLE_ITEM = 21
+CMD_SWAP_SLOT = 22
+CMD_INTERACT = 23
 NUM_CMD = 12  # 1v1 SF policy head size (kept for checkpoint compatibility)
 NUM_CMD_5V5 = 19
+NUM_CMD_FULL = 24
 
-# Full command enum aliases matching include/dota2.h (0..18).
+# Full command enum aliases matching include/dota2.h (0..23).
 D2_CMD_NOOP = CMD_NOOP
 D2_CMD_MOVE = CMD_MOVE
 D2_CMD_STOP = CMD_STOP
@@ -99,6 +122,11 @@ D2_CMD_LEVEL_UP = CMD_LEVEL_UP
 D2_CMD_TP_SCROLL = CMD_TP_SCROLL
 D2_CMD_GLYPH = CMD_GLYPH
 D2_CMD_COURIER = CMD_COURIER
+D2_CMD_CAST_D = CMD_CAST_D
+D2_CMD_CAST_F = CMD_CAST_F
+D2_CMD_TOGGLE_ITEM = CMD_TOGGLE_ITEM
+D2_CMD_SWAP_SLOT = CMD_SWAP_SLOT
+D2_CMD_INTERACT = CMD_INTERACT
 
 
 class D2CmdType(IntEnum):
@@ -745,6 +773,7 @@ class D2EnvState(ctypes.Structure):
         ("mega_creeps", ctypes.c_uint8 * 2),
         ("_pad_m", ctypes.c_uint8 * 2),
         ("ext", D2HeroExtState),
+        ("real", D2RealDotaState),
     ]
 
 
@@ -762,7 +791,8 @@ assert ctypes.sizeof(D2Modifier) == 64
 assert ctypes.sizeof(D2Thinker) == 56
 assert ctypes.sizeof(D2LinearWave) == 60
 assert ctypes.sizeof(D2HeroExtState) == 14072
-assert ctypes.sizeof(D2EnvState) == 26220
+assert ctypes.sizeof(D2RealDotaState) == 13904
+assert ctypes.sizeof(D2EnvState) == 40128
 
 # ---------------------------------------------------------------------------
 # Observation layout constants (mirror d2_sim_build_obs in src/sim/dota_sim.cuh)
@@ -885,6 +915,13 @@ def load_library(use_cuda: bool = False, lib_dir: Optional[str] = None) -> ctype
         f = getattr(lib, fn)
         f.argtypes = [ctypes.c_void_p]
         f.restype = ctypes.c_void_p
+    try:
+        lib.d2_enable_entity_obs.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.d2_enable_entity_obs.restype = None
+        lib.d2_get_entity_obs_ptr.argtypes = [ctypes.c_void_p]
+        lib.d2_get_entity_obs_ptr.restype = ctypes.c_void_p
+    except AttributeError:
+        pass
     lib.d2_get_env_ptr.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.d2_get_env_ptr.restype = ctypes.POINTER(D2EnvState)
 
@@ -1076,10 +1113,12 @@ class Dota2VecEnv:
         seed: int = 42,
         lib_dir: Optional[str] = None,
         require_cuda: bool = True,
+        entity_obs: bool = False,
     ):
         self.num_envs = int(num_envs)
         self.mode = int(mode)
         self.use_cuda_requested = bool(use_cuda)
+        self.entity_obs_enabled = bool(entity_obs)
         self.lib = load_library(use_cuda=use_cuda, lib_dir=lib_dir)
         self.map = load_map(self.lib, map_path)
         self._map_ref = self.map  # keep alive
@@ -1094,6 +1133,10 @@ class Dota2VecEnv:
         self.agents_per_env = int(self.lib.d2_batch_agents_per_env(self.batch))
         self._device = torch.device("cuda" if self.is_cuda else "cpu") if torch else None
         self._owners = []  # keep cuda memory owners alive
+        self.entity_obs = None
+        self._entity_obs_np = None
+        if self.entity_obs_enabled and hasattr(self.lib, "d2_enable_entity_obs"):
+            self.lib.d2_enable_entity_obs(self.batch, 1)
         self._refresh_views()
         # initial reset
         self.lib.d2_reset_batch(self.batch, None)
@@ -1102,9 +1145,15 @@ class Dota2VecEnv:
     def _refresh_views(self):
         N, A = self.num_envs, self.agents_per_env
         obs_shape = (N, A, D2_OBS_DIM)
+        eobs_shape = (N, A, D2_ENTITY_OBS_DIM)
         rew_shape = (N, A)
         done_shape = (N,)
         obs_ptr = self.lib.d2_get_obs_ptr(self.batch)
+        eobs_ptr = (
+            self.lib.d2_get_entity_obs_ptr(self.batch)
+            if (self.entity_obs_enabled and hasattr(self.lib, "d2_get_entity_obs_ptr"))
+            else None
+        )
         rew_ptr = self.lib.d2_get_rew_ptr(self.batch)
         done_ptr = self.lib.d2_get_done_ptr(self.batch)
         if not self.is_cuda:
@@ -1117,17 +1166,25 @@ class Dota2VecEnv:
             self._done_np = np.ctypeslib.as_array(
                 ctypes.cast(done_ptr, ctypes.POINTER(ctypes.c_uint8)), shape=(N,)
             )
+            if eobs_ptr:
+                self._entity_obs_np = np.ctypeslib.as_array(
+                    ctypes.cast(eobs_ptr, ctypes.POINTER(ctypes.c_float)),
+                    shape=(N * A * D2_ENTITY_OBS_DIM,),
+                ).reshape(eobs_shape)
             if torch is not None:
                 self.obs = torch.from_numpy(self._obs_np)
                 self.rew = torch.from_numpy(self._rew_np)
                 self.done = torch.from_numpy(self._done_np)  # uint8 [N]
+                self.entity_obs = torch.from_numpy(self._entity_obs_np) if self._entity_obs_np is not None else None
             else:
                 self.obs, self.rew, self.done = self._obs_np, self._rew_np, self._done_np
+                self.entity_obs = self._entity_obs_np
         else:
-            self._obs_np = self._rew_np = self._done_np = None
+            self._obs_np = self._rew_np = self._done_np = self._entity_obs_np = None
             self.obs = self._wrap_cuda(obs_ptr, obs_shape, torch.float32, "obs")
             self.rew = self._wrap_cuda(rew_ptr, rew_shape, torch.float32, "rew")
             self.done = self._wrap_cuda(done_ptr, done_shape, torch.uint8, "done")
+            self.entity_obs = self._wrap_cuda(eobs_ptr, eobs_shape, torch.float32, "entity_obs") if eobs_ptr else None
 
     def _wrap_cuda(self, ptr: int, shape, dtype, name: str):
         if torch is None:

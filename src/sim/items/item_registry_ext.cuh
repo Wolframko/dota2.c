@@ -829,7 +829,7 @@ DOTA_HD_NOINLINE int d2_item_ext_use(D2EnvState *env, D2HeroExtState *ext,
 }
 
 /* ---------------------------------------------------------------- on-attack procs */
-DOTA_HD float d2_item_ext_on_attack_proc(D2EnvState *env, D2HeroExtState *ext,
+DOTA_HD_NOINLINE float d2_item_ext_on_attack_proc(D2EnvState *env, D2HeroExtState *ext,
                                          int attacker, int target, int item_id,
                                          float base_dmg) {
     (void)base_dmg;

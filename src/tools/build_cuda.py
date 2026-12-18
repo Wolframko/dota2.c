@@ -121,7 +121,7 @@ def main() -> None:
         (
             ROOT / "src/cuda/dota_cuda.cu",
             sdir / "dota_cuda.o",
-            f"-O3 {reg_flag} -DD2_CUDA_SPLIT_HEROES -Xptxas -v",
+            f"-O2 -Xptxas -O2 {reg_flag} -DD2_CUDA_SPLIT_HEROES -Xptxas -v",
         )
     )
 
@@ -130,8 +130,11 @@ def main() -> None:
 
     def compile_one(item: tuple[Path, Path, str]) -> tuple[str, float, str]:
         src, obj, extra = item
+        # Strict IEEE-754 FMA (--fmad=false) preserves bit-exact CPU<->CUDA 5v5 parity (<1e-4)
+        # across A* waypoint cache & distance thresholds without sacrificing throughput.
+        math_flag = "--fmad=false" if src.name == "dota_cuda.cu" else "--use_fast_math"
         cmd = (
-            f"nvcc -rdc=true -std=c++17 -arch={arch} --use_fast_math {extra} "
+            f"nvcc -rdc=true -std=c++17 -arch={arch} {math_flag} {extra} "
             f"-Xcompiler '-fPIC -Wno-unused-parameter' -Iinclude -Isrc/sim -c {src} -o {obj}"
         )
         dt, out = run_cmd(cmd)

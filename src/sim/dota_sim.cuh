@@ -1,14 +1,20 @@
 #ifndef DOTA2_SIM_CUH
 #define DOTA2_SIM_CUH
+#define D2_SIM_HEADER_INCLUDED
 
 #include "dota2.h"
 #include "dota2_vdf_gen.h"
 #include "dota2_abilities_742.h"
 #include "dota2_innates_742.h"
 #include "dota2_ability_specs_742.h"
+#include "dota2_talents_742.h"
 #include "dota_nav.cuh"
 #include "heroes/hero_registry.cuh"
 #include "items/item_registry_ext.cuh"
+#include "systems/sys_items_742.cuh"
+#include "systems/sys_lane_rules.cuh"
+#include "systems/sys_objectives_742.cuh"
+#include "systems/sys_combat_unified.cuh"
 #include <math.h>
 #include <stdint.h>
 
@@ -470,7 +476,7 @@ DOTA_HD void d2_sim_sf_apply_level(D2Hero *h, int lvl) {
     if (h->mp > h->max_mp) h->mp = h->max_mp;
 }
 
-DOTA_HD void d2_sim_hero_apply_level(D2Hero *h, int lvl) {
+DOTA_HD_NOINLINE void d2_sim_hero_apply_level(D2Hero *h, int lvl) {
     if (!h) return;
     int l = d2_sim_sf_clamp_level(lvl);
     if (h->hero_id == 11) {
@@ -934,39 +940,69 @@ DOTA_HD int d2_sim_source_sees(const D2MapData *map,
     return d2_sim_los_clear(map, sx, sy, tx, ty);
 }
 
+DOTA_HD int d2_sim_source_sees_env(const D2EnvState *env, const D2MapData *map,
+                                   float sx, float sy, float sz, float vis_radius,
+                                   float tx, float ty, float tz) {
+    float dx = tx - sx;
+    float dy = ty - sy;
+    if (dx * dx + dy * dy > vis_radius * vis_radius) return 0;
+    if (tz > sz + 32.0f && tz >= D2_SIM_HIGH_GROUND_Z) return 0;
+    if (env && env->real.lane_rules.cut_count > 0) {
+        return !d2_lane_los_blocked_by_live_trees(map, &env->real.lane_rules, sx, sy, tx, ty);
+    }
+    return d2_sim_los_clear(map, sx, sy, tx, ty);
+}
+
 DOTA_HD int d2_sim_team_sees_point(const D2EnvState *env, const D2MapData *map,
                                    int team, float tx, float ty, float tz, int day) {
-    float hero_r = day ? D2_SIM_HERO_VIS_DAY : D2_SIM_HERO_VIS_NIGHT;
     float tower_r = day ? D2_SIM_TOWER_VIS_DAY : D2_SIM_TOWER_VIS_NIGHT;
     for (int i = 0; i < D2_MAX_HEROES; ++i) {
         const D2Hero *h = &env->heroes[i];
         if (h->max_hp <= 0.0f || !h->alive || (int)h->team != team) continue;
-        if (d2_sim_source_sees(map, h->x, h->y, h->z, hero_r, tx, ty, tz)) return 1;
+        float hero_r = day ? D2_SIM_HERO_VIS_DAY : D2_SIM_HERO_VIS_NIGHT;
+        if (env->mode == D2_MODE_5V5 && h->hero_id > 0) {
+            const D2HeroMeta742 *meta = d2_find_hero_meta_742(h->hero_id);
+            if (meta) hero_r = day ? meta->vis_day : meta->vis_night;
+        }
+        if (d2_sim_source_sees_env(env, map, h->x, h->y, h->z, hero_r, tx, ty, tz)) return 1;
     }
     for (int i = 0; i < env->num_towers; ++i) {
         const D2Tower *t = &env->towers[i];
         if (!t->alive || (int)t->team != team) continue;
-        if (d2_sim_source_sees(map, t->x, t->y, t->z, tower_r, tx, ty, tz)) return 1;
+        if (d2_sim_source_sees_env(env, map, t->x, t->y, t->z, tower_r, tx, ty, tz)) return 1;
     }
     for (int i = 0; i < D2_MAX_WARDS; ++i) {
         const D2Ward *w = &env->wards[i];
         if (!w->active || (int)w->team != team) continue;
         float wr = (w->ward_type == 0u) ? 1600.0f : 1000.0f;
         float wz = d2_sim_map_z(map, w->x, w->y);
-        if (d2_sim_source_sees(map, w->x, w->y, wz, wr, tx, ty, tz)) return 1;
+        if (d2_sim_source_sees_env(env, map, w->x, w->y, wz, wr, tx, ty, tz)) return 1;
     }
     for (int i = 0; i < D2_MAX_CREEPS; ++i) {
         const D2Creep *c = &env->creeps[i];
         if (!c->alive || (int)c->team != team) continue;
-        if (d2_sim_source_sees(map, c->x, c->y, c->z, D2_SIM_CREEP_VIS, tx, ty, tz)) return 1;
+        if (d2_sim_source_sees_env(env, map, c->x, c->y, c->z, D2_SIM_CREEP_VIS, tx, ty, tz)) return 1;
+    }
+    if (env->mode == D2_MODE_5V5) {
+        if (d2_obj_watcher_sees_point(&env->real.objectives, team, tx, ty)) return 1;
+        if (d2_obj_outpost_sees_point(&env->real.objectives, team, tx, ty)) return 1;
+        for (int i = 0; i < D2_MAX_SUMMONS; ++i) {
+            const D2Summon *s = &env->real.summons.summons[i];
+            if (!s->alive || (int)s->team != team) continue;
+            float sr = day ? (s->vis_day > 0.0f ? s->vis_day : 800.0f)
+                           : (s->vis_night > 0.0f ? s->vis_night : 400.0f);
+            if (d2_sim_source_sees_env(env, map, s->x, s->y, s->z, sr, tx, ty, tz)) return 1;
+        }
     }
     return 0;
 }
 
-/* True sight on an invisible hero: enemy Sentry ward within 1000u or enemy
- * Tower within 700u. */
+/* True sight on an invisible hero: enemy Sentry ward within 1000u, enemy
+ * Tower within 700u, or Dust of Appearance reveal timer. */
 DOTA_HD int d2_sim_hero_revealed_by_enemy(const D2EnvState *env, const D2Hero *h) {
     if (!env || !h) return 0;
+    int slot = (int)(h - env->heroes);
+    if (slot >= 0 && slot < D2_MAX_HEROES && env->real.inv742[slot].dust_reveal_timer > 0.0f) return 1;
     for (int i = 0; i < D2_MAX_WARDS; ++i) {
         const D2Ward *w = &env->wards[i];
         if (!w->active || w->ward_type != 1u || w->team == h->team) continue;
@@ -1276,7 +1312,7 @@ DOTA_HD void d2_sim_damage_roshan(D2EnvState *env, float dmg, int src_kind,
     }
 }
 
-DOTA_HD void d2_sim_damage_hero_ex(D2EnvState *env, int target_slot, float dmg,
+DOTA_HD_NOINLINE void d2_sim_damage_hero_ex(D2EnvState *env, int target_slot, float dmg,
                                    int src_kind, int src_idx, int src_team,
                                    int is_hero_dmg, int dmg_type) {
     if (target_slot < 0 || target_slot >= D2_MAX_HEROES) return;
@@ -1298,6 +1334,34 @@ DOTA_HD void d2_sim_damage_hero_ex(D2EnvState *env, int target_slot, float dmg,
         final_dmg = dmg * (1.0f - eff_mr);
     }
     if (final_dmg <= 0.0f) return;
+    /* Absorb damage through Rune Shield barrier and unified physical/magical/all barriers. */
+    if (env->mode == D2_MODE_5V5) {
+        int from_hero_or_rosh = (src_kind == 1 || src_kind == 4) && (src_team != (int)t->team);
+        final_dmg = d2_obj_on_hero_damage(&env->real.objectives, target_slot, final_dmg, from_hero_or_rosh);
+        if (dmg_type == D2_SIM_DMG_PHYSICAL && env->real.combat.phys_barrier[target_slot] > 0.0f) {
+            float ab = final_dmg < env->real.combat.phys_barrier[target_slot] ? final_dmg : env->real.combat.phys_barrier[target_slot];
+            env->real.combat.phys_barrier[target_slot] -= ab;
+            final_dmg -= ab;
+        } else if (dmg_type == D2_SIM_DMG_MAGICAL && env->real.combat.magic_barrier[target_slot] > 0.0f) {
+            float ab = final_dmg < env->real.combat.magic_barrier[target_slot] ? final_dmg : env->real.combat.magic_barrier[target_slot];
+            env->real.combat.magic_barrier[target_slot] -= ab;
+            final_dmg -= ab;
+        }
+        if (final_dmg > 0.0f && env->real.combat.all_barrier[target_slot] > 0.0f) {
+            float ab = final_dmg < env->real.combat.all_barrier[target_slot] ? final_dmg : env->real.combat.all_barrier[target_slot];
+            env->real.combat.all_barrier[target_slot] -= ab;
+            final_dmg -= ab;
+        }
+        if (from_hero_or_rosh) {
+            env->real.inv742[target_slot].salve_timer = 0.0f;
+            env->real.inv742[target_slot].clarity_timer = 0.0f;
+            env->real.inv742[target_slot].bottle_timer = 0.0f;
+        }
+        if (src_kind == 1 && src_idx >= 0 && src_idx < D2_MAX_HEROES && src_team != (int)t->team) {
+            d2_lane_record_assist(&env->real.lane_rules, src_idx, target_slot);
+        }
+        if (final_dmg <= 0.0f) return;
+    }
     float actual = final_dmg < t->hp ? final_dmg : t->hp;
     if (is_hero_dmg && src_team != (int)t->team) {
         d2_sim_add_reward(env, src_team, actual * 0.0005f);
@@ -1339,7 +1403,25 @@ DOTA_HD void d2_sim_damage_hero_ex(D2EnvState *env, int target_slot, float dmg,
         t->raze_stacks = 0;
         t->raze_stack_timer = 0.0f;
         d2_sim_add_reward(env, (int)t->team, -1.5f);
-        if (src_kind == 1 && src_idx >= 0 && src_idx < D2_MAX_HEROES) {
+        if (env->mode == D2_MODE_5V5) {
+            float v_nw = t->gold + (float)t->cs * 40.0f + (float)t->level * 250.0f;
+            d2_lane_apply_death_gold_loss(env, &env->real.lane_rules, target_slot, v_nw);
+            if (src_kind == 1 && src_idx >= 0 && src_idx < D2_MAX_HEROES) {
+                D2Hero *killer = &env->heroes[src_idx];
+                if (killer->max_hp > 0.0f && killer->team != t->team) {
+                    killer->kills += 1;
+                    float v_xp = (float)t->level * 400.0f + t->xp;
+                    uint16_t rec = d2_lane_award_kill_assist(env, &env->real.lane_rules, src_idx, target_slot, v_nw, v_xp);
+                    for (int ri = 0; ri < D2_MAX_HEROES; ++ri) {
+                        if (rec & (1u << ri)) d2_sim_add_xp(&env->heroes[ri], 0.0f);
+                    }
+                    if (killer->souls < D2_SF_NECRO_MAX_SOULS) {
+                        killer->souls += D2_SF_NECRO_HERO_KILL_SOULS;
+                        if (killer->souls > D2_SF_NECRO_MAX_SOULS) killer->souls = D2_SF_NECRO_MAX_SOULS;
+                    }
+                }
+            }
+        } else if (src_kind == 1 && src_idx >= 0 && src_idx < D2_MAX_HEROES) {
             D2Hero *killer = &env->heroes[src_idx];
             if (killer->max_hp > 0.0f && killer->team != t->team) {
                 killer->kills += 1;
@@ -1396,7 +1478,20 @@ DOTA_HD void d2_sim_damage_creep_ex(D2EnvState *env, int ci, float dmg,
         if (kh->max_hp > 0.0f) {
             if (was_neutral) {
                 if (!is_deny) {
-                    kh->gold += 30.0f;
+                    if (env->mode == D2_MODE_5V5) {
+                        d2_lane_add_gold(env, &env->real.lane_rules, src_idx, 30.0f, 0);
+                        env->real.inv742[src_idx].madstones += 1;
+                        if (c->camp_id < D2_MAX_CAMPS && env->real.lane_rules.camp_stack_count[c->camp_id] > 0) {
+                            int any_left = 0;
+                            for (int oi = 0; oi < D2_MAX_CREEPS; ++oi) {
+                                if (oi != ci && env->creeps[oi].alive && env->creeps[oi].is_neutral &&
+                                    env->creeps[oi].camp_id == c->camp_id) { any_left = 1; break; }
+                            }
+                            if (!any_left) env->real.lane_rules.camp_stack_count[c->camp_id] = 0u;
+                        }
+                    } else {
+                        kh->gold += 30.0f;
+                    }
                     d2_sim_add_xp(kh, 35.0f);
                 }
             } else if (is_deny && (int)kh->team == creep_team) {
@@ -1406,7 +1501,9 @@ DOTA_HD void d2_sim_damage_creep_ex(D2EnvState *env, int ci, float dmg,
             } else if (!is_deny && (int)kh->team == enemy_team) {
                 kh->cs += 1;
                 if (kh->souls < D2_SF_NECRO_MAX_SOULS) kh->souls += D2_SF_NECRO_CREEP_SOULS;
-                kh->gold += c->is_ranged ? 45.0f : 40.0f;
+                float bounty = c->is_ranged ? 45.0f : 40.0f;
+                if (env->mode == D2_MODE_5V5) d2_lane_add_gold(env, &env->real.lane_rules, src_idx, bounty, 0);
+                else kh->gold += bounty;
                 d2_sim_add_reward(env, (int)kh->team, 0.08f);
             }
         }
@@ -1431,6 +1528,8 @@ DOTA_HD void d2_sim_damage_creep(D2EnvState *env, int ci, float dmg,
     d2_sim_damage_creep_ex(env, ci, dmg, src_kind, src_idx, src_team,
                            is_deny, D2_SIM_DMG_PHYSICAL);
 }
+
+#include "systems/sys_summons_talents.cuh"
 
 /* ---------------- Setup / Reset ---------------- */
 
@@ -1861,7 +1960,7 @@ DOTA_HD void d2_sim_init_barracks(D2EnvState *env, const D2MapData *map) {
     }
 }
 
-DOTA_HD void d2_sim_reset_env(D2EnvState *env, const D2MapData *map,
+DOTA_HD_NOINLINE void d2_sim_reset_env(D2EnvState *env, const D2MapData *map,
                               int mode, uint32_t seed) {
     int32_t saved_lineup[D2_MAX_HEROES];
     for (int i = 0; i < D2_MAX_HEROES; ++i) saved_lineup[i] = env->lineup[i];
@@ -1926,6 +2025,18 @@ DOTA_HD void d2_sim_reset_env(D2EnvState *env, const D2MapData *map,
     env->glyph_cd[0] = env->glyph_cd[1] = 0.0f;
     env->glyph_timer[0] = env->glyph_timer[1] = 0.0f;
     env->mega_creeps[0] = env->mega_creeps[1] = 0u;
+    /* Initialize Real Patch 7.42 subsystems (objectives, reliable/unreliable gold, neutral camps). */
+    d2_obj_init(&env->real.objectives, env->rng_state ^ 0x517CC1B7u, NULL);
+    if (map) {
+        env->real.objectives.runes[D2_OBJ_RIVER_TOP].pos.x = map->rune_top_x;
+        env->real.objectives.runes[D2_OBJ_RIVER_TOP].pos.y = map->rune_top_y;
+        env->real.objectives.runes[D2_OBJ_RIVER_BOTTOM].pos.x = map->rune_bot_x;
+        env->real.objectives.runes[D2_OBJ_RIVER_BOTTOM].pos.y = map->rune_bot_y;
+    }
+    for (int i = 0; i < D2_MAX_HEROES; ++i) {
+        env->real.lane_rules.unreliable_gold[i] = env->heroes[i].gold;
+        env->real.lane_rules.reliable_gold[i] = 0.0f;
+    }
     d2_sim_update_vis(env, map);
 }
 
@@ -2043,6 +2154,9 @@ DOTA_HD int d2_sim_hero_give_item(D2EnvState *env, int slot, int item_id) {
     h->inv_items[si] = item_id;
     h->inv_cd[si] = 0.0f;
     h->inv_charges[si] = 0;
+    env->real.inv742[slot].main_slots[si] = item_id;
+    env->real.inv742[slot].main_cd[si] = 0.0f;
+    env->real.inv742[slot].main_unlock_cd[si] = 0.0f;
     d2_item_ext_apply_passives(h, item_id);
     return 1;
 }
@@ -2067,6 +2181,7 @@ DOTA_HD int d2_sim_courier_load_stash(D2EnvState *env, int ci) {
         if (cs < 0) break;
         c->cargo[cs] = h->stash_items[i];
         h->stash_items[i] = 0;
+        env->real.inv742[ci].stash[i] = 0;
         ++moved;
     }
     return moved;
@@ -2087,9 +2202,49 @@ DOTA_HD int d2_sim_courier_deliver_cargo(D2EnvState *env, int ci) {
 
 DOTA_HD int d2_sim_try_level_up(D2EnvState *env, int slot, int which) {
     if (!env || slot < 0 || slot >= D2_MAX_HEROES) return 0;
-    if (which < 0 || which > 4) return 0;
+    if (which < 0 || which > 12) return 0;
     D2Hero *h = &env->heroes[slot];
     if (h->max_hp <= 0.0f || !h->alive) return 0;
+    if (which >= 5 && which <= 12) {
+        /* Talent tree: 5..12 -> tier 0..3 (lvl 10/15/20/25 & 27-30), side 0..1 */
+        int tidx = which - 5;
+        int tier = tidx / 2;
+        int side = tidx % 2;
+        if (!d2_talent_learn(&env->real.summons, slot, h, tier, side)) return 0;
+        const D2HeroMeta742 *meta = d2_find_hero_meta_742(h->hero_id);
+        if (meta) {
+            const D2TalentSpec742 *ts = &meta->talents[tidx];
+            float v = ts->value;
+            if (ts->kind == D2_TALENT_HP_742 || ts->kind == D2_TALENT_HERO_AND_SUMMON_HP_742) {
+                h->max_hp += v; h->hp += v;
+            } else if (ts->kind == D2_TALENT_MP_742) {
+                h->max_mp += v; h->mp += v;
+            } else if (ts->kind == D2_TALENT_ARMOR_742) {
+                h->armor += v;
+            } else if (ts->kind == D2_TALENT_MAGIC_RESISTANCE_742) {
+                float add = v > 1.0f ? v * 0.01f : v;
+                h->magic_resist = 1.0f - (1.0f - h->magic_resist) * (1.0f - add);
+            } else if (ts->kind == D2_TALENT_DAMAGE_742) {
+                h->base_dmg += v;
+            } else if (ts->kind == D2_TALENT_MOVE_SPEED_742 || ts->kind == D2_TALENT_HERO_AND_SUMMON_MOVE_SPEED_742) {
+                h->move_speed += v;
+            } else if (ts->kind == D2_TALENT_ATTACK_RANGE_742) {
+                h->attack_range += v;
+            } else if (ts->kind == D2_TALENT_STRENGTH_742) {
+                h->max_hp += v * 22.0f; h->hp += v * 22.0f;
+            } else if (ts->kind == D2_TALENT_AGILITY_742) {
+                h->armor += v * (1.0f / 6.0f);
+            } else if (ts->kind == D2_TALENT_INTELLIGENCE_742) {
+                h->max_mp += v * 12.0f; h->mp += v * 12.0f;
+            } else if (ts->kind == D2_TALENT_ALL_STATS_742) {
+                h->max_hp += v * 22.0f; h->hp += v * 22.0f;
+                h->max_mp += v * 12.0f; h->mp += v * 12.0f;
+                h->armor += v * (1.0f / 6.0f);
+                h->base_dmg += v;
+            }
+        }
+        return 1;
+    }
     if (which <= 3) {
         int cur = (int)env->ext.ability_lvl[slot][which];
         int max_rank = (which == 3) ? 3 : 4;
@@ -2194,7 +2349,7 @@ DOTA_HD void d2_sim_courier_command(D2EnvState *env, const D2MapData *map,
 
 DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot);
 
-DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
+DOTA_HD_NOINLINE void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
                                  int slot, const D2Action *a) {
     D2Hero *h = &env->heroes[slot];
     if (h->max_hp <= 0.0f) return;
@@ -2209,6 +2364,11 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
         h->gold -= cost;
         h->buyback_cd = 480.0f;
         d2_sim_respawn_hero(env, map, slot);
+        return;
+    }
+    if (cmd == D2_CMD_INTERACT && a->target_idx == 7 && env->mode == D2_MODE_5V5) {
+        /* Summon/illusion micro works even while hero is dead or stunned (exact Dota 2 rule!). */
+        d2_summon_issue_order(&env->real.summons, slot, D2_CMD_MOVE, a->tx, a->ty, 0, -1);
         return;
     }
     if (!h->alive) return;
@@ -2285,7 +2445,19 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
                 D2Creep *c = &env->creeps[idx];
                 if (c->alive) {
                     if (c->team != h->team) valid = 1;
-                    else if (c->hp * 2.0f <= c->max_hp) valid = 1; /* deny threshold 50% */
+                    else {
+                        /* A-clicking an allied creep inside tower range de-aggros enemy towers (real Dota 2 rule!). */
+                        if (env->mode == D2_MODE_5V5) {
+                            h->attack_target_kind = 2;
+                            h->attack_target_idx = idx;
+                            for (int ti = 0; ti < env->num_towers; ++ti) {
+                                if (env->towers[ti].alive && env->towers[ti].team != h->team) {
+                                    d2_lane_tower_deaggro(env, ti, slot, &env->real.lane_rules);
+                                }
+                            }
+                        }
+                        if (c->hp * 2.0f <= c->max_hp) valid = 1; /* deny threshold 50% */
+                    }
                 }
             }
         } else {
@@ -2314,17 +2486,21 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
         h->attack_target_kind = kind;
         h->attack_target_idx = idx;
         if (kind == 1) {
-            /* Enemy hero right-click on a hero pulls nearby enemy creeps for 2.3 s. */
-            D2Hero *th = &env->heroes[idx];
-            for (int ci = 0; ci < D2_MAX_CREEPS; ++ci) {
-                D2Creep *c = &env->creeps[ci];
-                if (!c->alive || c->team == h->team) continue;
-                if ((int)th->team != (int)c->team) continue;
-                float dx = c->x - h->x;
-                float dy = c->y - h->y;
-                if (dx * dx + dy * dy <= 500.0f * 500.0f) {
-                    c->aggro_hero = slot;
-                    c->aggro_timer = 2.3f;
+            if (env->mode == D2_MODE_5V5) {
+                d2_lane_trigger_creep_aggro(env, &env->real.lane_rules, slot, a);
+            } else {
+                /* 1v1 SF legacy creep aggro (500u for 2.3s). */
+                D2Hero *th = &env->heroes[idx];
+                for (int ci = 0; ci < D2_MAX_CREEPS; ++ci) {
+                    D2Creep *c = &env->creeps[ci];
+                    if (!c->alive || c->team == h->team) continue;
+                    if ((int)th->team != (int)c->team) continue;
+                    float dx = c->x - h->x;
+                    float dy = c->y - h->y;
+                    if (dx * dx + dy * dy <= 500.0f * 500.0f) {
+                        c->aggro_hero = slot;
+                        c->aggro_timer = 2.3f;
+                    }
                 }
             }
         }
@@ -2459,14 +2635,63 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
             }
             if (iid <= 0) return;
             if (h->inv_cd[slot_i] > 0.0f) return;
-            const D2ItemExtSpec *isp = d2_item_ext_spec(iid);
+            int used = 0;
+            if (env->mode == D2_MODE_5V5) {
+                D2ConsumableEffect742 cfx = {};
+                if (d2_inv742_use_consumable(&env->real.inv742[slot], slot_i,
+                                             &h->hp, h->max_hp, &h->mp, h->max_mp, 0, &cfx)) {
+                    used = 1;
+                    if (cfx.cut_tree && map) {
+                        d2_lane_cut_trees_in_radius(map, &env->real.lane_rules, h->x, h->y, 260.0f);
+                    }
+                    if (cfx.item_id == D2_ITEM742_DUST) {
+                        for (int ej = 0; ej < D2_MAX_HEROES; ++ej) {
+                            D2Hero *eh = &env->heroes[ej];
+                            if (!eh->alive || eh->team == h->team) continue;
+                            float d = sqrtf((eh->x - h->x)*(eh->x - h->x) + (eh->y - h->y)*(eh->y - h->y));
+                            d2_inv742_apply_dust(&env->real.inv742[ej], &cfx, d);
+                        }
+                    } else if (cfx.item_id == D2_ITEM742_SMOKE) {
+                        for (int aj = 0; aj < D2_MAX_HEROES; ++aj) {
+                            D2Hero *ah = &env->heroes[aj];
+                            if (!ah->alive || ah->team != h->team) continue;
+                            float d = sqrtf((ah->x - h->x)*(ah->x - h->x) + (ah->y - h->y)*(ah->y - h->y));
+                            d2_inv742_apply_smoke(&env->real.inv742[aj], &cfx, d);
+                        }
+                    }
+                    h->inv_items[slot_i] = env->real.inv742[slot].main_slots[slot_i];
+                    h->inv_cd[slot_i] = env->real.inv742[slot].main_cd[slot_i];
+                    h->inv_charges[slot_i] = env->real.inv742[slot].main_charges[slot_i];
+                    return;
+                }
+            }
+            const D2ItemExtSpec *isp = (iid < D2_NUM_ITEMS_EXT_742) ? d2_item_ext_spec(iid) : NULL;
             if (!isp || !isp->is_active) return;
             float tx = a->tx, ty = a->ty;
             if (!(tx == tx) || !(ty == ty)) { tx = h->x; ty = h->y; }
-            int used = d2_item_ext_use(env, &env->ext, map, slot, iid, tx, ty, a->target_idx);
+            used = d2_item_ext_use(env, &env->ext, map, slot, iid, tx, ty, a->target_idx);
             if (used) {
                 if (isp->cooldown > 0.0f) h->inv_cd[slot_i] = isp->cooldown;
                 if (h->inv_charges[slot_i] > 0) h->inv_charges[slot_i] -= 1;
+                if (env->mode == D2_MODE_5V5) {
+                    /* Disjoint on Blink/Manta/Eul; Basic dispel on Manta/BKB/Eul/Lotus/Greaves; 2 Illusions on Manta! */
+                    if (iid == D2_ITEM_EXT_BLINK_DAGGER || iid == D2_ITEM_EXT_MANTA_STYLE || iid == D2_ITEM_EXT_EULS_SCEPTER) {
+                        d2_combat_disjoint_hero(&env->real.combat, env, slot);
+                    }
+                    if (iid == D2_ITEM_EXT_MANTA_STYLE || iid == D2_ITEM_EXT_BLACK_KING_BAR ||
+                        iid == D2_ITEM_EXT_EULS_SCEPTER || iid == D2_ITEM_EXT_LOTUS_ORB ||
+                        iid == D2_ITEM_EXT_GUARDIAN_GREAVES) {
+                        d2_combat_dispel(env, slot, 0);
+                    }
+                    if (iid == D2_ITEM_EXT_MANTA_STYLE) {
+                        float dealt = (h->proj_speed > 0.0f) ? 0.28f : 0.33f;
+                        float taken = (h->proj_speed > 0.0f) ? 4.0f : 3.5f;
+                        d2_summon_spawn_illusion(env, &env->real.summons, slot, slot,
+                                                 h->x + 60.0f, h->y, h->z, 20.0f, dealt, taken, 20.0f, 20.0f);
+                        d2_summon_spawn_illusion(env, &env->real.summons, slot, slot,
+                                                 h->x - 60.0f, h->y, h->z, 20.0f, dealt, taken, 20.0f, 20.0f);
+                    }
+                }
             }
             return;
         }
@@ -2522,37 +2747,185 @@ DOTA_HD void d2_sim_apply_action(D2EnvState *env, const D2MapData *map,
             }
             return;
         }
-        /* 5v5 extended 66-item shop using Patch 7.42 registry IDs 1..66. */
-        if (item < 1 || item >= D2_NUM_ITEMS_EXT_742) return;
-        const D2ItemExtSpec *sp = d2_item_ext_spec(item);
-        if (!sp) return;
-        float cost = (float)sp->cost;
-        if (h->gold < cost) return;
-        int secret = d2_item_requires_secret_shop(item);
+        /* 5v5 full Patch 7.42 shop: supports ALL 308 items (1..D2_NUM_ITEMS_742-1),
+         * recipe auto-combine, secret shop, stash, backpack, Scepter/Shard flags,
+         * and preserves 100% compatibility with legacy 1..66 IDs! */
+        if (item < 1 || item >= D2_NUM_ITEMS_742) return;
         int hero_base = d2_sim_at_base_shop(env, map, slot);
         int hero_secret = d2_sim_at_secret_shop(h->x, h->y, 0.0f);
         D2Courier *c = &env->couriers[slot];
         int courier_secret = (c->alive && d2_sim_at_secret_shop(c->x, c->y, 0.0f));
-        if (secret) {
-            if (!hero_secret && !courier_secret) return;
-            if (courier_secret) {
-                if (!d2_sim_courier_give_item(env, slot, item)) return;
-                h->gold -= cost;
-                return;
+        /* Legacy secret-shop courier delivery path for IDs 1..66 when only courier is at secret shop. */
+        if (item < D2_NUM_ITEMS_EXT_742 && d2_item_requires_secret_shop(item) && !hero_secret && courier_secret) {
+            const D2ItemExtSpec *sp = d2_item_ext_spec(item);
+            if (!sp || h->gold < (float)sp->cost) return;
+            if (!d2_sim_courier_give_item(env, slot, item)) return;
+            if (!d2_lane_spend_gold(env, &env->real.lane_rules, slot, (float)sp->cost)) h->gold -= (float)sp->cost;
+            return;
+        }
+        /* Keep inv742 and reliable/unreliable gold synced with any direct mutations. */
+        D2Inventory742 *inv = &env->real.inv742[slot];
+        {
+            float sum = env->real.lane_rules.reliable_gold[slot] + env->real.lane_rules.unreliable_gold[slot];
+            if (fabsf(h->gold - sum) > 1e-3f) {
+                env->real.lane_rules.unreliable_gold[slot] = fmaxf(0.0f, h->gold - env->real.lane_rules.reliable_gold[slot]);
             }
-            if (!d2_sim_hero_give_item(env, slot, item)) return;
-            h->gold -= cost;
+        }
+        for (int s = 0; s < 6; ++s) {
+            if (inv->main_slots[s] == 0 && h->inv_items[s] > 0) inv->main_slots[s] = h->inv_items[s];
+            if (inv->stash[s] == 0 && h->stash_items[s] > 0) inv->stash[s] = h->stash_items[s];
+        }
+        float gold_before = h->gold;
+        if (d2_inv742_buy(inv, &h->gold, item, hero_base, hero_secret, env->game_time)) {
+            float spent = gold_before - h->gold;
+            if (spent > 0.0f) {
+                float first = spent < env->real.lane_rules.unreliable_gold[slot] ? spent : env->real.lane_rules.unreliable_gold[slot];
+                env->real.lane_rules.unreliable_gold[slot] -= first;
+                env->real.lane_rules.reliable_gold[slot] -= (spent - first);
+                if (env->real.lane_rules.reliable_gold[slot] < 0.0f) env->real.lane_rules.reliable_gold[slot] = 0.0f;
+            }
+            for (int s = 0; s < 6; ++s) {
+                int prev_id = h->inv_items[s];
+                h->inv_items[s] = inv->main_slots[s];
+                h->inv_charges[s] = inv->main_charges[s];
+                h->stash_items[s] = inv->stash[s];
+                if (h->inv_items[s] > 0 && h->inv_items[s] != prev_id && h->inv_items[s] < D2_NUM_ITEMS_EXT_742) {
+                    d2_item_ext_apply_passives(h, h->inv_items[s]);
+                }
+            }
+            /* Track Aghanim's Scepter / Blessing / Shard ownership! */
+            if (item == D2_ITEM742_ULTIMATE_SCEPTER || item == D2_ITEM742_ULTIMATE_SCEPTER_2) {
+                env->real.summons.has_scepter[slot] = 1u;
+            }
+            if (item == D2_ITEM742_AGHANIMS_SHARD) {
+                env->real.summons.has_shard[slot] = 1u;
+                env->real.objectives.has_shard[slot] = 1u;
+            }
+            if (item == D2_ITEM742_BOTTLE) env->real.objectives.has_bottle[slot] = 1u;
             return;
         }
-        if (hero_base) {
-            if (!d2_sim_hero_give_item(env, slot, item)) return;
-            h->gold -= cost;
+        return;
+    }
+
+    /* ---- Extended Commands 19..23 (Real Patch 7.42 Dota 2 Action Space) ---- */
+    if (cmd == D2_CMD_CAST_D || cmd == D2_CMD_CAST_F) {
+        int upg = (cmd == D2_CMD_CAST_D) ? D2_UPGRADE_SCEPTER_742 : D2_UPGRADE_SHARD_742;
+        if (h->silence_timer > 0.0f || (act_agg.state_mask & (D2_STATE_SILENCED | D2_STATE_HEXED))) return;
+        const D2GrantedAbility742 *ga = d2_upgrade_start_cooldown_742(&env->real.summons, slot, h->hero_id, upg, 0, 1);
+        if (ga) {
+            if (h->mp >= 75.0f) h->mp -= 75.0f;
+        }
+        return;
+    }
+
+    if (cmd == D2_CMD_TOGGLE_ITEM) {
+        int slot_i = a->target_idx;
+        if (slot_i >= 0 && slot_i < 6) {
+            if (env->real.inv742[slot].main_slots[slot_i] == 0 && h->inv_items[slot_i] > 0) {
+                env->real.inv742[slot].main_slots[slot_i] = h->inv_items[slot_i];
+            }
+            d2_inv742_toggle_hp(&env->real.inv742[slot], slot_i, &h->hp);
+            if (h->hp > h->max_hp) h->hp = h->max_hp;
+        }
+        return;
+    }
+
+    if (cmd == D2_CMD_SWAP_SLOT) {
+        int near_shop = d2_sim_at_base_shop(env, map, slot) || d2_sim_at_secret_shop(h->x, h->y, 0.0f);
+        D2Inventory742 *inv = &env->real.inv742[slot];
+        if (a->target_idx >= 200) {
+            int s = a->target_idx - 200;
+            d2_inv742_disassemble(inv, s);
+        } else if (a->target_idx >= 100) {
+            int s = a->target_idx - 100;
+            float before = h->gold;
+            if (d2_inv742_sell(inv, &h->gold, s, near_shop, env->game_time)) {
+                d2_lane_add_gold(env, &env->real.lane_rules, slot, h->gold - before, 0);
+                h->gold = env->real.lane_rules.reliable_gold[slot] + env->real.lane_rules.unreliable_gold[slot];
+            }
+        } else {
+            int sa = (a->target_idx >= 16) ? (a->target_idx / 16) : a->target_idx;
+            int sb = (a->target_idx >= 16) ? (a->target_idx % 16) : (int)a->tx;
+            d2_inv742_swap(inv, sa, sb, near_shop);
+        }
+        for (int s = 0; s < 6; ++s) {
+            h->inv_items[s] = inv->main_slots[s];
+            h->inv_charges[s] = inv->main_charges[s];
+        }
+        return;
+    }
+
+    if (cmd == D2_CMD_INTERACT) {
+        if (env->mode != D2_MODE_5V5) return;
+        int sub = a->target_idx;
+        D2ObjectivesState *obj = &env->real.objectives;
+        if (sub == 1 || sub == 0) {
+            for (int si = 0; si < D2_OBJ_SITE_COUNT; ++si) {
+                if (d2_obj_interact_twin_gate(obj, env, slot, si)) return;
+            }
+        }
+        if (sub == 2 || sub == 0) {
+            for (int si = 0; si < D2_OBJ_SITE_COUNT; ++si) {
+                if (d2_obj_interact_lotus(obj, env, slot, si)) return;
+            }
+        }
+        if (sub == 3 || sub == 0) {
+            for (int wi = 0; wi < D2_OBJ_WATCHER_COUNT; ++wi) {
+                if (d2_obj_interact_watcher(obj, env, slot, wi)) return;
+            }
+        }
+        if (sub == 4 || sub == 0) {
+            for (int oi = 0; oi < D2_OBJ_SITE_COUNT; ++oi) {
+                if (d2_obj_interact_outpost(obj, env, slot, oi)) return;
+            }
+        }
+        if (sub == 5) {
+            /* Attack Tormentor directly if in attack range. */
+            if (obj->tormentor.alive && h->attack_cd <= 0.0f) {
+                float dx = obj->tormentor.pos.x - h->x;
+                float dy = obj->tormentor.pos.y - h->y;
+                float r = h->attack_range + 120.0f;
+                if (dx * dx + dy * dy <= r * r) {
+                    float nw[D2_MAX_HEROES];
+                    for (int k = 0; k < D2_MAX_HEROES; ++k) {
+                        nw[k] = env->heroes[k].gold + (float)env->heroes[k].cs * 40.0f;
+                    }
+                    D2ObjTormentorHit hit = d2_obj_damage_tormentor(obj, env, slot, h->base_dmg, D2_SIM_DMG_PHYSICAL, nw, NULL);
+                    if (hit.reflected_magic_per_hero > 0.0f && hit.reflected_hero_mask) {
+                        for (int rk = 0; rk < D2_MAX_HEROES; ++rk) {
+                            if (hit.reflected_hero_mask & (1u << rk)) {
+                                d2_sim_damage_hero_ex(env, rk, hit.reflected_magic_per_hero, 4, 0, 2, 0, D2_SIM_DMG_MAGICAL);
+                            }
+                        }
+                    }
+                    if (hit.shard_recipient >= 0 && hit.shard_recipient < D2_MAX_HEROES) {
+                        env->real.summons.has_shard[hit.shard_recipient] = 1u;
+                    }
+                    h->attack_cd = d2_sim_hero_attack_interval(h);
+                }
+            }
             return;
         }
-        int sf = d2_sim_hero_stash_free_slot(h);
-        if (sf < 0) return;
-        h->stash_items[sf] = item;
-        h->gold -= cost;
+        if (sub == 6) {
+            /* Craft Neutral Artifact + Enchantment: tier in (int)a->tx, artifact in (int)a->ty */
+            int tier = (int)a->tx;
+            int art = (int)a->ty;
+            if (tier < 1 || tier > 4) tier = (env->game_time >= 3000.0f) ? 4 : ((env->game_time >= 1800.0f) ? 3 : ((env->game_time >= 900.0f) ? 2 : 1));
+            int ench = 0;
+            for (int id = 1; id < D2_NUM_ITEMS_742; ++id) {
+                const D2ItemSpec742 *sp = d2_item742_spec(id);
+                if (art <= 0 && (sp->flags & D2_ITEM742_NEUTRAL_ARTIFACT) && sp->neutral_tier == tier) art = id;
+                if (ench <= 0 && (sp->flags & D2_ITEM742_NEUTRAL_ENCHANT) && sp->neutral_tier == tier) ench = id;
+                if (art > 0 && ench > 0) break;
+            }
+            d2_inv742_craft_neutral(&env->real.inv742[slot], tier, art, ench, env->game_time);
+            return;
+        }
+        if (sub == 7) {
+            /* Issue micro order to all summons/illusions owned by this hero. */
+            d2_summon_issue_order(&env->real.summons, slot, D2_CMD_MOVE, a->tx, a->ty, 0, -1);
+            return;
+        }
         return;
     }
 }
@@ -2617,7 +2990,7 @@ DOTA_HD float d2_sim_apply_hero_attack_procs(D2EnvState *env, int attacker,
     return mult;
 }
 
-DOTA_HD void d2_sim_launch_hero_attack(D2EnvState *env, const D2MapData *map, int slot) {
+DOTA_HD_NOINLINE void d2_sim_launch_hero_attack(D2EnvState *env, const D2MapData *map, int slot) {
     D2Hero *h = &env->heroes[slot];
     int kind = h->attack_target_kind;
     int idx = h->attack_target_idx;
@@ -2688,15 +3061,45 @@ DOTA_HD void d2_sim_launch_hero_attack(D2EnvState *env, const D2MapData *map, in
     }
     const D2HeroBase742 *b = d2_sim_hero_base(h->hero_id);
     int is_melee = (b && !b->is_ranged && h->hero_id != 11 && h->hero_id > 0);
+    int has_true_strike = 0;
+    if (env->mode == D2_MODE_5V5) {
+        for (int s = 0; s < 6; ++s) {
+            int iid = h->inv_items[s];
+            if (iid == D2_ITEM_EXT_MONKEY_KING_BAR || iid == D2_ITEM_EXT_BLOODTHORN) { has_true_strike = 1; break; }
+        }
+    }
     int miss = 0;
-    if (!is_melee && h->z < tz - 0.5f) {
+    if (env->mode == D2_MODE_5V5) {
+        float ps_check = is_melee ? 0.0f : ((h->proj_speed > 0.0f) ? h->proj_speed : 1200.0f);
+        miss = d2_lane_roll_uphill_miss(&env->rng_state, ps_check, h->z, tz, has_true_strike);
+    } else if (!is_melee && h->z < tz - 0.5f) {
         if (d2_sim_rand01(&env->rng_state) < 0.25f) miss = 1;
     }
+    if (env->mode == D2_MODE_5V5) {
+        dmg += d2_obj_rune_attack_bonus(&env->real.objectives, slot, h->base_dmg);
+        d2_obj_on_attack_or_cast(&env->real.objectives, slot);
+    }
     if (is_melee) {
-        if (kind == 1) {
-            float mult = d2_sim_apply_hero_attack_procs(env, slot, idx, dmg);
-            dmg *= mult;
-            d2_sim_damage_hero(env, idx, dmg, 1, slot, (int)h->team, 1);
+        if (kind == 1 && idx >= 0 && idx < D2_MAX_HEROES) {
+            D2ModAggStats t_agg = d2_mod_aggregate(&env->ext.mods[idx]);
+            if (env->mode == D2_MODE_5V5 &&
+                d2_combat_roll_evasion(&env->rng_state, t_agg.evasion, has_true_strike, 0.0f)) {
+                /* evaded */
+            } else {
+                float mult = d2_sim_apply_hero_attack_procs(env, slot, idx, dmg);
+                dmg *= mult;
+                if (env->mode == D2_MODE_5V5) {
+                    float before_hp = env->heroes[idx].hp;
+                    d2_combat_on_hero_attack_hit(&env->real.combat, env, slot, idx, dmg);
+                    /* Sync any kill accounting if unified attack killed target. */
+                    if (env->heroes[idx].hp <= 0.0f && before_hp > 0.0f && env->heroes[idx].alive) {
+                        env->heroes[idx].hp = 1.0f;
+                        d2_sim_damage_hero(env, idx, 10.0f, 1, slot, (int)h->team, 1);
+                    }
+                } else {
+                    d2_sim_damage_hero(env, idx, dmg, 1, slot, (int)h->team, 1);
+                }
+            }
         } else if (kind == 2) {
             d2_sim_damage_creep(env, idx, dmg, 1, slot, (int)h->team, is_deny);
         } else if (kind == 3) {
@@ -2844,7 +3247,7 @@ DOTA_HD void d2_sim_ability_center(const D2Hero *h, const D2AbilitySpec *spec,
     *cy = h->y + dy * inv * use;
 }
 
-DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot) {
+DOTA_HD_NOINLINE void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot) {
     D2Hero *h = &env->heroes[slot];
     int ab = h->cast_ability;
     h->cast_ability = 0;
@@ -3181,7 +3584,7 @@ DOTA_HD void d2_sim_resolve_cast(D2EnvState *env, const D2MapData *map, int slot
     }
 }
 
-DOTA_HD void d2_sim_hero_tick_timers(D2EnvState *env, const D2MapData *map, int slot) {
+DOTA_HD_NOINLINE void d2_sim_hero_tick_timers(D2EnvState *env, const D2MapData *map, int slot) {
     D2Hero *h = &env->heroes[slot];
     if (h->max_hp <= 0.0f || !h->alive) return;
     if (h->aegis_reincarnate_timer > 0.0f) {
@@ -3301,7 +3704,7 @@ DOTA_HD void d2_sim_hero_tick_timers(D2EnvState *env, const D2MapData *map, int 
     }
 }
 
-DOTA_HD void d2_sim_hero_order_tick_ex(D2EnvState *env, const D2MapData *map, int slot,
+DOTA_HD_NOINLINE void d2_sim_hero_order_tick_ex(D2EnvState *env, const D2MapData *map, int slot,
                                        float wp_cache[D2_MAX_HEROES][2],
                                        uint8_t wp_valid[D2_MAX_HEROES]) {
     D2Hero *h = &env->heroes[slot];
@@ -3524,7 +3927,7 @@ DOTA_HD void d2_sim_neutral_creep_tick(D2EnvState *env, const D2MapData *map, in
     }
 }
 
-DOTA_HD void d2_sim_lane_creep_tick(D2EnvState *env, const D2MapData *map, int ci) {
+DOTA_HD_NOINLINE void d2_sim_lane_creep_tick(D2EnvState *env, const D2MapData *map, int ci) {
     D2Creep *c = &env->creeps[ci];
     if (c->attack_cd > 0.0f) {
         c->attack_cd -= D2_DT;
@@ -3721,7 +4124,7 @@ DOTA_HD void d2_sim_lane_creep_tick(D2EnvState *env, const D2MapData *map, int c
     }
 }
 
-DOTA_HD void d2_sim_creeps_tick(D2EnvState *env, const D2MapData *map) {
+DOTA_HD_NOINLINE void d2_sim_creeps_tick(D2EnvState *env, const D2MapData *map) {
     for (int ci = 0; ci < D2_MAX_CREEPS; ++ci) {
         D2Creep *c = &env->creeps[ci];
         if (!c->alive) continue;
@@ -3879,7 +4282,7 @@ DOTA_HD void d2_sim_creeps_tick(D2EnvState *env, const D2MapData *map) {
     }
 }
 
-DOTA_HD void d2_sim_towers_tick(D2EnvState *env, const D2MapData *map) {
+DOTA_HD_NOINLINE void d2_sim_towers_tick(D2EnvState *env, const D2MapData *map) {
     (void)map;
     for (int ti = 0; ti < env->num_towers; ++ti) {
         D2Tower *t = &env->towers[ti];
@@ -3950,6 +4353,20 @@ DOTA_HD void d2_sim_towers_tick(D2EnvState *env, const D2MapData *map) {
                 t->target_idx = -1;
             }
             continue;
+        }
+        /* 5v5 exact 5-tier Dota 2 tower priority + target stickiness + ally de-aggro. */
+        if (env->mode == D2_MODE_5V5) {
+            int picked_kind = d2_lane_select_tower_target(env, ti, &env->real.lane_rules, -1);
+            if (picked_kind > 0 && t->target_idx >= 0) {
+                if (t->attack_cd <= 0.0f) {
+                    float tz = (picked_kind == 1) ? env->heroes[t->target_idx].z : env->creeps[t->target_idx].z;
+                    int miss = d2_lane_roll_uphill_miss(&env->rng_state, 1000.0f, t->z, tz, 1);
+                    d2_sim_spawn_projectile(env, t->x, t->y, 1000.0f, t->dmg,
+                                            3, ti, picked_kind, t->target_idx, (int)t->team, 0, miss);
+                    t->attack_cd = 0.9f;
+                }
+                continue;
+            }
         }
         float best_d2 = 0.0f;
         int best_kind = 0;
@@ -4038,7 +4455,7 @@ DOTA_HD void d2_sim_towers_tick(D2EnvState *env, const D2MapData *map) {
     }
 }
 
-DOTA_HD void d2_sim_projectiles_tick(D2EnvState *env, const D2MapData *map) {
+DOTA_HD_NOINLINE void d2_sim_projectiles_tick(D2EnvState *env, const D2MapData *map) {
     (void)map;
     for (int pi = 0; pi < D2_MAX_PROJ; ++pi) {
         D2Projectile *p = &env->projs[pi];
@@ -4083,13 +4500,25 @@ DOTA_HD void d2_sim_projectiles_tick(D2EnvState *env, const D2MapData *map) {
         if (dist <= step + 16.0f) {
             p->active = 0u;
             if (p->highground_miss) continue;
-            if (p->dst_kind == 1) {
+            if (p->dst_kind == 1 && p->dst_idx >= 0 && p->dst_idx < D2_MAX_HEROES) {
                 float hit_dmg = p->dmg;
                 if (p->src_kind == 1 && p->src_idx >= 0 && p->src_idx < D2_MAX_HEROES) {
                     hit_dmg *= d2_sim_apply_hero_attack_procs(env, p->src_idx, p->dst_idx, p->dmg);
+                    if (env->mode == D2_MODE_5V5) {
+                        float before_hp = env->heroes[p->dst_idx].hp;
+                        d2_combat_on_hero_attack_hit(&env->real.combat, env, p->src_idx, p->dst_idx, hit_dmg);
+                        if (env->heroes[p->dst_idx].hp <= 0.0f && before_hp > 0.0f && env->heroes[p->dst_idx].alive) {
+                            env->heroes[p->dst_idx].hp = 1.0f;
+                            d2_sim_damage_hero(env, p->dst_idx, 10.0f, 1, p->src_idx, (int)p->team, 1);
+                        }
+                    } else {
+                        d2_sim_damage_hero(env, p->dst_idx, hit_dmg, p->src_kind, p->src_idx,
+                                           (int)p->team, 1);
+                    }
+                } else {
+                    d2_sim_damage_hero(env, p->dst_idx, hit_dmg, p->src_kind, p->src_idx,
+                                       (int)p->team, 0);
                 }
-                d2_sim_damage_hero(env, p->dst_idx, hit_dmg, p->src_kind, p->src_idx,
-                                   (int)p->team, (p->src_kind == 1) ? 1 : 0);
             } else if (p->dst_kind == 2) {
                 d2_sim_damage_creep(env, p->dst_idx, p->dmg, p->src_kind, p->src_idx,
                                     (int)p->team, (int)p->is_deny);
@@ -4110,7 +4539,49 @@ DOTA_HD void d2_sim_projectiles_tick(D2EnvState *env, const D2MapData *map) {
     }
 }
 
-DOTA_HD void d2_sim_runes_tick(D2EnvState *env, const D2MapData *map) {
+DOTA_HD_NOINLINE void d2_sim_runes_tick(D2EnvState *env, const D2MapData *map) {
+    if (env->mode == D2_MODE_5V5) {
+        D2ObjectivesState *obj = &env->real.objectives;
+        d2_obj_tick(obj, env);
+        /* Auto-pickup active runes within 150u of any alive hero; Illusion Rune spawns 2 real illusions! */
+        for (int ri = 0; ri < D2_OBJ_RUNE_COUNT; ++ri) {
+            if (obj->runes[ri].type == D2_RUNE_NONE) continue;
+            for (int hj = 0; hj < D2_MAX_HEROES; ++hj) {
+                D2Hero *h = &env->heroes[hj];
+                if (h->max_hp <= 0.0f || !h->alive) continue;
+                float dx = h->x - obj->runes[ri].pos.x;
+                float dy = h->y - obj->runes[ri].pos.y;
+                if (dx * dx + dy * dy <= 150.0f * 150.0f) {
+                    int rc = d2_obj_pickup_rune(obj, env, hj, ri, NULL);
+                    if (rc) {
+                        d2_inv742_refill_bottle(&env->real.inv742[hj], 0, 1);
+                        for (int k = 0; k < D2_MAX_HEROES; ++k) {
+                            if (env->heroes[k].max_hp > 0.0f) d2_sim_add_xp(&env->heroes[k], 0.0f);
+                        }
+                        if (rc == D2_RUNE_SPAWN_ILLUSIONS) {
+                            d2_summon_spawn_illusion(env, &env->real.summons, hj, hj,
+                                                     h->x + 65.0f, h->y, h->z, 75.0f, 0.35f, 2.0f, 20.0f, 20.0f);
+                            d2_summon_spawn_illusion(env, &env->real.summons, hj, hj,
+                                                     h->x - 65.0f, h->y, h->z, 75.0f, 0.35f, 2.0f, 20.0f, 20.0f);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        /* Mirror river/bounty runes into legacy env->runes[0..3] for 160-dim obs & viewer compat. */
+        static const int mirror_idx[D2_MAX_RUNES] = {
+            D2_OBJ_RIVER_TOP, D2_OBJ_RIVER_BOTTOM, D2_OBJ_BOUNTY_RADIANT, D2_OBJ_BOUNTY_DIRE
+        };
+        for (int m = 0; m < D2_MAX_RUNES; ++m) {
+            const D2RuneExt *re = &obj->runes[mirror_idx[m]];
+            env->runes[m].x = re->pos.x;
+            env->runes[m].y = re->pos.y;
+            env->runes[m].active = (re->type != D2_RUNE_NONE) ? 1u : 0u;
+            env->runes[m].rune_type = re->type;
+        }
+        return;
+    }
     if (env->tick > 0 && (env->tick % D2_SIM_TICK_PER_RUNE) == 0) {
         int stage = env->tick / D2_SIM_TICK_PER_RUNE;
         float rx = (stage & 1) ? map->rune_top_x : map->rune_bot_x;
@@ -4217,12 +4688,14 @@ DOTA_HD void d2_sim_camps_tick(D2EnvState *env, const D2MapData *map) {
             due = 1;
         }
         if (!due) continue;
-        int living = 0;
-        for (int i = 0; i < D2_MAX_CREEPS; ++i) {
-            const D2Creep *c = &env->creeps[i];
-            if (c->alive && c->is_neutral && (int)c->camp_id == camp) { living = 1; break; }
+        /* Exact Patch 7.42 spawnbox check: allows real stacking (up to 4x when pulled out of box)
+         * and blocks spawning when any hero, creep, or ward stands inside the camp box! */
+        if (d2_lane_should_spawn_camp(env, &env->real.lane_rules, camp)) {
+            d2_sim_spawn_camp_creeps(env, map, camp);
+            if (env->real.lane_rules.camp_stack_count[camp] < 4u) {
+                env->real.lane_rules.camp_stack_count[camp] += 1u;
+            }
         }
-        if (!living) d2_sim_spawn_camp_creeps(env, map, camp);
         env->camp_respawn[camp] = 60.0f;
     }
 }
@@ -4667,7 +5140,7 @@ DOTA_HD void d2_sim_check_win(D2EnvState *env) {
     }
 }
 
-DOTA_HD void d2_sim_tick_ex(D2EnvState *env, const D2MapData *map,
+DOTA_HD_NOINLINE void d2_sim_tick_ex(D2EnvState *env, const D2MapData *map,
                             float wp_cache[D2_MAX_HEROES][2],
                             uint8_t wp_valid[D2_MAX_HEROES]) {
     env->tick += 1;
@@ -4679,6 +5152,44 @@ DOTA_HD void d2_sim_tick_ex(D2EnvState *env, const D2MapData *map,
         }
     }
     d2_sim_glyph_tick(env);
+    if (env->mode == D2_MODE_5V5) {
+        d2_lane_tick(&env->real.lane_rules, env->game_time);
+        d2_lane_tick_trees(map, &env->real.lane_rules, env, D2_DT);
+        /* Real Dota 2 discrete passive reliable gold (+1g every 19 ticks ~= 95g/min),
+         * syncing any direct gold edits (wards/buyback/replays) cleanly first! */
+        int passive_tick = (env->tick > 0 && (env->tick % 19) == 0) ? 1 : 0;
+        for (int i = 0; i < D2_MAX_HEROES; ++i) {
+            D2Hero *h = &env->heroes[i];
+            if (h->max_hp <= 0.0f) continue;
+            float sum = env->real.lane_rules.reliable_gold[i] + env->real.lane_rules.unreliable_gold[i];
+            if (fabsf(h->gold - sum) > 1e-3f) {
+                env->real.lane_rules.unreliable_gold[i] = fmaxf(0.0f, h->gold - env->real.lane_rules.reliable_gold[i]);
+            }
+            if (passive_tick) d2_lane_add_gold(env, &env->real.lane_rules, i, 1.0f, 1);
+            if (h->alive) {
+                d2_inv742_tick(&env->real.inv742[i], D2_DT, &h->hp, h->max_hp, &h->mp, h->max_mp, 0);
+                /* Break Smoke within 1025u of enemy hero or tower. */
+                if (env->real.inv742[i].smoke_active) {
+                    float min_d2 = 1e30f;
+                    for (int ej = 0; ej < D2_MAX_HEROES; ++ej) {
+                        const D2Hero *eh = &env->heroes[ej];
+                        if (!eh->alive || eh->team == h->team) continue;
+                        float dx = eh->x - h->x, dy = eh->y - h->y;
+                        float d2 = dx * dx + dy * dy;
+                        if (d2 < min_d2) min_d2 = d2;
+                    }
+                    for (int ti = 0; ti < env->num_towers; ++ti) {
+                        const D2Tower *tw = &env->towers[ti];
+                        if (!tw->alive || tw->team == h->team) continue;
+                        float dx = tw->x - h->x, dy = tw->y - h->y;
+                        float d2 = dx * dx + dy * dy;
+                        if (d2 < min_d2) min_d2 = d2;
+                    }
+                    d2_inv742_break_smoke(&env->real.inv742[i], sqrtf(min_d2));
+                }
+            }
+        }
+    }
     for (int i = 0; i < D2_MAX_HEROES; ++i) {
         D2Hero *h = &env->heroes[i];
         if (h->max_hp <= 0.0f) continue;
@@ -4724,6 +5235,10 @@ DOTA_HD void d2_sim_tick_ex(D2EnvState *env, const D2MapData *map,
     }
     d2_thinkers_tick(env, map, D2_DT);
     d2_waves_tick(env, map, D2_DT);
+    if (env->mode == D2_MODE_5V5) {
+        d2_combat_tick_spell_projs(&env->real.combat, env, D2_DT);
+        d2_summon_tick_all(env, &env->real.summons, map, D2_DT);
+    }
     d2_sim_creeps_tick(env, map);
     d2_sim_towers_tick(env, map);
     d2_sim_projectiles_tick(env, map);
@@ -4751,7 +5266,7 @@ DOTA_HD void d2_sim_tick(D2EnvState *env, const D2MapData *map) {
 
 /* ---------------- Observation builder (FoW masked, 160 floats per agent) ---------------- */
 
-DOTA_HD void d2_sim_build_obs(const D2EnvState *env, const D2MapData *map, float *obs_out) {
+DOTA_HD_NOINLINE void d2_sim_build_obs(const D2EnvState *env, const D2MapData *map, float *obs_out) {
     if (!obs_out) return;
     int agents = d2_sim_agents_per_env(env->mode);
     int day = d2_sim_is_day(env->tick);
@@ -4935,15 +5450,19 @@ DOTA_HD void d2_sim_build_obs(const D2EnvState *env, const D2MapData *map, float
     }
 }
 
+#include "systems/sys_entity_obs.cuh"
+
 /* ---------------- Public single-source entry points ---------------- */
 
-DOTA_HD void d2_sim_step_env(D2EnvState *env, const D2MapData *map,
-                             const D2Action *env_actions, int action_repeat,
-                             float *obs_out, float *rew_out, uint8_t *done_out) {
+DOTA_HD void d2_sim_step_env_ex(D2EnvState *env, const D2MapData *map,
+                                const D2Action *env_actions, int action_repeat,
+                                float *obs_out, float *entity_obs_out,
+                                float *rew_out, uint8_t *done_out) {
     int agents = d2_sim_agents_per_env(env->mode);
     if (env->winner >= 0) {
         if (rew_out) { for (int a = 0; a < agents; ++a) rew_out[a] = 0.0f; }
         if (obs_out) d2_sim_build_obs(env, map, obs_out);
+        if (entity_obs_out) d2_sim_build_entity_obs(env, map, entity_obs_out);
         if (done_out) *done_out = 1u;
         return;
     }
@@ -4974,7 +5493,14 @@ DOTA_HD void d2_sim_step_env(D2EnvState *env, const D2MapData *map,
     env->step_reward[1] = 0.0f;
     d2_sim_update_vis(env, map);
     if (obs_out) d2_sim_build_obs(env, map, obs_out);
+    if (entity_obs_out) d2_sim_build_entity_obs(env, map, entity_obs_out);
     if (done_out) *done_out = (env->winner >= 0) ? 1u : 0u;
+}
+
+DOTA_HD void d2_sim_step_env(D2EnvState *env, const D2MapData *map,
+                             const D2Action *env_actions, int action_repeat,
+                             float *obs_out, float *rew_out, uint8_t *done_out) {
+    d2_sim_step_env_ex(env, map, env_actions, action_repeat, obs_out, NULL, rew_out, done_out);
 }
 
 #endif /* DOTA2_SIM_CUH */

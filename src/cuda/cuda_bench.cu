@@ -157,18 +157,28 @@ static D2Action parity_make_action(uint32_t seed, uint32_t step, int env, int ag
     uint32_t y = bench_mix32(x ^ 0x5A5A5A5Au);
 
     D2Action a;
-    /* Cover the full command set 0..14 (NOOP .. ATTACK_ROSHAN). */
-    a.cmd = (int32_t)(x % 15u);
+    /* Cover the full Real Dota 2 command set 0..23 (NOOP .. SELL/DISASSEMBLE). */
+    a.cmd = (int32_t)(x % (uint32_t)D2_NUM_CMD_FULL);
     a.tx = -D2_MAP_HALF + (2.0f * D2_MAP_HALF) * ((float)(y & 0xFFFFu) / 65535.0f);
     a.ty = -D2_MAP_HALF + (2.0f * D2_MAP_HALF) * ((float)((y >> 16) & 0xFFFFu) / 65535.0f);
     if (a.cmd == D2_CMD_USE_ITEM) {
-        a.target_idx = (int32_t)(y % 4u);       /* salve, mango, faerie, bottle */
+        a.target_idx = (int32_t)(y % 9u);       /* main 0..5, neutral/consumables */
     } else if (a.cmd == D2_CMD_BUY_ITEM) {
-        a.target_idx = (int32_t)(y % 6u);       /* all six buyable item slots */
+        a.target_idx = (int32_t)(1u + (y % 66u)); /* 1..66 core + 308-item shop */
     } else if (a.cmd == D2_CMD_PLACE_WARD) {
         a.target_idx = (int32_t)(y % 2u);       /* observer, sentry */
+    } else if (a.cmd == D2_CMD_LEVEL_UP) {
+        a.target_idx = (int32_t)(y % 13u);      /* Q/W/E/R/stats + 8 talents (5..12) */
+    } else if (a.cmd == D2_CMD_COURIER) {
+        a.target_idx = (int32_t)(y % 4u);
+    } else if (a.cmd == D2_CMD_TOGGLE_ITEM_CMD) {
+        a.target_idx = (int32_t)(y % 6u);
+    } else if (a.cmd == D2_CMD_SWAP_SLOT_CMD) {
+        a.target_idx = (int32_t)(y % 9u);
+    } else if (a.cmd == D2_CMD_INTERACT_CMD) {
+        a.target_idx = (int32_t)(y % 16u);
     } else {
-        a.target_idx = (int32_t)(y % 64u);      /* hero/creep/tower index */
+        a.target_idx = (int32_t)(y % 64u);      /* hero/creep/tower/objective index */
     }
     return a;
 }
@@ -199,9 +209,11 @@ struct ParityResult {
     int action_repeat;
     uint32_t seed;
     double max_obs_diff;
+    double max_entity_obs_diff;
     double max_rew_diff;
     double max_done_diff;
     size_t nan_obs;
+    size_t nan_entity_obs;
     size_t nan_rew;
     unsigned long long device_terminals;
     double threshold;
@@ -242,20 +254,24 @@ static ParityResult run_parity(const D2MapData &map, uint32_t base_seed, int mod
     }
     d2_set_lineup(batch, parity_lineup);
     d2_reset_batch(batch, nullptr);
+    d2_enable_entity_obs(batch, 1);
     BENCH_CUDA_CHECK(cudaDeviceSynchronize());
 
     const size_t obs_elems = (size_t)num_envs * (size_t)agents * (size_t)D2_OBS_DIM;
+    const size_t eobs_elems = (size_t)num_envs * (size_t)agents * (size_t)D2_ENTITY_OBS_DIM;
     const size_t rew_elems = (size_t)num_envs * (size_t)agents;
 
     std::vector<D2EnvState> h_envs((size_t)num_envs);
     std::memset(h_envs.data(), 0, h_envs.size() * sizeof(D2EnvState));
     std::vector<float> h_obs(obs_elems, 0.0f);
+    std::vector<float> h_eobs(eobs_elems, 0.0f);
     std::vector<float> h_rew(rew_elems, 0.0f);
     std::vector<uint8_t> h_done((size_t)num_envs, 0);
     std::vector<uint32_t> h_epochs((size_t)num_envs, 0);
     std::vector<D2Action> h_actions(rew_elems);
 
     std::vector<float> d_obs_host(obs_elems, 0.0f);
+    std::vector<float> d_eobs_host(eobs_elems, 0.0f);
     std::vector<float> d_rew_host(rew_elems, 0.0f);
     std::vector<uint8_t> d_done_host((size_t)num_envs, 0);
 
@@ -272,6 +288,7 @@ static ParityResult run_parity(const D2MapData &map, uint32_t base_seed, int mod
         D2EnvState *env = &h_envs[(size_t)i];
         d2_sim_reset_env(env, &map, mode, seed);
         d2_sim_build_obs(env, &map, &h_obs[(size_t)i * (size_t)agents * (size_t)D2_OBS_DIM]);
+        d2_sim_build_entity_obs(env, &map, &h_eobs[(size_t)i * (size_t)agents * (size_t)D2_ENTITY_OBS_DIM]);
         for (int a = 0; a < agents; ++a) h_rew[(size_t)i * (size_t)agents + (size_t)a] = 0.0f;
         h_done[(size_t)i] = 0u;
     };
@@ -287,15 +304,18 @@ static ParityResult run_parity(const D2MapData &map, uint32_t base_seed, int mod
     BENCH_CUDA_CHECK(cudaMalloc((void **)&d_actions, rew_elems * sizeof(D2Action)));
 
     double max_obs_diff = 0.0;
+    double max_entity_obs_diff = 0.0;
     double max_rew_diff = 0.0;
     double max_done_diff = 0.0;
-    size_t nan_obs = 0, nan_rew = 0;
+    size_t nan_obs = 0, nan_entity_obs = 0, nan_rew = 0;
     unsigned long long device_terminals = 0;
 
     auto fetch_device_outputs = [&]() {
         d2_batch_synchronize(batch);
         BENCH_CUDA_CHECK(cudaMemcpy(d_obs_host.data(), d2_get_obs_ptr(batch),
                                     obs_elems * sizeof(float), cudaMemcpyDeviceToHost));
+        BENCH_CUDA_CHECK(cudaMemcpy(d_eobs_host.data(), d2_get_entity_obs_ptr(batch),
+                                    eobs_elems * sizeof(float), cudaMemcpyDeviceToHost));
         BENCH_CUDA_CHECK(cudaMemcpy(d_rew_host.data(), d2_get_rew_ptr(batch),
                                     rew_elems * sizeof(float), cudaMemcpyDeviceToHost));
         BENCH_CUDA_CHECK(cudaMemcpy(d_done_host.data(), d2_get_done_ptr(batch),
@@ -305,6 +325,7 @@ static ParityResult run_parity(const D2MapData &map, uint32_t base_seed, int mod
     /* Compare initial reset state. */
     fetch_device_outputs();
     compare_floats(h_obs.data(), d_obs_host.data(), obs_elems, &max_obs_diff, &nan_obs);
+    compare_floats(h_eobs.data(), d_eobs_host.data(), eobs_elems, &max_entity_obs_diff, &nan_entity_obs);
     compare_floats(h_rew.data(), d_rew_host.data(), rew_elems, &max_rew_diff, &nan_rew);
     for (int i = 0; i < num_envs; ++i) {
         const double d = std::fabs((double)h_done[(size_t)i] - (double)d_done_host[(size_t)i]);
@@ -327,15 +348,17 @@ static ParityResult run_parity(const D2MapData &map, uint32_t base_seed, int mod
         for (int i = 0; i < num_envs; ++i) {
             if (h_done[(size_t)i] != 0u) host_reset(i);
             D2EnvState *env = &h_envs[(size_t)i];
-            d2_sim_step_env(env, &map,
-                            &h_actions[(size_t)i * (size_t)agents],
-                            action_repeat,
-                            &h_obs[(size_t)i * (size_t)agents * (size_t)D2_OBS_DIM],
-                            &h_rew[(size_t)i * (size_t)agents],
-                            &h_done[(size_t)i]);
+            d2_sim_step_env_ex(env, &map,
+                               &h_actions[(size_t)i * (size_t)agents],
+                               action_repeat,
+                               &h_obs[(size_t)i * (size_t)agents * (size_t)D2_OBS_DIM],
+                               &h_eobs[(size_t)i * (size_t)agents * (size_t)D2_ENTITY_OBS_DIM],
+                               &h_rew[(size_t)i * (size_t)agents],
+                               &h_done[(size_t)i]);
         }
 
         compare_floats(h_obs.data(), d_obs_host.data(), obs_elems, &max_obs_diff, &nan_obs);
+        compare_floats(h_eobs.data(), d_eobs_host.data(), eobs_elems, &max_entity_obs_diff, &nan_entity_obs);
         compare_floats(h_rew.data(), d_rew_host.data(), rew_elems, &max_rew_diff, &nan_rew);
         for (int i = 0; i < num_envs; ++i) {
             const double d = std::fabs((double)h_done[(size_t)i] - (double)d_done_host[(size_t)i]);
@@ -348,13 +371,16 @@ static ParityResult run_parity(const D2MapData &map, uint32_t base_seed, int mod
     d2_destroy_batch(batch);
 
     res.max_obs_diff = max_obs_diff;
+    res.max_entity_obs_diff = max_entity_obs_diff;
     res.max_rew_diff = max_rew_diff;
     res.max_done_diff = max_done_diff;
     res.nan_obs = nan_obs;
+    res.nan_entity_obs = nan_entity_obs;
     res.nan_rew = nan_rew;
     res.device_terminals = device_terminals;
-    res.pass = (nan_obs == 0 && nan_rew == 0 &&
+    res.pass = (nan_obs == 0 && nan_entity_obs == 0 && nan_rew == 0 &&
                 max_obs_diff < threshold &&
+                max_entity_obs_diff < threshold &&
                 max_rew_diff < threshold &&
                 max_done_diff < threshold);
     return res;
@@ -640,12 +666,13 @@ int main(int argc, char **argv) {
                             r.mode, r.num_envs, r.agents, r.steps, r.action_repeat, r.seed);
                 json_print_string(stdout,
                                   r.mode == D2_MODE_5V5 ? "D2_DEFAULT_5V5_LINEUP" : "default");
-                std::printf(",\"action_cmds\":\"0..14\",\"max_obs_diff\":%.6e,"
+                std::printf(",\"action_cmds\":\"0..23\",\"max_obs_diff\":%.6e,"
+                            "\"max_entity_obs_diff\":%.6e,"
                             "\"max_rew_diff\":%.6e,\"max_done_diff\":%.6e,"
-                            "\"nan_obs\":%zu,\"nan_rew\":%zu,"
+                            "\"nan_obs\":%zu,\"nan_entity_obs\":%zu,\"nan_rew\":%zu,"
                             "\"device_terminals\":%llu,\"threshold\":%.1e,\"pass\":%s}",
-                            r.max_obs_diff, r.max_rew_diff, r.max_done_diff,
-                            r.nan_obs, r.nan_rew, r.device_terminals, r.threshold,
+                            r.max_obs_diff, r.max_entity_obs_diff, r.max_rew_diff, r.max_done_diff,
+                            r.nan_obs, r.nan_entity_obs, r.nan_rew, r.device_terminals, r.threshold,
                             r.pass ? "true" : "false");
             }
             std::printf("]}\n");

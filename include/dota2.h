@@ -47,6 +47,7 @@ extern "C" {
 #define D2_MAX_DROPS        8          /* Roshan drops: Aegis, Cheese, Refresher Shard */
 
 #include "dota2_ext.h"
+#include "dota2_entity_obs.h"
 
 /* Game modes */
 #define D2_MODE_1V1_SF      0
@@ -73,6 +74,11 @@ enum D2CmdType {
     D2_CMD_TP_SCROLL   = 16,   /* channel 3.0s to nearest allied alive tower/fountain near (tx, ty) */
     D2_CMD_GLYPH       = 17,   /* activate team Glyph of Fortification (300s CD, 7s active) */
     D2_CMD_COURIER     = 18,   /* target_idx: 0=deliver, 1=return, 2=speed burst, 3=go secret shop */
+    D2_CMD_CAST_D_CMD  = 19,   /* Scepter / innate 5th ability (matches D2_CMD_CAST_D) */
+    D2_CMD_CAST_F_CMD  = 20,   /* Shard / innate 6th ability (matches D2_CMD_CAST_F) */
+    D2_CMD_TOGGLE_ITEM_CMD = 21, /* Power Treads / Armlet toggle (matches D2_CMD_TOGGLE_ITEM) */
+    D2_CMD_SWAP_SLOT_CMD   = 22, /* main<->backpack swap / sell / disassemble (D2_CMD_SWAP_SLOT) */
+    D2_CMD_INTERACT_CMD    = 23, /* Twin Gate/Lotus/Watcher/Outpost/Tormentor/Neutral/Summons (D2_CMD_INTERACT) */
 };
 
 /* Compact per-hero action passed at 7.5 Hz */
@@ -287,6 +293,8 @@ typedef struct {
     uint8_t  _pad[3];
 } D2DroppedItem;
 
+#include "dota2_real_state.h"
+
 /* Fixed-size observation tensor per active hero in 1v1 / 5v5:
  *   Self (24) + Enemy Hero (20, FoW-masked!) + 2 Towers (10) + 12 nearest Creeps (12*8=96) + 2 Runes (6) + Global (4) = 160 floats */
 #define D2_OBS_DIM          160
@@ -326,6 +334,7 @@ typedef struct {
     uint8_t      mega_creeps[2];       /* bitmask per lane + bit 3 = all 6 mega creeps */
     uint8_t      _pad_m[2];
     D2HeroExtState ext;
+    D2RealDotaState real;
 } D2EnvState;
 
 /* Opaque batch handle (CPU or CUDA backend) */
@@ -351,6 +360,8 @@ int      d2_batch_is_cuda(const D2Batch *batch);
 int      d2_batch_num_envs(const D2Batch *batch);
 int      d2_batch_agents_per_env(const D2Batch *batch);
 float   *d2_get_obs_ptr(D2Batch *batch);      /* [num_envs, agents_per_env, D2_OBS_DIM] */
+void     d2_enable_entity_obs(D2Batch *batch, int enabled);
+float   *d2_get_entity_obs_ptr(D2Batch *batch); /* [num_envs, agents_per_env, D2_ENTITY_OBS_DIM] (NULL if disabled) */
 float   *d2_get_rew_ptr(D2Batch *batch);      /* [num_envs, agents_per_env] */
 uint8_t *d2_get_done_ptr(D2Batch *batch);     /* [num_envs] */
 D2EnvState *d2_get_env_ptr(D2Batch *batch, int env_idx); /* CPU inspection / web client */
